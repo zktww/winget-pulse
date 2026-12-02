@@ -1,27 +1,210 @@
-# WinGet Pulse
+<div align="center">
+  <br />
+  <a href="https://winget.zktww.cn">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/logo-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/logo-light.svg" />
+      <img alt="WinGet Pulse" src="./docs/assets/logo-light.svg" height="60" />
+    </picture>
+  </a>
 
-**WinGet Pulse** (`winget.zktww.cn`) 是一个运行在 **Vercel Fluid Compute (Node.js 26 LTS)** 上、零外部数据库依赖的全栈应用，打通了微软官方 `source2.msix` 全量已发布软件索引库（16,600+ 包）与 `microsoft/winget-pkgs` 实时 GitHub PR 审核队列。
+  <h3>Find Windows Software. Track WinGet Reviews in Real Time.</h3>
 
-## 核心架构与自动热更新机制
+  <p>
+    Full-catalog <b>Windows Package Manager</b> explorer, shareable <code>.winget</code> DSC setup builder,<br />
+    and real-time <code>microsoft/winget-pkgs</code> FIFO queue radar — powered by zero-DB in-memory SQLite on Vercel Fluid Compute.
+  </p>
 
-1. **零外部数据库 · 内存级 FTS5 软件库自动热替换**
-   - **构建期预热 (`scripts/prepare-catalog.mjs`)**：每次 Vercel 构建时自动从微软官方 CDN 下载最新 `source2.msix`（4.1 MB），纯内存解压构建 SQLite + FTS5 全文检索库 (`data/catalog.sqlite`) 随 Function 一起打包，确保冷启动首字节响应 `< 10ms`。
-   - **运行期自动热更新 (`src/server/store.ts`)**：Fluid Compute 实例每 **15 分钟**通过 `waitUntil` 异步发送轻量 `HEAD` 请求检查微软 CDN 的 `ETag`。一旦检测到官方发布新索引包，直接在内存中通过 `fflate` + `node:sqlite` `deserialize()` 热替换全量索引库，无需重部署、无需外部数据库。
-2. **PR 排队与 7 日趋势自动同步**
-   - 结合 `@vercel/functions` 的 **Vercel Runtime Cache (`getCache()`)** 与 `stale-while-revalidate` 后台刷新，每 **3 分钟**自动向 GitHub 同步在途 Open PR、近期 Merged PR 及近 7 日合并吞吐曲线。
-3. **可观测性指标 (`@vercel/functions` Custom Metrics)**
-   - 内置上报 `pulse.pr_sync`、`pulse.pr_sync.duration_ms`、`pulse.catalog_sync`、`pulse.catalog_sync.duration_ms`、`pulse.manifest_fetch`。
+  <p>
+    <a href="https://winget.zktww.cn">
+      <img src="https://img.shields.io/badge/Live-winget.zktww.cn-155CE8?style=flat-square&logo=windows&logoColor=white" alt="Live Website" />
+    </a>
+    <a href="https://winget.zktww.cn/pr/482214">
+      <img src="https://winget.zktww.cn/badge/pr/482214.svg" alt="Live WinGet PR #482214 Status" />
+    </a>
+    <img src="https://img.shields.io/badge/Node.js-26_LTS_(node%3Asqlite)-0E9F6E?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 26" />
+    <img src="https://img.shields.io/badge/Stack-React_19_·_Hono_·_Tailwind_v4-051026?style=flat-square" alt="Tech Stack" />
+    <img src="https://img.shields.io/badge/Deploy-Vercel_Fluid_Compute-000000?style=flat-square&logo=vercel" alt="Vercel Fluid Compute" />
+  </p>
 
-## 本地开发
+  <p>
+    <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a> · <a href="https://winget.zktww.cn">Live Site ↗</a> · <a href="https://winget.zktww.cn/queue">Queue Radar ↗</a> · <a href="https://winget.zktww.cn/pr/482214">Sample PR (#482214) ↗</a>
+  </p>
+</div>
+
+<br />
+
+<p align="center">
+  <a href="https://winget.zktww.cn">
+    <img src="./docs/assets/shot-home.png" alt="WinGet Pulse 2.0 Search-First Home & Ecosystem Pulse" width="100%" />
+  </a>
+</p>
+
+---
+
+## ✨ Why WinGet Pulse?
+
+Most WinGet web tools only solve half the story: catalog frontends let you copy `winget install` commands from stale snapshots, while package contributors are left guessing where their Pull Request sits among **6,300+ open PRs** in [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs/pulls).
+
+**WinGet Pulse** unifies both worlds in one fast, zero-database web app:
+
+- 🔍 **Sub-Millisecond Full Catalog Search (`16,600+` Apps)** — Extracts `Public/index.db` directly from Microsoft's official `source2.msix` CDN package into Node.js native `:memory:` SQLite + **FTS5** full-text index, including unlisted brand-new packages still in review.
+- 📡 **Dual-Lane FIFO Queue Radar & Range ETA** — Automatically separates the **Update Fast Lane** (`New-Manifest`, ~1.2h median wait) from the **New-Package Slow Lane** (`New-Package`, ~4,940 backlog), computing exact FIFO queue rank and realistic optimistic/conservative ETA windows from 7-day & 30-day review velocities.
+- 🛠️ **Actionable Bottleneck Diagnostics** — Translates raw GitHub labels (`Error-Hash-Mismatch`, `Validation-404-Error`, `Needs-CLA`, `Validation-Completed`) into plain-language guidance (`✅ No action needed` vs. copy-paste `komac` / `winget validate` fix commands).
+- 📦 **Shareable `.winget` DSC & Script Packs** — Combine apps into declarative **WinGet Configuration (`.winget`)**, PowerShell (`.ps1`), or CMD (`.bat`) scripts, or share stateless pack URLs (`/pack?ids=...`).
+- 🏷️ **Live SVG README Badges & SEO-Ready Routes** — Embed auto-updating shields (`/badge/pr/:number.svg`) in your repository README, export `1200×630` PNG share cards, and index 16k+ SSR-enriched `/p/:packageId` pages with `SoftwareApplication` JSON-LD.
+
+---
+
+## 🖼️ Product Tour
+
+| PR Progress & Range ETA (`/pr/482214`) | Queue Radar in Dark Mode (`/queue`) |
+| :---: | :---: |
+| ![PR Progress View](./docs/assets/shot-pr.png) | ![Queue Radar Dark Mode](./docs/assets/shot-queue-dark.png) |
+
+<details>
+<summary><b>View Software Detail Page & Historical Merge Timeline (<code>/p/Obsidian.Obsidian</code>)</b></summary>
+<br />
+<p align="center">
+  <img src="./docs/assets/shot-package.png" alt="Obsidian Software Detail Page" width="100%" />
+</p>
+</details>
+
+---
+
+## 🏷️ Embed Live WinGet Status Badge
+
+Package authors can drop a live status badge into their README while a `microsoft/winget-pkgs` PR is queued. It displays your live FIFO rank during moderation and automatically flips to green **`published`** once synced to Microsoft CDN:
+
+```markdown
+[![WinGet](https://winget.zktww.cn/badge/pr/482214.svg)](https://winget.zktww.cn/pr/482214)
+```
+
+| Pipeline State | Badge Appearance |
+| :--- | :--- |
+| **New-Package Queue** | Amber `winget │ queued #3,367/4,945` |
+| **Update Fast Lane** | Royal Blue `winget │ update #2/28` |
+| **Azure Sandbox CI** | Sky Blue `winget │ validating CI` |
+| **Merged & Synced to CDN** | Emerald `winget │ published v1.3.0` |
+| **Author Action Needed** | Red `winget │ needs fix` |
+
+---
+
+## 🏗️ Zero-Database Architecture
+
+WinGet Pulse runs entirely on **Vercel Fluid Compute (Node.js 26 LTS)** with **zero external database dependencies**:
+
+```mermaid
+flowchart LR
+    CDN["Microsoft CDN\nsource2.msix (~4.1 MB)"] -->|"Build prewarm +\n15m ETag HEAD check"| SQLite[("Node 26 node:sqlite\n:memory: + FTS5")]
+    GH["GitHub API\nmicrosoft/winget-pkgs"] -->|"GraphQL counts +\nREST FIFO search"| Cache["Vercel Runtime Cache\n+ SWR waitUntil()"]
+    GHRaw["raw.githubusercontent.com\nYAML Manifests"] -->|"Lazy fetch + 24h TTL"| Cache
+    SQLite --> Hono["Hono Server\nSSR Meta · JSON API · SVG"]
+    Cache --> Hono
+    Hono --> SPA["React 19 + Tailwind v4\nSearch · Radar · ⌘K · DSC"]
+```
+
+1. **Build-Time Pre-Warming (`scripts/prepare-catalog.mjs`)**: Downloads `source2.msix` during build, extracts `Public/index.db` in memory via `fflate`, builds a normalized `packages` + `packages_fts` SQLite database (`data/catalog.sqlite`), and bundles it alongside the Fluid Compute function (`cold-start deserialize < 10ms`).
+2. **Zero-Downtime Hot-Swap (`src/server/store.ts`)**: Every 15 minutes, background `waitUntil()` tasks send a lightweight `HEAD` check against Microsoft CDN's `ETag`. Whenever a new catalog drops, a fresh `:memory:` SQLite instance is deserialized and atomically swapped in memory.
+3. **Rate-Limit-Resilient Telemetry**: Combines single-call GitHub GraphQL `issueCount` aggregations (when `GITHUB_TOKEN` is configured) with graceful 6-request REST fallbacks, cross-indexed Runtime Cache keys, and `@vercel/functions` Custom Metrics.
+
+---
+
+## 🧭 Routes & API Reference
+
+### Web Routes (SSR Meta + SPA Hydration)
+
+| Route | Description |
+| :--- | :--- |
+| `/` | Search-first home, Ecosystem Pulse curve, live merged/new feeds & starter packs |
+| `/p/:packageId` | Package detail, 1-click `winget install`, SHA256/arch metadata, merge timeline & related apps |
+| `/pr/:number` | 5-step PR progress tracker, exact FIFO rank, 7d/30d range ETA, fix commands & PNG card export |
+| `/queue` | Full `microsoft/winget-pkgs` funnel distribution, 7-day throughput chart & filterable queue |
+| `/packages` | Paginated 16,600+ catalog explorer with category, in-flight update & unlisted filters |
+| `/@:username` | Contributor portfolio listing all open queued PRs and recently merged submissions |
+| `/pack?ids=...` | Stateless shareable install pack builder (`.winget` DSC, `.ps1`, `.bat`) |
+
+### Data, Badge & SEO Endpoints
+
+| Endpoint | Format | Description |
+| :--- | :---: | :--- |
+| `GET /api/overview` | `JSON` | Global funnel counts, 24h/7d/30d velocities, 7-day series, live feeds & sampled queue |
+| `GET /api/search?q=` | `JSON` | Unified search across FTS5 packages, `#PR` numbers/URLs, and `@author` handles |
+| `GET /api/packages/:id` | `JSON` | Published package summary, lazy-fetched YAML manifest, active PRs & related apps |
+| `GET /api/prs/:num` | `JSON` | Exact global FIFO lane rank, optimistic/conservative ETA range & local test command |
+| `GET /api/author/:handle` | `JSON` | Contributor's open in-flight PRs and recently merged PR history |
+| `GET /badge/pr/:num.svg` | `SVG` | Live shields-style PR status badge (`Cache-Control: s-maxage=300, swr=600`) |
+| `GET /og/pr/:num.svg` | `SVG` | `1200×630` vector social card for PR progress |
+| `GET /sitemap.xml` | `XML` | Dynamic XML sitemap covering core views, active PRs & top catalog packages |
+
+---
+
+## 🚀 Quick Start
+
+### Prerequisites
+
+- **Node.js `>= 24`** (Node.js **26 LTS** recommended for native `node:sqlite` `serialize` / `deserialize`)
+- **pnpm `>= 9`**
+
+### Local Development
 
 ```bash
+# 1. Install dependencies
 pnpm install
+
+# 2. Download Microsoft CDN source2.msix and build data/catalog.sqlite
 pnpm run prepare:catalog
+
+# 3. Start Hono API server (:3001) + Vite dev server (:5173) concurrently
 pnpm run dev
 ```
 
-## 部署至 Vercel
+### Run Tests & Production Build
 
-1. 导入 GitHub 私有仓库 `zktww/winget-pulse` 至 Vercel（默认自动识别 `vercel.json`，运行于 Node.js 26 Fluid Compute）。
-2. 在 Vercel 项目 **Settings -> Environment Variables** 中添加 `GITHUB_TOKEN`（普通只读 Token 即可，获得 5,000 次/小时配额与 7 日精确趋势）。
-3. 绑定自定义域名 `winget.zktww.cn`。
+```bash
+pnpm test          # Vitest unit suite (PR parser, label state machine, FIFO & range ETA)
+pnpm run build     # Refresh catalog -> TypeScript check -> Vite production bundle
+```
+
+### Environment Variables (`.env`)
+
+| Variable | Required | Description |
+| :--- | :---: | :--- |
+| `GITHUB_TOKEN` | Recommended | Standard read-only GitHub PAT (no special scopes needed). Raises API quota from 60 to 5,000 req/hr and unlocks single-query GraphQL 7-day telemetry. |
+| `SYNC_ADMIN_KEY` | Optional | Shared secret protecting `POST /api/sync` (`x-sync-key` or `Bearer` token). |
+| `WINGET_REPO` | Optional | Defaults to `microsoft/winget-pkgs`. |
+
+---
+
+## 📂 Project Structure
+
+```text
+winget-pulse/
+├── api/
+│   └── index.ts                 # Vercel Fluid Compute Fetch handler (GET/HEAD/POST/OPTIONS)
+├── scripts/
+│   ├── prepare-catalog.mjs      # Downloads source2.msix -> builds FTS5 data/catalog.sqlite
+│   └── dev-api.ts               # Local @hono/node-server entry (:3001)
+├── src/
+│   ├── shared/
+│   │   └── types.ts             # Shared end-to-end TypeScript contracts
+│   ├── server/
+│   │   ├── app.ts               # Hono API routes, badge/OG handlers & custom metrics
+│   │   ├── store.ts             # In-memory node:sqlite hot-swap, GitHub sync & FIFO ranker
+│   │   ├── classifier.ts        # PR title/path parser, label state machine & range ETA model
+│   │   ├── manifest-fetcher.ts  # Lazy raw YAML manifest parser with Runtime Cache
+│   │   ├── svg-cards.ts         # Dynamic SVG badge & 1200x630 share card renderer
+│   │   └── seo.ts               # Dynamic SSR HTML <title>/<meta>/JSON-LD & sitemap.xml
+│   └── client/
+│       ├── App.tsx              # App shell, sticky header, H5 tab bar & global state
+│       ├── index.css            # Brand color tokens, surface hierarchy & signature pulse CSS
+│       ├── components/          # BrandLogo, CommandPalette (⌘K), PackDrawer, CopyButton...
+│       └── views/               # Home, PackageDetail, PrDetail, QueueRadar, Catalog, Author, Pack
+└── vercel.json                  # Fluid Compute config, data/** bundling & clean URL rewrites
+```
+
+---
+
+## 📄 License
+
+Private / All rights reserved © [zktww](https://github.com/zktww). Live at **[winget.zktww.cn](https://winget.zktww.cn)**.
