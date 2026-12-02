@@ -3,6 +3,9 @@ dist
 data/*.sqlite
 data/*.json
 data/*.html
+public/sitemap.txt
+public/sitemap.xml
+public/sitemaps/
 tmp/
 .vercel
 .env

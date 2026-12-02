@@ -38,14 +38,6 @@
       "destination": "/api/index?__path=icon/$1"
     },
     {
-      "source": "/sitemap.xml",
-      "destination": "/api/index?__path=sitemap.xml"
-    },
-    {
-      "source": "/sitemaps/(.*)",
-      "destination": "/api/index?__path=sitemaps/$1"
-    },
-    {
       "source": "/llms.txt",
       "destination": "/api/index?__path=llms.txt"
     },

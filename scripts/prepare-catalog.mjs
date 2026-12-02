@@ -6,10 +6,24 @@ import { unzipSync } from 'fflate';
 
 const CDN_URL =
   process.env.WINGET_CDN_MSIX_URL || 'https://cdn.winget.microsoft.com/cache/source2.msix';
+const SITE_ORIGIN = 'https://winget.zktww.cn';
+const SITEMAP_SHARD_SIZE = 5000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
+const PUBLIC_DIR = path.resolve(process.cwd(), 'public');
+const SITEMAPS_DIR = path.join(PUBLIC_DIR, 'sitemaps');
 const TMP_MSIX = path.resolve(process.cwd(), 'tmp', 'source2.msix');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(SITEMAPS_DIR, { recursive: true });
+
+function escXml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
 
 function inferCategory(id, name, tags) {
   const h = `${id} ${name} ${tags.join(' ')}`.toLowerCase();
@@ -188,6 +202,67 @@ async function main() {
       1024 /
       1024
     ).toFixed(2)} MB).`
+  );
+
+  // Pre-generate static /sitemap.txt, /sitemap.xml, and /sitemaps/*.xml for zero-cold-start Edge delivery
+  const parsedMod = new Date(lastModified);
+  const lastmodDate = Number.isNaN(parsedMod.getTime())
+    ? new Date().toISOString().slice(0, 10)
+    : parsedMod.toISOString().slice(0, 10);
+
+  const sortedIds = pkgRows.map((p) => p.id).sort((a, b) => a.localeCompare(b));
+  const coreUrls = [
+    `${SITE_ORIGIN}/`,
+    `${SITE_ORIGIN}/queue`,
+    `${SITE_ORIGIN}/packages`,
+    `${SITE_ORIGIN}/pack`
+  ];
+  const packageUrls = sortedIds.map((id) => `${SITE_ORIGIN}/p/${encodeURIComponent(id)}`);
+  const allTxtUrls = [...coreUrls, ...packageUrls];
+
+  fs.writeFileSync(path.join(PUBLIC_DIR, 'sitemap.txt'), `${allTxtUrls.join('\n')}\n`, 'utf8');
+
+  const coreXmlEntries = [
+    `  <url><loc>${SITE_ORIGIN}/</loc><lastmod>${lastmodDate}</lastmod></url>`,
+    `  <url><loc>${SITE_ORIGIN}/queue</loc><lastmod>${lastmodDate}</lastmod></url>`,
+    `  <url><loc>${SITE_ORIGIN}/packages</loc><lastmod>${lastmodDate}</lastmod></url>`,
+    `  <url><loc>${SITE_ORIGIN}/pack</loc><lastmod>${lastmodDate}</lastmod></url>`
+  ];
+  fs.writeFileSync(
+    path.join(SITEMAPS_DIR, 'core.xml'),
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${coreXmlEntries.join('\n')}\n</urlset>\n`,
+    'utf8'
+  );
+
+  const shardCount = Math.max(1, Math.ceil(sortedIds.length / SITEMAP_SHARD_SIZE));
+  const indexEntries = [
+    `  <sitemap><loc>${SITE_ORIGIN}/sitemaps/core.xml</loc><lastmod>${lastmodDate}</lastmod></sitemap>`
+  ];
+
+  for (let i = 1; i <= shardCount; i++) {
+    const slice = sortedIds.slice((i - 1) * SITEMAP_SHARD_SIZE, i * SITEMAP_SHARD_SIZE);
+    const shardXmlUrls = slice.map(
+      (id) =>
+        `  <url><loc>${escXml(`${SITE_ORIGIN}/p/${encodeURIComponent(id)}`)}</loc><lastmod>${lastmodDate}</lastmod></url>`
+    );
+    fs.writeFileSync(
+      path.join(SITEMAPS_DIR, `packages-${i}.xml`),
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${shardXmlUrls.join('\n')}\n</urlset>\n`,
+      'utf8'
+    );
+    indexEntries.push(
+      `  <sitemap><loc>${SITE_ORIGIN}/sitemaps/packages-${i}.xml</loc><lastmod>${lastmodDate}</lastmod></sitemap>`
+    );
+  }
+
+  fs.writeFileSync(
+    path.join(PUBLIC_DIR, 'sitemap.xml'),
+    `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${indexEntries.join('\n')}\n</sitemapindex>\n`,
+    'utf8'
+  );
+
+  console.log(
+    `[prepare-catalog] Generated static public/sitemap.txt (${allTxtUrls.length} URLs) and public/sitemap.xml (${shardCount} package shards).`
   );
 }
 
