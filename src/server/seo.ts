@@ -50,8 +50,9 @@ function getHtmlShell(): string {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- WP_SEO_HEAD_START -->
     <title>WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度</title>
-    <meta name="description" content="WinGet 软件库 + PR 审核进度一站看清：检索 16,600+ 官方软件、导出 .winget 批量装机单、实时查询 microsoft/winget-pkgs 排队位次与上线时间。" />
+    <!-- WP_SEO_HEAD_END -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-light-192.png" media="(prefers-color-scheme: light)" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-dark-192.png" media="(prefers-color-scheme: dark)" />
@@ -59,19 +60,19 @@ function getHtmlShell(): string {
     <link rel="manifest" href="/site.webmanifest" />
     <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#051026" media="(prefers-color-scheme: dark)" />
-    <meta property="og:title" content="WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度" />
-    <meta property="og:description" content="一键复制安装命令、生成可分享装机清单，或输入 PR 号查看还要等多久。" />
-    <meta property="og:image" content="${SITE_ORIGIN}/og-banner.png" />
-    <meta name="twitter:card" content="summary_large_image" />
     <script>try{var t=localStorage.getItem('wp-theme');if(t==='dark'||(!t&&matchMedia('(prefers-color-scheme:dark)').matches))document.documentElement.classList.add('dark')}catch(e){}</script>
     <link rel="stylesheet" crossorigin href="/assets/app.css" />
     <script type="module" crossorigin src="/assets/app.js"></script>
   </head>
   <body class="antialiased">
-    <div id="root"></div>
+    <div id="root"><!-- WP_SSR_ROOT_START --><!-- WP_SSR_ROOT_END --></div>
   </body>
 </html>`;
   return cachedShellTemplate;
+}
+
+export function resetHtmlShellCacheForTests(): void {
+  cachedShellTemplate = null;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -361,12 +362,18 @@ export async function renderSeoHtml(
   }
 
   const shell = getHtmlShell();
+  const baseCanonical = canonical;
+  const sep = baseCanonical.includes('?') ? '&' : '?';
+  const zhUrl = baseCanonical;
+  const enUrl = `${baseCanonical}${sep}lang=en`;
+  const effectiveCanonical = isEn ? enUrl : zhUrl;
+
   const safeTitle = escHtml(title);
   const safeDesc = escHtml(description);
-  const safeCanonical = escHtml(canonical);
-  const sep = canonical.includes('?') ? '&' : '?';
-  const zhHref = escHtml(`${canonical}${sep}lang=zh`);
-  const enHref = escHtml(`${canonical}${sep}lang=en`);
+  const safeCanonical = escHtml(effectiveCanonical);
+  const safeZhHref = escHtml(zhUrl);
+  const safeEnHref = escHtml(enUrl);
+  const safeXDefaultHref = escHtml(zhUrl);
 
   const gaId = (
     process.env.GA_MEASUREMENT_ID ||
@@ -375,51 +382,68 @@ export async function renderSeoHtml(
   ).trim();
   const gscCode = (process.env.GSC_VERIFICATION_CODE || '').trim();
 
-  let html = shell
-    .replace(/<html\s+lang="[^"]*"/i, `<html lang="${isEn ? 'en' : 'zh-CN'}"`)
-    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
-    .replace(
-      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="description" content="${safeDesc}" />`
-    )
-    .replace(
-      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
-      `<meta property="og:title" content="${safeTitle}" />`
-    )
-    .replace(
-      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
-      `<meta property="og:description" content="${safeDesc}" />`
-    );
-
   const jsonLdPayload = {
     '@context': 'https://schema.org',
     '@graph': graphNodes
   };
 
-  const gaSnippet = gaId
-    ? `<script async src="https://www.googletagmanager.com/gtag/js?id=${escHtml(gaId)}"></script>
+  const hasShellGa = /googletagmanager\.com\/gtag\/js/i.test(shell);
+  const gaSnippet =
+    gaId && !hasShellGa
+      ? `<script async src="https://www.googletagmanager.com/gtag/js?id=${escHtml(gaId)}"></script>
     <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}window.__WP_GA_ID__=${JSON.stringify(gaId)};gtag('js',new Date());gtag('config',${JSON.stringify(gaId)},{send_page_view:false});</script>`
-    : '';
+      : '';
 
-  const extraHead = [
+  const seoHeadBlock = [
+    '<!-- WP_SEO_HEAD_START -->',
+    `<title>${safeTitle}</title>`,
+    `<meta name="description" content="${safeDesc}" />`,
     `<link rel="canonical" href="${safeCanonical}" />`,
-    `<link rel="alternate" hreflang="zh-CN" href="${zhHref}" />`,
-    `<link rel="alternate" hreflang="en" href="${enHref}" />`,
-    `<link rel="alternate" hreflang="x-default" href="${safeCanonical}" />`,
-    `<link rel="alternate" type="text/markdown" href="${SITE_ORIGIN}/llms.txt" title="LLM Documentation" />`,
-    `<meta property="og:url" content="${safeCanonical}" />`,
+    `<link rel="alternate" hreflang="zh-CN" href="${safeZhHref}" />`,
+    `<link rel="alternate" hreflang="en" href="${safeEnHref}" />`,
+    `<link rel="alternate" hreflang="x-default" href="${safeXDefaultHref}" />`,
     `<meta property="og:type" content="website" />`,
     `<meta property="og:site_name" content="WinGet Pulse" />`,
+    `<meta property="og:url" content="${safeCanonical}" />`,
+    `<meta property="og:title" content="${safeTitle}" />`,
+    `<meta property="og:description" content="${safeDesc}" />`,
+    `<meta property="og:image" content="${SITE_ORIGIN}/og-banner.png" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
     gscCode ? `<meta name="google-site-verification" content="${escHtml(gscCode)}" />` : '',
     `<script type="application/ld+json">${JSON.stringify(jsonLdPayload)}</script>`,
-    gaSnippet
+    gaSnippet,
+    '<!-- WP_SEO_HEAD_END -->'
   ]
     .filter(Boolean)
     .join('\n    ');
 
-  html = html.replace('</head>', `    ${extraHead}\n  </head>`);
+  let html = shell.replace(/<html\s+lang="[^"]*"/i, `<html lang="${isEn ? 'en' : 'zh-CN'}"`);
+
+  if (/<!--\s*WP_SEO_HEAD_START\s*-->[\s\S]*?<!--\s*WP_SEO_HEAD_END\s*-->/i.test(html)) {
+    html = html.replace(
+      /<!--\s*WP_SEO_HEAD_START\s*-->[\s\S]*?<!--\s*WP_SEO_HEAD_END\s*-->/i,
+      seoHeadBlock
+    );
+  } else {
+    // Fallback cleanup if a template without markers is ever loaded
+    html = html
+      .replace(/<title>[\s\S]*?<\/title>\s*/gi, '')
+      .replace(/<meta\s+name="(?:description|twitter:card|google-site-verification)"[\s\S]*?\/?>\s*/gi, '')
+      .replace(/<meta\s+property="og:[^"]+"[\s\S]*?\/?>\s*/gi, '')
+      .replace(/<link\s+rel="(?:canonical|alternate)"[\s\S]*?\/?>\s*/gi, '')
+      .replace(/<script\s+type="application\/ld\+json">[\s\S]*?<\/script>\s*/gi, '')
+      .replace('</head>', `    ${seoHeadBlock}\n  </head>`);
+  }
+
   if (ssrBodyHtml) {
-    html = html.replace('<div id="root"></div>', `<div id="root">${ssrBodyHtml}</div>`);
+    if (/<!--\s*WP_SSR_ROOT_START\s*-->[\s\S]*?<!--\s*WP_SSR_ROOT_END\s*-->/i.test(html)) {
+      html = html.replace(
+        /<!--\s*WP_SSR_ROOT_START\s*-->[\s\S]*?<!--\s*WP_SSR_ROOT_END\s*-->/i,
+        `<!-- WP_SSR_ROOT_START -->${ssrBodyHtml}<!-- WP_SSR_ROOT_END -->`
+      );
+    } else {
+      html = html.replace('<div id="root"></div>', `<div id="root">${ssrBodyHtml}</div>`);
+    }
   }
   return { html, status };
 }
@@ -726,8 +750,7 @@ export async function renderCoreSitemapXml(): Promise<string> {
     `  <url><loc>${SITE_ORIGIN}/</loc><lastmod>${lastmod}</lastmod><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
     `  <url><loc>${SITE_ORIGIN}/queue</loc><lastmod>${lastmod}</lastmod><changefreq>hourly</changefreq><priority>0.9</priority></url>`,
     `  <url><loc>${SITE_ORIGIN}/packages</loc><lastmod>${lastmod}</lastmod><changefreq>daily</changefreq><priority>0.9</priority></url>`,
-    `  <url><loc>${SITE_ORIGIN}/pack</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>`,
-    `  <url><loc>${SITE_ORIGIN}/llms.txt</loc><lastmod>${lastmod}</lastmod><changefreq>daily</changefreq><priority>0.7</priority></url>`
+    `  <url><loc>${SITE_ORIGIN}/pack</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>`
   ];
 
   for (const num of prNumbers) {

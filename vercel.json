@@ -66,6 +66,16 @@
       "destination": "/api/index?__path=robots.txt"
     },
     {
+      "source": "/",
+      "has": [
+        {
+          "type": "query",
+          "key": "lang"
+        }
+      ],
+      "destination": "/api/index?__path=seo&__route=/"
+    },
+    {
       "source": "/index.md",
       "destination": "/api/index?__path=seo&__route=/index.md"
     },
