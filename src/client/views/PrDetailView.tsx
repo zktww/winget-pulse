@@ -1,0 +1,759 @@
+import { useEffect, useState } from 'react';
+import type { PrEstimatorResponse } from '../../shared/types';
+import { formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
+import { CopyButton } from '../components/CopyButton';
+import { GitHubLabelChip } from '../components/StatusPill';
+import type { RouteState } from '../lib/router';
+
+interface PrDetailViewProps {
+  prNumber: number;
+  locale: Locale;
+  isWatched: boolean;
+  onToggleWatch: (diag: PrEstimatorResponse) => void;
+  onNavigate: (route: RouteState) => void;
+  onToast: (msg: string) => void;
+}
+
+function downloadPrSharePng(diag: PrEstimatorResponse, locale: Locale): void {
+  const pr = diag.pr;
+  const canvas = document.createElement('canvas');
+  canvas.width = 1200;
+  canvas.height = 630;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const grad = ctx.createLinearGradient(0, 0, 1200, 630);
+  grad.addColorStop(0, '#051026');
+  grad.addColorStop(1, '#0C1E44');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 1200, 630);
+
+  // Subtle signature pulse wave
+  ctx.strokeStyle = 'rgba(49, 142, 253, 0.45)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(0, 545);
+  ctx.bezierCurveTo(280, 510, 480, 565, 760, 520);
+  ctx.bezierCurveTo(960, 488, 1080, 510, 1200, 485);
+  ctx.stroke();
+
+  // Brand header
+  ctx.fillStyle = '#318EFD';
+  ctx.font = '700 28px Inter, -apple-system, sans-serif';
+  ctx.fillText('WinGet Pulse · PR 实时进度', 80, 96);
+
+  // PR & Author
+  ctx.fillStyle = '#5AA6FF';
+  ctx.font = '600 26px "JetBrains Mono", monospace';
+  ctx.fillText(`#${pr.prNumber}  ·  @${pr.author}`, 80, 185);
+
+  // Package ID + Version
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 50px Inter, -apple-system, sans-serif';
+  const titleText = `${pr.packageId} ${pr.targetVersion ?? ''}`.trim().slice(0, 38);
+  ctx.fillText(titleText, 80, 260);
+
+  // Progress bar
+  ctx.fillStyle = '#12224A';
+  ctx.beginPath();
+  ctx.roundRect(80, 320, 1040, 22, 11);
+  ctx.fill();
+
+  const pct = pr.mergedAt
+    ? 1
+    : pr.stage === 'publishing'
+      ? 0.88
+      : pr.queueRank && pr.laneTotal
+        ? Math.min(0.92, Math.max(0.1, (pr.laneTotal - pr.queueRank + 1) / pr.laneTotal))
+        : 0.25;
+  const barGrad = ctx.createLinearGradient(80, 0, 1120, 0);
+  barGrad.addColorStop(0, '#155CE8');
+  barGrad.addColorStop(1, '#318EFD');
+  ctx.fillStyle = barGrad;
+  ctx.beginPath();
+  ctx.roundRect(80, 320, Math.round(1040 * pct), 22, 11);
+  ctx.fill();
+
+  // Stats
+  ctx.fillStyle = '#8DA0BF';
+  ctx.font = '500 22px Inter, -apple-system, sans-serif';
+  ctx.fillText(locale === 'zh' ? '当前通道排名' : 'Lane Queue Rank', 80, 415);
+  ctx.fillText(locale === 'zh' ? '预计上线窗口' : 'Estimated Arrival', 620, 415);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 46px "JetBrains Mono", monospace';
+  const rankStr =
+    pr.queueRank && pr.laneTotal
+      ? `#${pr.queueRank.toLocaleString('en-US')} / ${pr.laneTotal.toLocaleString('en-US')}`
+      : pr.mergedAt
+        ? 'Merged'
+        : pr.stage;
+  ctx.fillText(rankStr, 80, 474);
+
+  ctx.fillStyle = '#22C58B';
+  ctx.fillText(formatEtaRange(pr, locale).full, 620, 474);
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '500 21px "JetBrains Mono", monospace';
+  ctx.fillText(`winget.zktww.cn/pr/${pr.prNumber}`, 80, 580);
+
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `winget-pr-${pr.prNumber}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 'image/png');
+}
+
+export function PrDetailView({
+  prNumber,
+  locale,
+  isWatched,
+  onToggleWatch,
+  onNavigate,
+  onToast
+}: PrDetailViewProps) {
+  const [data, setData] = useState<PrEstimatorResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
+  const [jumpInput, setJumpInput] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setNotFound(false);
+
+    (async () => {
+      try {
+        const res = await fetch(`/api/prs/${prNumber}`);
+        if (res.status === 404) {
+          if (!cancelled) {
+            setNotFound(true);
+            setData(null);
+          }
+          return;
+        }
+        if (!res.ok) throw new Error('PR lookup failed');
+        const json = (await res.json()) as PrEstimatorResponse;
+        if (!cancelled) {
+          setData(json);
+          document.title = `#${json.pr.prNumber} ${json.pr.packageId} — WinGet Pulse`;
+        }
+      } catch {
+        if (!cancelled) setNotFound(true);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [prNumber]);
+
+  const handleJump = (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Number(jumpInput.replace(/[^0-9]/g, ''));
+    if (Number.isInteger(num) && num > 0) {
+      setJumpInput('');
+      onNavigate({ name: 'pr', num });
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="max-w-4xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-6">
+        <div className="h-5 w-28 rounded skeleton" />
+        <div className="h-9 w-80 rounded-lg skeleton" />
+        <div className="grid grid-cols-5 gap-2 pt-2">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-14 rounded-xl skeleton" />
+          ))}
+        </div>
+        <div className="grid md:grid-cols-2 gap-4">
+          <div className="h-44 rounded-3xl skeleton" />
+          <div className="h-44 rounded-3xl skeleton" />
+        </div>
+        <div className="h-20 rounded-2xl skeleton" />
+      </div>
+    );
+  }
+
+  if (notFound || !data) {
+    return (
+      <div className="max-w-2xl mx-auto px-4 sm:px-5 py-14 text-center space-y-5">
+        <h1 className="text-[24px] font-bold">
+          {locale === 'zh' ? `未找到 PR #${prNumber}` : `PR #${prNumber} Not Found`}
+        </h1>
+        <p className="text-[14px]" style={{ color: 'var(--muted)' }}>
+          {locale === 'zh'
+            ? '请确认该编号为 microsoft/winget-pkgs 仓库的有效 Pull Request 编号。'
+            : 'Please verify that this number corresponds to a Pull Request in microsoft/winget-pkgs.'}
+        </p>
+        <form onSubmit={handleJump} className="flex max-w-sm mx-auto gap-2">
+          <input
+            value={jumpInput}
+            onChange={(e) => setJumpInput(e.target.value)}
+            placeholder={locale === 'zh' ? '输入其他 PR 编号，如 482214…' : 'Try e.g. 482214…'}
+            className="flex-1 h-10 px-3.5 rounded-xl text-[14px] mono outline-none"
+            style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}
+          />
+          <button
+            type="submit"
+            className="h-10 px-4 rounded-xl text-[13px] font-semibold text-white cursor-pointer"
+            style={{ background: 'var(--brand)' }}
+          >
+            {locale === 'zh' ? '查询' : 'Check'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  const { pr, aheadInLane, passedInLane, fixCommand, localTestCommand } = data;
+  const eta = formatEtaRange(pr, locale);
+  const isSynced = Boolean(pr.mergedAt && pr.labels.includes('CDN-Synced'));
+  const isMerged = Boolean(pr.mergedAt);
+
+  // Compute 5-step stepper index (1..5)
+  let activeStep = 3;
+  if (isSynced) activeStep = 6; // all 5 completed
+  else if (isMerged) activeStep = 5;
+  else if (pr.stage === 'publishing') activeStep = 4;
+  else if (pr.stage === 'moderator') activeStep = 3;
+  else if (pr.stage === 'validating' || pr.stage === 'blocked') activeStep = 2;
+
+  const steps =
+    locale === 'zh'
+      ? ['提交', '自动验证', '人工审核', '合并', '可安装']
+      : ['Opened', 'CI Check', 'Moderator', 'Merged', 'Installable'];
+
+  const progressPct = isMerged
+    ? 100
+    : pr.stage === 'publishing'
+      ? 90
+      : pr.queueRank && pr.laneTotal
+        ? Math.min(96, Math.max(6, Math.round(((passedInLane + 1) / pr.laneTotal) * 100)))
+        : pr.stage === 'validating'
+          ? 20
+          : 12;
+
+  const shareUrl = `${window.location.origin}/pr/${pr.prNumber}`;
+  const badgeUrl = `${window.location.origin}/badge/pr/${pr.prNumber}.svg`;
+  const badgeMd = `[![WinGet](${badgeUrl})](${shareUrl})`;
+
+  const confidenceLabel =
+    pr.etaConfidence === 'high'
+      ? { text: locale === 'zh' ? '高' : 'High', cls: 'tint-ok' }
+      : pr.etaConfidence === 'low'
+        ? { text: locale === 'zh' ? '暂停' : 'Paused', cls: 'tint-err' }
+        : { text: locale === 'zh' ? '中' : 'Medium', cls: 'tint-warn' };
+
+  return (
+    <div className="max-w-4xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
+      {/* Top Breadcrumb + Quick PR Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-5 text-[12px]">
+        <div className="flex items-center gap-1.5" style={{ color: 'var(--muted)' }}>
+          <button
+            type="button"
+            onClick={() => onNavigate({ name: 'home' })}
+            className="cursor-pointer hover:underline"
+          >
+            {locale === 'zh' ? '首页' : 'Home'}
+          </button>
+          <span>/</span>
+          <button
+            type="button"
+            onClick={() => onNavigate({ name: 'queue' })}
+            className="cursor-pointer hover:underline"
+          >
+            {locale === 'zh' ? '队列雷达' : 'Queue Radar'}
+          </button>
+          <span>/</span>
+          <span className="mono">#{pr.prNumber}</span>
+        </div>
+
+        <form onSubmit={handleJump} className="flex items-center gap-1.5">
+          <input
+            value={jumpInput}
+            onChange={(e) => setJumpInput(e.target.value)}
+            placeholder={locale === 'zh' ? '查其他 #PR 号…' : 'Jump to #PR…'}
+            className="w-32 sm:w-36 h-7 px-2.5 rounded-lg text-[12px] mono outline-none"
+            style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}
+          />
+          <button
+            type="submit"
+            className="h-7 px-2.5 rounded-lg text-[12px] font-medium cursor-pointer"
+            style={{ background: 'var(--s1)', color: 'var(--brand)' }}
+          >
+            GO
+          </button>
+        </form>
+      </div>
+
+      {/* PR Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-3 text-[13px]">
+            <a
+              href={pr.htmlUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="mono font-semibold hover:underline"
+              style={{ color: 'var(--brand)' }}
+            >
+              #{pr.prNumber} ↗
+            </a>
+            {pr.packageId !== 'Unknown.PRTitle' ? (
+              <button
+                type="button"
+                onClick={() => onNavigate({ name: 'package', id: pr.packageId })}
+                className="text-[12px] hover:underline cursor-pointer"
+                style={{ color: 'var(--muted)' }}
+              >
+                {locale === 'zh' ? '查看软件页 →' : 'Package page →'}
+              </button>
+            ) : null}
+          </div>
+
+          <h1 className="text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] mt-1 break-all">
+            {pr.packageId}{' '}
+            {pr.targetVersion ? (
+              <span className="mono font-medium" style={{ color: 'var(--muted)' }}>
+                {pr.targetVersion}
+              </span>
+            ) : null}
+          </h1>
+
+          <div className="text-[13px] mt-1 flex flex-wrap items-center gap-x-2 gap-y-1" style={{ color: 'var(--muted)' }}>
+            <span>
+              {pr.lane === 'newpkg'
+                ? locale === 'zh'
+                  ? 'New package (新软件首次收录)'
+                  : 'New package'
+                : locale === 'zh'
+                  ? 'Version update (版本更新)'
+                  : 'Version update'}
+            </span>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={() => onNavigate({ name: 'author', handle: pr.author })}
+              className="font-medium hover:underline cursor-pointer"
+              style={{ color: 'var(--brand)' }}
+            >
+              @{pr.author}
+            </button>
+            <span>·</span>
+            <span>
+              {formatRelativeAgo(pr.createdAt, locale)}
+              {locale === 'zh' ? '提交' : ' opened'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onToggleWatch(data)}
+            className="h-9 px-4 rounded-xl text-[13px] font-semibold cursor-pointer transition-colors"
+            style={{
+              background: isWatched ? 'var(--s2)' : 'var(--brand)',
+              color: isWatched ? 'var(--brand)' : '#FFFFFF'
+            }}
+          >
+            {isWatched
+              ? locale === 'zh'
+                ? '🔔 已关注'
+                : '🔔 Watching'
+              : locale === 'zh'
+                ? '🔔 关注'
+                : '🔔 Watch'}
+          </button>
+
+          <CopyButton
+            text={shareUrl}
+            label={locale === 'zh' ? '分享链接' : 'Share'}
+            locale={locale}
+            onCopied={() =>
+              onToast(locale === 'zh' ? 'PR 进度页链接已复制' : 'PR link copied')
+            }
+            className="h-9 px-4 rounded-xl text-[13px] font-semibold bg-[var(--s1)] hover:bg-[var(--s2)]"
+          />
+        </div>
+      </div>
+
+      {/* 5-Step Pipeline Stepper */}
+      <div className="mt-8 grid grid-cols-5 gap-1.5 sm:gap-2 text-center text-[11px] sm:text-[12px]">
+        {steps.map((label, i) => {
+          const stepNum = i + 1;
+          const isBlockedHere = pr.stage === 'blocked' && stepNum === 2;
+          const isDone = stepNum < activeStep && !isBlockedHere;
+          const isCurrent = stepNum === activeStep && !isBlockedHere;
+
+          return (
+            <div key={label}>
+              <div
+                className={`mx-auto w-8 h-8 rounded-full grid place-items-center font-semibold ${
+                  isCurrent ? 'ring-4' : ''
+                }`}
+                style={{
+                  background: isBlockedHere
+                    ? 'var(--err)'
+                    : isDone
+                      ? 'var(--ok)'
+                      : isCurrent
+                        ? 'var(--brand)'
+                        : 'var(--s2)',
+                  color: isBlockedHere || isDone || isCurrent ? '#FFFFFF' : 'var(--muted)',
+                  boxShadow: isCurrent
+                    ? '0 0 0 4px color-mix(in srgb, var(--brand) 24%, transparent)'
+                    : undefined
+                }}
+              >
+                {isBlockedHere ? '!' : isDone ? '✓' : isCurrent ? '●' : stepNum}
+              </div>
+              <div
+                className={`mt-2 truncate ${isCurrent || isBlockedHere ? 'font-semibold' : ''}`}
+                style={{
+                  color: isBlockedHere
+                    ? 'var(--err)'
+                    : isCurrent
+                      ? 'var(--brand)'
+                      : isDone
+                        ? 'var(--ink)'
+                        : 'var(--muted)'
+                }}
+              >
+                {label}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 2 Hero Rank & ETA Cards */}
+      <div className="mt-8 grid md:grid-cols-2 gap-4">
+        <div className="rounded-3xl p-6" style={{ background: 'var(--s1)' }}>
+          <div className="text-[12px]" style={{ color: 'var(--muted)' }}>
+            {pr.lane === 'newpkg'
+              ? locale === 'zh'
+                ? '新包通道排名 (FIFO)'
+                : 'New-Package Lane Rank'
+              : locale === 'zh'
+                ? '更新快车道排名 (FIFO)'
+                : 'Update Fast-Lane Rank'}
+          </div>
+
+          <div className="mt-1 text-[34px] sm:text-[40px] font-bold mono num leading-tight">
+            {pr.queueRank ? (
+              <>
+                {pr.queueRank.toLocaleString('en-US')}{' '}
+                <span className="text-[16px] font-medium" style={{ color: 'var(--muted)' }}>
+                  / {pr.laneTotal.toLocaleString('en-US')}
+                </span>
+              </>
+            ) : isMerged ? (
+              <span style={{ color: 'var(--ok)' }}>
+                {locale === 'zh' ? '已合并' : 'Merged'}
+              </span>
+            ) : pr.stage === 'validating' ? (
+              <span>{locale === 'zh' ? '自动验证中' : 'Validating'}</span>
+            ) : (
+              <span style={{ color: 'var(--err)' }}>
+                {locale === 'zh' ? '暂停排队' : 'Paused'}
+              </span>
+            )}
+          </div>
+
+          <div
+            className="mt-3.5 h-2.5 rounded-full overflow-hidden"
+            style={{ background: 'var(--s2)' }}
+          >
+            <div
+              className="h-2.5 rounded-full transition-all"
+              style={{
+                width: `${progressPct}%`,
+                background:
+                  pr.stage === 'blocked'
+                    ? 'var(--err)'
+                    : 'linear-gradient(90deg, #155CE8, #318EFD)'
+              }}
+            />
+          </div>
+
+          <div className="mt-2.5 text-[12px]" style={{ color: 'var(--muted)' }}>
+            {pr.queueRank ? (
+              locale === 'zh' ? (
+                `前方 ${aheadInLane.toLocaleString('en-US')} 个 · 已超过 ${passedInLane.toLocaleString('en-US')} 个后提交 PR`
+              ) : (
+                `${aheadInLane.toLocaleString('en-US')} ahead · passed ${passedInLane.toLocaleString('en-US')} newer PRs`
+              )
+            ) : isMerged ? (
+              locale === 'zh' ? (
+                '代码已合入 master 分支'
+              ) : (
+                'Merged into microsoft/winget-pkgs master'
+              )
+            ) : (
+              locale === 'zh' ? (
+                `当前同阶段共 ${pr.laneTotal.toLocaleString('en-US')} 个 PR`
+              ) : (
+                `${pr.laneTotal.toLocaleString('en-US')} PRs in this stage`
+              )
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-3xl p-6" style={{ background: 'var(--s1)' }}>
+          <div className="text-[12px]" style={{ color: 'var(--muted)' }}>
+            {locale === 'zh' ? '预计上线' : 'Estimated Arrival'}
+          </div>
+
+          <div className="mt-1 text-[34px] sm:text-[40px] font-bold mono num leading-tight">
+            {eta.value}{' '}
+            {eta.unit ? <span className="text-[16px] font-medium font-sans">{eta.unit}</span> : null}
+          </div>
+
+          <div className="mt-3 text-[12px] space-y-1" style={{ color: 'var(--muted)' }}>
+            {pr.lane === 'newpkg' && pr.stage === 'moderator' ? (
+              <>
+                <div>
+                  {locale === 'zh'
+                    ? `乐观：按近 30 日批量清理节奏（约 ${data.newPkg30dDailyRate}/天合并 + 审核分流）`
+                    : `Optimistic: 30d batch review pace (~${data.newPkg30dDailyRate}/day merged)`}
+                </div>
+                <div>
+                  {locale === 'zh'
+                    ? `保守：按近 7 日常规审核速度（近 7 日合并 ${data.mergedNewPkg7d} 个，约 ${data.newPkg7dDailyRate}/天）`
+                    : `Conservative: 7d review pace (${data.mergedNewPkg7d} merged in 7d, ~${data.newPkg7dDailyRate}/day)`}
+                </div>
+              </>
+            ) : (
+              <div>
+                {locale === 'zh'
+                  ? `参考吞吐：快车道每小时约消化 ${data.velocityPerHour} 个版本更新 PR`
+                  : `Fast-lane throughput: ~${data.velocityPerHour} PRs merged/hour`}
+              </div>
+            )}
+            <div>
+              {locale === 'zh' ? '估算可信度：' : 'Confidence: '}
+              <span className={`px-1.5 py-0.5 rounded font-medium ${confidenceLabel.cls}`}>
+                {confidenceLabel.text}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Actionable Guidance Banner */}
+      {pr.stage === 'blocked' ? (
+        <div className="mt-4 rounded-2xl p-5 space-y-3 tint-err">
+          <div className="flex gap-3">
+            <span className="text-[18px] shrink-0">⚠️</span>
+            <div>
+              <b>{locale === 'zh' ? '需要作者处理才能恢复排队：' : 'Author Action Required:'}</b>
+              <div className="text-[13px] mt-0.5 opacity-95">
+                {pr.blockingReason ??
+                  (locale === 'zh'
+                    ? '存在阻塞标签，请前往 GitHub PR 查看机器人日志。'
+                    : 'Blocking label detected; check GitHub PR checks.')}
+              </div>
+            </div>
+          </div>
+          {fixCommand ? (
+            <div
+              className="rounded-xl p-3 flex items-center justify-between gap-3"
+              style={{ background: '#051026', color: '#F1F5F9' }}
+            >
+              <code className="mono text-[12px] truncate select-all">{fixCommand}</code>
+              <CopyButton
+                text={fixCommand}
+                label={locale === 'zh' ? '复制修复命令' : 'Copy Fix'}
+                locale={locale}
+                className="h-7 px-3 rounded-lg text-[11px] font-semibold text-white bg-[#155CE8] shrink-0"
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : isSynced ? (
+        <div className="mt-4 rounded-2xl p-5 flex gap-3 tint-ok">
+          <span className="text-[18px] shrink-0">🎉</span>
+          <div>
+            <b>{locale === 'zh' ? '已正式上线微软全球 CDN！' : 'Published on Microsoft CDN!'}</b>
+            <div className="text-[13px] mt-0.5 opacity-90">
+              {locale === 'zh'
+                ? `现在任何 Windows 终端均可直接执行 winget install -e --id ${pr.packageId} 安装此版本。`
+                : `Users can now run winget install -e --id ${pr.packageId} immediately.`}
+            </div>
+          </div>
+        </div>
+      ) : pr.stage === 'validating' ? (
+        <div className="mt-4 rounded-2xl p-5 flex gap-3 tint-warn">
+          <span className="text-[18px] shrink-0">⏳</span>
+          <div>
+            <b>
+              {locale === 'zh'
+                ? '正在等待 Azure 自动化沙箱验证。'
+                : 'Azure Sandbox Validation Running.'}
+            </b>
+            <div className="text-[13px] mt-0.5 opacity-90">
+              {locale === 'zh'
+                ? '流水线正在校验安装包 SHA256、SmartScreen 信誉与静默安装行为，通常 5–15 分钟内自动亮绿灯进入排队。'
+                : 'Verifying installer SHA256 and silent install behavior; usually completes in 5–15 minutes.'}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-4 rounded-2xl p-5 flex gap-3 tint-ok">
+          <span className="text-[18px] shrink-0">✅</span>
+          <div>
+            <b>{locale === 'zh' ? '你不需要做任何事。' : 'No action needed from you.'}</b>
+            <div className="text-[13px] mt-0.5 opacity-90">
+              {locale === 'zh'
+                ? '所有自动校验均已通过（Validation-Completed），正在按先进先出顺序等待微软 Moderator 人工复核。请勿频繁 Force Push 以免重跑流水线。'
+                : 'All automated checks passed. Your PR is queued in FIFO order awaiting Moderator review.'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* README Badge & Share Card Grid */}
+      <div className="mt-8 grid md:grid-cols-2 gap-4">
+        <div className="rounded-2xl p-5 flex flex-col justify-between" style={{ background: 'var(--s1)' }}>
+          <div>
+            <div className="text-[13px] font-semibold mb-3">
+              {locale === 'zh' ? 'README 实时状态徽章' : 'Live README Status Badge'}
+            </div>
+            <img
+              src={`/badge/pr/${pr.prNumber}.svg`}
+              alt={`winget PR #${pr.prNumber} badge`}
+              height={22}
+              className="h-[22px] w-auto rounded"
+            />
+            <div
+              className="mono text-[11px] mt-3 p-2.5 rounded-lg truncate select-all"
+              style={{ background: 'var(--s0)', color: 'var(--muted)' }}
+            >
+              {badgeMd}
+            </div>
+          </div>
+          <div className="mt-3 flex items-center gap-2">
+            <CopyButton
+              text={badgeMd}
+              label={locale === 'zh' ? '复制 Markdown' : 'Copy Markdown'}
+              locale={locale}
+              onCopied={() =>
+                onToast(locale === 'zh' ? 'README 徽章代码已复制' : 'Badge Markdown copied')
+              }
+              className="h-8 px-3.5 rounded-lg text-[12px] font-semibold text-white bg-[var(--brand)]"
+            />
+            <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+              {locale === 'zh' ? '上线后自动变为绿色 published' : 'Auto-updates when published'}
+            </span>
+          </div>
+        </div>
+
+        <div className="rounded-2xl p-5 flex flex-col justify-between" style={{ background: 'var(--s1)' }}>
+          <div>
+            <div className="text-[13px] font-semibold mb-3">
+              {locale === 'zh' ? '分享卡片预览' : 'Share Card Preview'}
+            </div>
+            <div className="rounded-xl overflow-hidden" style={{ background: '#051026', color: '#FFFFFF' }}>
+              <div className="p-4">
+                <div className="text-[11px] opacity-60">WinGet Pulse · PR 进度</div>
+                <div className="font-bold mt-1 truncate">
+                  {pr.packageId} {pr.targetVersion ?? ''}
+                </div>
+                <div className="mt-3 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className="h-1.5 rounded-full"
+                    style={{ width: `${progressPct}%`, background: '#318EFD' }}
+                  />
+                </div>
+                <div className="mt-2 flex justify-between text-[11px] opacity-80 mono">
+                  <span>
+                    {pr.queueRank && pr.laneTotal
+                      ? `#${pr.queueRank.toLocaleString('en-US')} / ${pr.laneTotal.toLocaleString('en-US')}`
+                      : `#${pr.prNumber}`}
+                  </span>
+                  <span>
+                    {locale === 'zh' ? '预计 ' : 'ETA '}
+                    {eta.full}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                downloadPrSharePng(data, locale);
+                onToast(locale === 'zh' ? '正在导出高清 PNG 分享卡…' : 'Downloading PNG card…');
+              }}
+              className="h-8 px-3.5 rounded-lg text-[12px] font-semibold text-white cursor-pointer"
+              style={{ background: 'var(--brand)' }}
+            >
+              {locale === 'zh' ? '⬇ 保存 PNG 卡片' : '⬇ Save PNG'}
+            </button>
+            <CopyButton
+              text={shareUrl}
+              label={locale === 'zh' ? '复制链接' : 'Copy Link'}
+              locale={locale}
+              className="h-8 px-3 rounded-lg text-[12px] font-semibold bg-[var(--s0)]"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Labels & Geek Local Test Command */}
+      <div className="mt-6 rounded-2xl p-5 space-y-4" style={{ background: 'var(--s1)' }}>
+        <div>
+          <div className="text-[12px] font-semibold mb-2" style={{ color: 'var(--muted)' }}>
+            {locale === 'zh' ? '当前 GitHub 官方标签' : 'Live GitHub Labels'}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {pr.labels.length > 0 ? (
+              pr.labels.map((l) => <GitHubLabelChip key={l} label={l} />)
+            ) : (
+              <span className="text-[12px]" style={{ color: 'var(--muted)' }}>
+                {locale === 'zh' ? '暂无标签（刚提交等待 Bot 打标）' : 'No labels yet'}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {!isSynced ? (
+          <div>
+            <div className="text-[12px] font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
+              {locale === 'zh'
+                ? '等不及过审？在本地抢先验证安装此 PR 清单：'
+                : 'Test & install this PR manifest locally right now:'}
+            </div>
+            <div
+              className="rounded-xl p-2.5 pl-3.5 flex items-center justify-between gap-2"
+              style={{ background: 'var(--s0)' }}
+            >
+              <code className="mono text-[11.5px] truncate select-all" style={{ color: 'var(--muted)' }}>
+                {localTestCommand}
+              </code>
+              <CopyButton
+                text={localTestCommand}
+                label={locale === 'zh' ? '复制' : 'Copy'}
+                locale={locale}
+                className="h-7 px-2.5 rounded-lg text-[11px] font-semibold tint-brand shrink-0"
+              />
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

@@ -1,97 +1,196 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #f8fafc;
-  --card: #ffffff;
-  --subtle: #f1f5f9;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --fg: #051026;
-  --muted: #64748b;
-  --code-fg: #0f172a;
-  --primary: #155ce8;
+  --brand: #155ce8;
+  --brand-2: #318efd;
+  --ink: #051026;
+  --muted: #5b6b85;
+  --s0: #ffffff;
+  --s1: #f6f8fc;
+  --s2: #eef3fb;
+  --line: #e3e9f3;
+  --ok: #0e9f6e;
+  --warn: #d97706;
+  --err: #dc2626;
+  --body: #155ce8;
+
+  /* Compatibility aliases */
+  --bg: var(--s0);
+  --fg: var(--ink);
+  --card: var(--s1);
+  --subtle: var(--s2);
+  --border: var(--line);
+  --primary: var(--brand);
   --primary-fg: #ffffff;
-  --success: #059669;
-  --warning: #d97706;
-  --error: #dc2626;
+  --success: var(--ok);
+  --warning: var(--warn);
+  --error: var(--err);
 }
 
 html.dark {
-  --bg: #051026;
-  --card: #0c1933;
-  --subtle: #132342;
-  --border: #1d3158;
-  --border-strong: #2b4475;
-  --fg: #f1f5f9;
-  --muted: #94a3b8;
-  --code-fg: #e2e8f0;
-  --primary: #318efd;
+  --brand: #318efd;
+  --brand-2: #5aa6ff;
+  --ink: #f1f5f9;
+  --muted: #8da0bf;
+  --s0: #051026;
+  --s1: #0b1730;
+  --s2: #12224a;
+  --line: #1c2e58;
+  --ok: #22c58b;
+  --warn: #f2a93b;
+  --err: #f26363;
+  --body: #ffffff;
+
+  --bg: var(--s0);
+  --fg: var(--ink);
+  --card: var(--s1);
+  --subtle: var(--s2);
+  --border: var(--line);
+  --primary: var(--brand);
   --primary-fg: #ffffff;
-  --success: #10b981;
-  --warning: #f59e0b;
-  --error: #ef4444;
+  --success: var(--ok);
+  --warning: var(--warn);
+  --error: var(--err);
 }
 
 body {
-  background-color: var(--bg);
-  color: var(--fg);
-  font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background-color: var(--s0);
+  color: var(--ink);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  overflow-x: hidden;
 }
 
-.tint-primary {
-  background-color: color-mix(in srgb, var(--primary) 13%, transparent);
-  border-color: color-mix(in srgb, var(--primary) 32%, transparent);
-  color: var(--primary);
+.mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-.tint-success {
-  background-color: color-mix(in srgb, var(--success) 14%, transparent);
-  border-color: color-mix(in srgb, var(--success) 32%, transparent);
-  color: var(--success);
+.num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 
-.tint-warning {
-  background-color: color-mix(in srgb, var(--warning) 15%, transparent);
-  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
-  color: var(--warning);
+.tint-ok {
+  color: var(--ok);
+  background-color: color-mix(in srgb, var(--ok) 12%, transparent);
 }
 
-.tint-error {
-  background-color: color-mix(in srgb, var(--error) 14%, transparent);
-  border-color: color-mix(in srgb, var(--error) 32%, transparent);
-  color: var(--error);
+.tint-warn {
+  color: var(--warn);
+  background-color: color-mix(in srgb, var(--warn) 13%, transparent);
+}
+
+.tint-err {
+  color: var(--err);
+  background-color: color-mix(in srgb, var(--err) 12%, transparent);
+}
+
+.tint-brand {
+  color: var(--brand);
+  background-color: color-mix(in srgb, var(--brand) 11%, transparent);
 }
 
 .tint-muted {
-  background-color: color-mix(in srgb, var(--fg) 6%, transparent);
-  border-color: var(--border);
   color: var(--muted);
+  background-color: color-mix(in srgb, var(--ink) 6%, transparent);
 }
 
-.active-ring {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 40%, transparent);
-  border-color: var(--primary);
+.card-hover {
+  transition: background-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
 }
 
-@keyframes pulse-dot {
-  0%, 100% {
+.card-hover:hover {
+  background-color: var(--s2);
+  box-shadow: 0 8px 26px -14px color-mix(in srgb, var(--brand) 42%, transparent);
+  transform: translateY(-1px);
+}
+
+.hero-glow {
+  background: radial-gradient(
+    64% 85% at 50% 0%,
+    color-mix(in srgb, var(--brand) 14%, transparent),
+    transparent 72%
+  );
+}
+
+@keyframes dash {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes blip {
+  0%,
+  100% {
     opacity: 1;
     transform: scale(1);
   }
   50% {
-    opacity: 0.45;
-    transform: scale(0.86);
+    opacity: 0.35;
+    transform: scale(1.45);
   }
 }
 
-.live-dot {
-  animation: pulse-dot 2.2s ease-in-out infinite;
+@keyframes live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.32;
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0.55;
+  }
+}
+
+.pulse-path {
+  stroke-dasharray: 1500;
+  stroke-dashoffset: 1500;
+  animation: dash 2.2s ease-out forwards;
+}
+
+.pulse-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: blip 1.8s ease-in-out infinite;
+}
+
+.live {
+  animation: live-pulse 1.6s ease-in-out infinite;
+}
+
+.skeleton {
+  background-color: var(--s2);
+  animation: shimmer 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-path,
+  .pulse-dot,
+  .live,
+  .skeleton {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+  .card-hover:hover {
+    transform: none;
+  }
 }
 
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

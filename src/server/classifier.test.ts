@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assignFifoRanksAndEtas,
   classifyPrLabels,
+  computeEtaRange,
   parsePrTitleAndPaths
 } from './classifier';
 import type { InflightPrItem } from '../shared/types';
@@ -109,5 +110,29 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
     expect(pr201.queueRank).toBe(1);
     expect(pr201.laneTotal).toBe(1);
     expect(pr201.estimatedWaitMinutes).toBeGreaterThan(pr101.estimatedWaitMinutes!);
+  });
+
+  it('computes realistic optimistic/conservative ETA ranges instead of single-point outliers', () => {
+    const newPkgEta = computeEtaRange({
+      stage: 'moderator',
+      lane: 'newpkg',
+      rank: 3375,
+      updateHourlyRate: 30,
+      newPkg7dDailyRate: 11.1,
+      newPkg30dDailyRate: 23.6
+    });
+    expect(newPkgEta.etaConfidence).toBe('medium');
+    expect(newPkgEta.etaMinMinutes).toBeGreaterThanOrEqual(7 * 1440);
+    expect(newPkgEta.etaMaxMinutes).toBeLessThanOrEqual(35 * 1440);
+    expect(newPkgEta.etaMaxMinutes!).toBeGreaterThan(newPkgEta.etaMinMinutes!);
+
+    const fastUpdateEta = computeEtaRange({
+      stage: 'moderator',
+      lane: 'update',
+      rank: 2,
+      updateHourlyRate: 28
+    });
+    expect(fastUpdateEta.etaConfidence).toBe('high');
+    expect(fastUpdateEta.etaMaxMinutes!).toBeLessThan(60);
   });
 });

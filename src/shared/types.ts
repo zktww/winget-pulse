@@ -1,6 +1,7 @@
 export type PrStage = 'validating' | 'moderator' | 'publishing' | 'blocked';
 export type PrLane = 'update' | 'newpkg' | 'removal' | 'other';
 export type PackageCategory = 'dev' | 'productivity' | 'utility' | 'media' | 'other';
+export type EtaConfidence = 'high' | 'medium' | 'low';
 
 export interface InflightPrItem {
   prNumber: number;
@@ -15,6 +16,9 @@ export interface InflightPrItem {
   queueRank: number | null;
   laneTotal: number;
   estimatedWaitMinutes: number | null;
+  etaMinMinutes?: number | null;
+  etaMaxMinutes?: number | null;
+  etaConfidence?: EtaConfidence;
   labels: string[];
   blockingReason: string | null;
   createdAt: string;
@@ -54,6 +58,8 @@ export interface RecentMergedPrItem {
   prNumber: number;
   title: string;
   packageId: string;
+  packageName?: string | null;
+  publisher?: string;
   targetVersion: string | null;
   author: string;
   lane: PrLane;
@@ -67,6 +73,7 @@ export interface PackageDetailResponse {
   manifest: ManifestMetadata | null;
   inflightPrs: InflightPrItem[];
   recentMergedPrs: RecentMergedPrItem[];
+  relatedPackages: PackageSummary[];
 }
 
 export interface DailyThroughputPoint {
@@ -102,6 +109,13 @@ export interface OverviewResponse {
     closedUnmerged24h: number;
     updateHourlyRate: number;
     newPkgDailyRate: number;
+    mergedNewPkg7d: number;
+    mergedNewPkg30d: number;
+    newPkg7dDailyRate: number;
+    newPkg30dDailyRate: number;
+    newPkgEtaMinDays: number;
+    newPkgEtaMaxDays: number;
+    netDelta7d: number;
     p50UpdateMinutes: number;
     p90UpdateMinutes: number;
     p50NewPkgMinutes: number;
@@ -109,6 +123,8 @@ export interface OverviewResponse {
     weatherStatus: 'clear' | 'busy' | 'congested';
   };
   dailySeries: DailyThroughputPoint[];
+  justPublished: RecentMergedPrItem[];
+  newlyAdded: RecentMergedPrItem[];
   queueItems: InflightPrItem[];
 }
 
@@ -123,7 +139,20 @@ export interface PrEstimatorResponse {
   pr: InflightPrItem;
   package: PackageSummary | null;
   aheadInLane: number;
+  passedInLane: number;
   velocityPerHour: number;
+  newPkg7dDailyRate: number;
+  newPkg30dDailyRate: number;
+  mergedNewPkg7d: number;
+  mergedNewPkg30d: number;
   fixCommand: string | null;
   localTestCommand: string;
+}
+
+export interface AuthorProfileResponse {
+  author: string;
+  openPrs: InflightPrItem[];
+  recentMergedPrs: RecentMergedPrItem[];
+  totalOpenCount: number;
+  totalMergedCount: number;
 }

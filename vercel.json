@@ -15,7 +15,47 @@
       "destination": "/api/index?__path=$1"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/badge/(.*)",
+      "destination": "/api/index?__path=badge/$1"
+    },
+    {
+      "source": "/og/(.*)",
+      "destination": "/api/index?__path=og/$1"
+    },
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/index?__path=sitemap.xml"
+    },
+    {
+      "source": "/robots.txt",
+      "destination": "/api/index?__path=robots.txt"
+    },
+    {
+      "source": "/p/(.*)",
+      "destination": "/api/index?__path=seo&__route=/p/$1"
+    },
+    {
+      "source": "/pr/(.*)",
+      "destination": "/api/index?__path=seo&__route=/pr/$1"
+    },
+    {
+      "source": "/@(.*)",
+      "destination": "/api/index?__path=seo&__route=/@$1"
+    },
+    {
+      "source": "/queue",
+      "destination": "/api/index?__path=seo&__route=/queue"
+    },
+    {
+      "source": "/packages",
+      "destination": "/api/index?__path=seo&__route=/packages"
+    },
+    {
+      "source": "/pack",
+      "destination": "/api/index?__path=seo&__route=/pack"
+    },
+    {
+      "source": "/((?!api/|assets/).*)",
       "destination": "/index.html"
     }
   ]

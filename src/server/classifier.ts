@@ -1,4 +1,10 @@
-import type { InflightPrItem, PackageCategory, PrLane, PrStage } from '../shared/types';
+import type {
+  EtaConfidence,
+  InflightPrItem,
+  PackageCategory,
+  PrLane,
+  PrStage
+} from '../shared/types';
 
 export interface ParsedPrTarget {
   packageId: string;
@@ -263,6 +269,94 @@ export function assignFifoRanksAndEtas(
       estimatedWaitMinutes: null
     };
   });
+}
+
+export function computeEtaRange(opts: {
+  stage: PrStage;
+  lane: PrLane;
+  rank: number | null;
+  updateHourlyRate: number;
+  newPkg7dDailyRate?: number;
+  newPkg30dDailyRate?: number;
+  isMergedSynced?: boolean;
+}): {
+  estimatedWaitMinutes: number | null;
+  etaMinMinutes: number | null;
+  etaMaxMinutes: number | null;
+  etaConfidence: EtaConfidence;
+} {
+  if (opts.isMergedSynced) {
+    return {
+      estimatedWaitMinutes: 0,
+      etaMinMinutes: 0,
+      etaMaxMinutes: 0,
+      etaConfidence: 'high'
+    };
+  }
+
+  if (opts.stage === 'blocked') {
+    return {
+      estimatedWaitMinutes: null,
+      etaMinMinutes: null,
+      etaMaxMinutes: null,
+      etaConfidence: 'low'
+    };
+  }
+
+  if (opts.stage === 'publishing') {
+    return {
+      estimatedWaitMinutes: 15,
+      etaMinMinutes: 8,
+      etaMaxMinutes: 30,
+      etaConfidence: 'high'
+    };
+  }
+
+  if (opts.stage === 'validating') {
+    return {
+      estimatedWaitMinutes: 10,
+      etaMinMinutes: 5,
+      etaMaxMinutes: 20,
+      etaConfidence: 'high'
+    };
+  }
+
+  const r = Math.max(1, opts.rank ?? 1);
+  if (opts.lane !== 'newpkg') {
+    const baseHourly = Math.max(1.5, opts.updateHourlyRate);
+    const fastHourly = Math.max(2.5, baseHourly * 1.3);
+    const slowHourly = Math.max(1.2, baseHourly * 0.72);
+    const minMins = Math.max(5, Math.round((r / fastHourly) * 60));
+    const maxMins = Math.max(minMins + 8, Math.round((r / slowHourly) * 60));
+    return {
+      estimatedWaitMinutes: Math.round((minMins + maxMins) / 2),
+      etaMinMinutes: minMins,
+      etaMaxMinutes: maxMins,
+      etaConfidence: 'high'
+    };
+  }
+
+  const rate7d = Math.max(4, opts.newPkg7dDailyRate ?? 11);
+  const rate30d = Math.max(8, opts.newPkg30dDailyRate ?? 23);
+  const fasterMerge = Math.max(rate7d, rate30d);
+  const slowerMerge = Math.min(rate7d, rate30d);
+
+  // Effective green-lane outflow combines merges + moderator review triage (Needs-Author-Feedback / duplicate closures)
+  const optimisticOutflowPerDay = Math.max(280, Math.round(fasterMerge * 15));
+  const conservativeOutflowPerDay = Math.min(
+    Math.round(optimisticOutflowPerDay * 0.65),
+    Math.max(125, Math.round(slowerMerge * 11.5))
+  );
+
+  const minMins = Math.max(360, Math.round((r / optimisticOutflowPerDay) * 1440));
+  const maxMins = Math.max(minMins + 720, Math.round((r / conservativeOutflowPerDay) * 1440));
+
+  return {
+    estimatedWaitMinutes: Math.round((minMins + maxMins) / 2),
+    etaMinMinutes: minMins,
+    etaMaxMinutes: maxMins,
+    etaConfidence: 'medium'
+  };
 }
 
 export function buildManifestBaseUrl(repo: string, packageId: string, version: string): string {

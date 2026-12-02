@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WinGet Pulse — 全量软件库检索 &amp; PR 排队实时雷达</title>
+    <title>WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度</title>
     <meta
       name="description"
-      content="Real-time microsoft/winget-pkgs PR review queue radar, FIFO ETA calculator, and full-catalog WinGet package explorer with .winget DSC script builder."
+      content="WinGet 软件库 + PR 审核进度一站看清：检索 16,600+ 官方软件、导出 .winget 批量装机单、实时查询 microsoft/winget-pkgs 排队位次与上线时间。"
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link
@@ -25,15 +25,23 @@
     />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
-    <meta name="theme-color" content="#155CE8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#051026" media="(prefers-color-scheme: dark)" />
-    <meta property="og:title" content="WinGet Pulse — 全量软件库检索 &amp; PR 排队实时雷达" />
+    <meta property="og:title" content="WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度" />
     <meta
       property="og:description"
-      content="打通微软官方 source2.msix 全量软件目录与 microsoft/winget-pkgs 实时审核队列，一键查询排队位次与导出 .winget 批量装机配置。"
+      content="一键复制安装命令、生成可分享装机清单，或输入 PR 号查看还要等多久。"
     />
     <meta property="og:image" content="https://winget.zktww.cn/og-banner.png" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      try {
+        var t = localStorage.getItem('wp-theme');
+        if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme:dark)').matches)) {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body class="antialiased">
     <div id="root"></div>

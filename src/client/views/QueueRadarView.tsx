@@ -1,0 +1,511 @@
+import { useMemo, useState } from 'react';
+import type { OverviewResponse } from '../../shared/types';
+import { formatDuration, formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
+import { QueueRowBadge } from '../components/StatusPill';
+import type { RouteState } from '../lib/router';
+
+interface QueueRadarViewProps {
+  overview: OverviewResponse | null;
+  loading: boolean;
+  initialFilter?: string;
+  locale: Locale;
+  onNavigate: (route: RouteState) => void;
+}
+
+type QueueFilter = 'all' | 'update' | 'newpkg' | 'validating' | 'publishing' | 'blocked';
+type QueueSort = 'rank' | 'wait_desc' | 'newest';
+
+export function QueueRadarView({
+  overview,
+  loading,
+  initialFilter,
+  locale,
+  onNavigate
+}: QueueRadarViewProps) {
+  const [filter, setFilter] = useState<QueueFilter>(() => {
+    const valid: QueueFilter[] = ['all', 'update', 'newpkg', 'validating', 'publishing', 'blocked'];
+    return valid.includes(initialFilter as QueueFilter) ? (initialFilter as QueueFilter) : 'all';
+  });
+  const [sortBy, setSortBy] = useState<QueueSort>('rank');
+  const [keyword, setKeyword] = useState('');
+  const [prJump, setPrJump] = useState('');
+
+  const funnel = overview?.funnel;
+  const totalOpen = Math.max(1, funnel?.totalOpen ?? 6380);
+
+  const segPct = useMemo(() => {
+    if (!funnel) {
+      return { val: 7, upd: 1, np: 76, pub: 1, blk: 15 };
+    }
+    const raw = {
+      val: Math.max(0.6, (funnel.validating / totalOpen) * 100),
+      upd: Math.max(0.6, (funnel.moderatorUpdate / totalOpen) * 100),
+      np: Math.max(5, (funnel.moderatorNewPkg / totalOpen) * 100),
+      pub: Math.max(0.6, (funnel.publishing / totalOpen) * 100),
+      blk: Math.max(1, (funnel.blocked / totalOpen) * 100)
+    };
+    const sum = raw.val + raw.upd + raw.np + raw.pub + raw.blk;
+    return {
+      val: (raw.val / sum) * 100,
+      upd: (raw.upd / sum) * 100,
+      np: (raw.np / sum) * 100,
+      pub: (raw.pub / sum) * 100,
+      blk: (raw.blk / sum) * 100
+    };
+  }, [funnel, totalOpen]);
+
+  const maxBarValue = useMemo(() => {
+    const pts = overview?.dailySeries ?? [];
+    if (pts.length === 0) return 1100;
+    return Math.max(200, ...pts.flatMap((p) => [p.mergedCount, p.openedCount]));
+  }, [overview?.dailySeries]);
+
+  const filteredItems = useMemo(() => {
+    const raw = overview?.queueItems ?? [];
+    const kw = keyword.trim().toLowerCase();
+
+    const list = raw.filter((item) => {
+      if (filter === 'update' && !(item.stage === 'moderator' && item.lane !== 'newpkg')) {
+        return false;
+      }
+      if (filter === 'newpkg' && !(item.stage === 'moderator' && item.lane === 'newpkg')) {
+        return false;
+      }
+      if (filter === 'validating' && item.stage !== 'validating') return false;
+      if (filter === 'publishing' && item.stage !== 'publishing') return false;
+      if (filter === 'blocked' && item.stage !== 'blocked') return false;
+
+      if (kw) {
+        return (
+          item.packageId.toLowerCase().includes(kw) ||
+          (item.packageName ?? '').toLowerCase().includes(kw) ||
+          item.author.toLowerCase().includes(kw) ||
+          String(item.prNumber).includes(kw)
+        );
+      }
+      return true;
+    });
+
+    if (sortBy === 'newest') {
+      return [...list].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    }
+    if (sortBy === 'wait_desc') {
+      return [...list].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    }
+    return list;
+  }, [overview?.queueItems, filter, keyword, sortBy]);
+
+  const handleJump = (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Number(prJump.replace(/[^0-9]/g, ''));
+    if (Number.isInteger(num) && num > 0) {
+      onNavigate({ name: 'pr', num });
+    }
+  };
+
+  const net7d = overview?.velocity.netDelta7d ?? 0;
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
+      {/* Header + Quick PR Estimator Input */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
+            {locale === 'zh' ? '队列雷达' : 'Queue Radar'}
+          </h1>
+          <p className="text-[13px] mt-1" style={{ color: 'var(--muted)' }}>
+            {locale === 'zh'
+              ? `microsoft/winget-pkgs 全部 ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} 个在审 PR 的实时闯关分布`
+              : `Live pipeline breakdown across ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} open PRs in microsoft/winget-pkgs`}
+          </p>
+        </div>
+
+        <form onSubmit={handleJump} className="flex items-center gap-2">
+          <input
+            value={prJump}
+            onChange={(e) => setPrJump(e.target.value)}
+            placeholder={locale === 'zh' ? '输入 #PR 号直接算号…' : 'Enter #PR number…'}
+            className="h-9 px-3.5 rounded-xl text-[13px] mono outline-none w-44 sm:w-48"
+            style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}
+          />
+          <button
+            type="submit"
+            className="h-9 px-3.5 rounded-xl text-[13px] font-semibold text-white cursor-pointer shrink-0"
+            style={{ background: 'var(--brand)' }}
+          >
+            {locale === 'zh' ? '查进度' : 'Check'}
+          </button>
+        </form>
+      </div>
+
+      {/* 5-Segment Distribution Bar */}
+      <div className="mt-6 rounded-3xl p-5 sm:p-6" style={{ background: 'var(--s1)' }}>
+        <div className="flex h-4 rounded-full overflow-hidden gap-0.5">
+          <div style={{ width: `${segPct.val}%`, background: 'var(--warn)' }} />
+          <div style={{ width: `${segPct.upd}%`, background: 'var(--brand-2)' }} />
+          <div style={{ width: `${segPct.np}%`, background: 'var(--brand)' }} />
+          <div style={{ width: `${segPct.pub}%`, background: 'var(--ok)' }} />
+          <div style={{ width: `${segPct.blk}%`, background: 'var(--err)' }} />
+        </div>
+
+        <div className="mt-5 grid grid-cols-2 sm:grid-cols-5 gap-4 text-[12px]">
+          <button
+            type="button"
+            onClick={() => setFilter(filter === 'validating' ? 'all' : 'validating')}
+            className="text-left rounded-2xl p-2.5 -m-2.5 card-hover cursor-pointer"
+          >
+            <span
+              className="inline-block w-2 h-2 rounded-full mr-1.5"
+              style={{ background: 'var(--warn)' }}
+            />
+            <span style={{ color: 'var(--muted)' }}>
+              {locale === 'zh' ? '自动验证中' : 'Validating CI'}
+            </span>
+            <div className="text-[22px] font-bold mono num mt-1">
+              {loading && !funnel ? '—' : (funnel?.validating ?? 0).toLocaleString('en-US')}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFilter(filter === 'update' ? 'all' : 'update')}
+            className="text-left rounded-2xl p-2.5 -m-2.5 card-hover cursor-pointer"
+          >
+            <span
+              className="inline-block w-2 h-2 rounded-full mr-1.5"
+              style={{ background: 'var(--brand-2)' }}
+            />
+            <span style={{ color: 'var(--muted)' }}>
+              {locale === 'zh' ? '更新待审 (快车道)' : 'Update Queue'}
+            </span>
+            <div className="text-[22px] font-bold mono num mt-1">
+              {loading && !funnel ? '—' : (funnel?.moderatorUpdate ?? 0).toLocaleString('en-US')}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFilter(filter === 'newpkg' ? 'all' : 'newpkg')}
+            className="text-left rounded-2xl p-2.5 -m-2.5 card-hover cursor-pointer"
+          >
+            <span
+              className="inline-block w-2 h-2 rounded-full mr-1.5"
+              style={{ background: 'var(--brand)' }}
+            />
+            <span style={{ color: 'var(--muted)' }}>
+              {locale === 'zh' ? '新包待审 (慢车道)' : 'New-Package Queue'}
+            </span>
+            <div className="text-[22px] font-bold mono num mt-1">
+              {loading && !funnel ? '—' : (funnel?.moderatorNewPkg ?? 0).toLocaleString('en-US')}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFilter(filter === 'publishing' ? 'all' : 'publishing')}
+            className="text-left rounded-2xl p-2.5 -m-2.5 card-hover cursor-pointer"
+          >
+            <span
+              className="inline-block w-2 h-2 rounded-full mr-1.5"
+              style={{ background: 'var(--ok)' }}
+            />
+            <span style={{ color: 'var(--muted)' }}>
+              {locale === 'zh' ? '已批待发' : 'Approved / CDN'}
+            </span>
+            <div className="text-[22px] font-bold mono num mt-1">
+              {loading && !funnel ? '—' : (funnel?.publishing ?? 0).toLocaleString('en-US')}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFilter(filter === 'blocked' ? 'all' : 'blocked')}
+            className="text-left rounded-2xl p-2.5 -m-2.5 card-hover cursor-pointer"
+          >
+            <span
+              className="inline-block w-2 h-2 rounded-full mr-1.5"
+              style={{ background: 'var(--err)' }}
+            />
+            <span style={{ color: 'var(--muted)' }}>
+              {locale === 'zh' ? '需作者修复' : 'Needs Author Fix'}
+            </span>
+            <div className="text-[22px] font-bold mono num mt-1">
+              {loading && !funnel ? '—' : (funnel?.blocked ?? 0).toLocaleString('en-US')}
+            </div>
+          </button>
+        </div>
+      </div>
+
+      {/* 7-Day Throughput Chart + Plain-Language Takeaways */}
+      <div className="mt-6 grid md:grid-cols-3 gap-4">
+        <div className="md:col-span-2 rounded-3xl p-5 sm:p-6" style={{ background: 'var(--s1)' }}>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <b className="text-[14px]">
+              {locale === 'zh' ? '近 7 日：合并 vs 新提交' : 'Last 7 Days: Merged vs Opened'}
+            </b>
+            <div className="flex items-center gap-3 text-[12px]" style={{ color: 'var(--muted)' }}>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="w-2.5 h-2.5 rounded-xs inline-block"
+                  style={{ background: 'var(--brand)' }}
+                />
+                {locale === 'zh' ? '已合并' : 'Merged'}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="w-2.5 h-2.5 rounded-xs inline-block"
+                  style={{ background: 'color-mix(in srgb, var(--brand) 26%, transparent)' }}
+                />
+                {locale === 'zh' ? '新提交' : 'Opened'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-end gap-2 sm:gap-3 h-44 pt-2">
+            {(overview?.dailySeries ?? []).map((pt, idx) => {
+              const mPct = Math.max(8, Math.round((pt.mergedCount / maxBarValue) * 100));
+              const oPct = Math.max(8, Math.round((pt.openedCount / maxBarValue) * 100));
+              const isLast = idx === (overview?.dailySeries.length ?? 0) - 1;
+              return (
+                <div key={pt.date} className="flex-1 flex flex-col items-center gap-1.5 min-w-0">
+                  <div className="w-full flex items-end gap-1 h-36">
+                    <div
+                      className="flex-1 rounded-t-md transition-all"
+                      style={{ height: `${mPct}%`, background: 'var(--brand)' }}
+                      title={`Merged: ${pt.mergedCount}`}
+                    />
+                    <div
+                      className="flex-1 rounded-t-md transition-all"
+                      style={{
+                        height: `${oPct}%`,
+                        background: 'color-mix(in srgb, var(--brand) 25%, transparent)'
+                      }}
+                      title={`Opened: ${pt.openedCount}`}
+                    />
+                  </div>
+                  <span
+                    className="mono text-[10px] truncate"
+                    style={{ color: isLast ? 'var(--ink)' : 'var(--muted)' }}
+                  >
+                    {isLast ? (locale === 'zh' ? '今天' : 'Today') : pt.label}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="rounded-3xl p-5 sm:p-6 flex flex-col justify-between" style={{ background: 'var(--s1)' }}>
+          <div>
+            <b className="text-[14px]">
+              {locale === 'zh' ? '一句话结论' : 'Plain-English Summary'}
+            </b>
+            <ul className="mt-3.5 space-y-3 text-[13px] leading-relaxed">
+              <li>
+                ⚡{' '}
+                {locale === 'zh' ? (
+                  <>
+                    老包版本更新几乎<b>随到随审</b>，中位耗时{' '}
+                    <b>{formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)}</b>。
+                  </>
+                ) : (
+                  <>
+                    Existing package updates merge quickly — median{' '}
+                    <b>{formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)}</b>.
+                  </>
+                )}
+              </li>
+              <li>
+                🌱{' '}
+                {locale === 'zh' ? (
+                  <>
+                    新软件首次收录积压{' '}
+                    <b className="mono">
+                      {(funnel?.moderatorNewPkg ?? 4940).toLocaleString('en-US')}
+                    </b>{' '}
+                    个，近 7 天合并了 <b className="mono">{overview?.velocity.mergedNewPkg7d ?? 78}</b> 个。
+                  </>
+                ) : (
+                  <>
+                    New-package backlog stands at{' '}
+                    <b className="mono">
+                      {(funnel?.moderatorNewPkg ?? 4940).toLocaleString('en-US')}
+                    </b>{' '}
+                    ({overview?.velocity.mergedNewPkg7d ?? 78} merged in 7d).
+                  </>
+                )}
+              </li>
+              <li>
+                📈{' '}
+                {locale === 'zh' ? (
+                  <>
+                    近 7 日净变化{' '}
+                    <b
+                      className="mono"
+                      style={{ color: net7d > 0 ? 'var(--warn)' : 'var(--ok)' }}
+                    >
+                      {net7d > 0 ? `+${net7d}` : net7d}
+                    </b>
+                    ，{net7d > 0 ? '总队列仍在小幅增长。' : '队列正在净消化。'}
+                  </>
+                ) : (
+                  <>
+                    7-day net backlog change:{' '}
+                    <b
+                      className="mono"
+                      style={{ color: net7d > 0 ? 'var(--warn)' : 'var(--ok)' }}
+                    >
+                      {net7d > 0 ? `+${net7d}` : net7d}
+                    </b>
+                    .
+                  </>
+                )}
+              </li>
+            </ul>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate({ name: 'pr', num: 482214 })}
+            className="mt-5 text-left text-[12px] font-semibold cursor-pointer hover:underline"
+            style={{ color: 'var(--brand)' }}
+          >
+            {locale === 'zh'
+              ? '示例：查看 #482214 新包排队详情 →'
+              : 'Example: Inspect PR #482214 →'}
+          </button>
+        </div>
+      </div>
+
+      {/* Live Queue Table / List */}
+      <div className="mt-6 rounded-3xl overflow-hidden" style={{ background: 'var(--s1)' }}>
+        <div
+          className="px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3"
+          style={{ borderBottom: '1px solid var(--line)' }}
+        >
+          <div className="flex items-center gap-1.5 text-[12px] overflow-x-auto no-scrollbar max-w-full">
+            {(
+              [
+                ['all', locale === 'zh' ? '全部' : 'All'],
+                ['update', locale === 'zh' ? '⚡ 更新快车道' : '⚡ Fast Updates'],
+                ['newpkg', locale === 'zh' ? '🌱 新包慢车道' : '🌱 New Packages'],
+                ['validating', locale === 'zh' ? '⏳ 验证中' : '⏳ Validating'],
+                ['publishing', locale === 'zh' ? '✓ 已批待发' : '✓ Approved'],
+                ['blocked', locale === 'zh' ? '⚠ 需修复' : '⚠ Needs Fix']
+              ] as const
+            ).map(([key, label]) => {
+              const active = filter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setFilter(key)}
+                  className="px-3 py-1 rounded-full whitespace-nowrap font-medium cursor-pointer transition-colors"
+                  style={{
+                    background: active ? 'var(--brand)' : 'var(--s0)',
+                    color: active ? '#FFFFFF' : 'var(--ink)'
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <input
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder={locale === 'zh' ? '筛选包名 / 作者…' : 'Filter list…'}
+              className="flex-1 sm:w-40 h-8 px-3 rounded-lg text-[12px] outline-none"
+              style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+            />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as QueueSort)}
+              aria-label="Sort queue"
+              className="h-8 px-2.5 rounded-lg text-[12px] outline-none cursor-pointer"
+              style={{ background: 'var(--s0)', border: '1px solid var(--line)', color: 'var(--ink)' }}
+            >
+              <option value="rank">{locale === 'zh' ? '按排队位次' : 'By Rank'}</option>
+              <option value="wait_desc">{locale === 'zh' ? '等待最久优先' : 'Oldest First'}</option>
+              <option value="newest">{locale === 'zh' ? '最新提交优先' : 'Newest First'}</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          {loading && filteredItems.length === 0 ? (
+            <div className="p-6 space-y-2.5">
+              {[0, 1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="h-12 rounded-xl skeleton" />
+              ))}
+            </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="py-12 text-center text-[13px]" style={{ color: 'var(--muted)' }}>
+              {locale === 'zh'
+                ? '当前筛选条件下没有匹配的队列采样项，可使用上方输入框直接查询任意 PR 编号。'
+                : 'No sampled PRs match this filter. Enter any #PR number above to inspect it directly.'}
+            </div>
+          ) : (
+            filteredItems.map((item) => {
+              const eta = formatEtaRange(item, locale);
+              const verDiff =
+                item.publishedVersion && item.targetVersion && item.publishedVersion !== item.targetVersion
+                  ? `${item.publishedVersion} → ${item.targetVersion}`
+                  : item.lane === 'newpkg'
+                    ? `${locale === 'zh' ? '新包' : 'New'} ${item.targetVersion ?? ''}`
+                    : item.targetVersion ?? item.title;
+
+              return (
+                <div
+                  key={item.prNumber}
+                  onClick={() => onNavigate({ name: 'pr', num: item.prNumber })}
+                  className="px-4 sm:px-6 py-3.5 flex items-center gap-3 sm:gap-4 card-hover cursor-pointer"
+                  style={{ borderBottom: '1px solid var(--line)' }}
+                >
+                  <QueueRowBadge pr={item} locale={locale} />
+
+                  <div className="flex-1 min-w-0">
+                    <b className="truncate block text-[14px]">
+                      {item.packageName ?? item.packageId}
+                    </b>
+                    <span className="mono text-[12px] truncate block" style={{ color: 'var(--muted)' }}>
+                      {verDiff}
+                    </span>
+                  </div>
+
+                  <span
+                    className="hidden sm:block mono text-[12px] shrink-0"
+                    style={{ color: 'var(--brand)' }}
+                  >
+                    #{item.prNumber}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onNavigate({ name: 'author', handle: item.author });
+                    }}
+                    className="hidden md:block text-[12px] w-28 truncate text-left hover:underline cursor-pointer shrink-0"
+                    style={{ color: 'var(--muted)' }}
+                  >
+                    @{item.author}
+                  </button>
+
+                  <div className="text-right shrink-0 w-20 sm:w-24">
+                    <div className="mono text-[12px] font-medium">{eta.full}</div>
+                    <div className="text-[11px] sm:hidden" style={{ color: 'var(--muted)' }}>
+                      {formatRelativeAgo(item.createdAt, locale)}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

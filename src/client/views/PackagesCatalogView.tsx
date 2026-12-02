@@ -1,0 +1,281 @@
+import { useEffect, useState } from 'react';
+import type { PackageSummary } from '../../shared/types';
+import { type Locale } from '../i18n';
+import { AppAvatar } from '../components/AppAvatar';
+import { CopyButton } from '../components/CopyButton';
+import { InflightStatusPill } from '../components/StatusPill';
+import type { RouteState } from '../lib/router';
+
+interface PackagesCatalogViewProps {
+  initialQuery?: string;
+  initialCategory?: string;
+  initialMode?: string;
+  totalCatalogCount?: number;
+  locale: Locale;
+  selectedPackSet: Set<string>;
+  onTogglePack: (id: string) => void;
+  onNavigate: (route: RouteState) => void;
+  onToast: (msg: string) => void;
+}
+
+const PAGE_SIZE = 24;
+
+export function PackagesCatalogView({
+  initialQuery = '',
+  initialCategory = 'all',
+  initialMode = 'all',
+  totalCatalogCount,
+  locale,
+  selectedPackSet,
+  onTogglePack,
+  onNavigate,
+  onToast
+}: PackagesCatalogViewProps) {
+  const [query, setQuery] = useState(initialQuery);
+  const [category, setCategory] = useState(initialCategory || 'all');
+  const [mode, setMode] = useState(initialMode || 'all');
+  const [items, setItems] = useState<PackageSummary[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  useEffect(() => {
+    setQuery(initialQuery);
+  }, [initialQuery]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const sp = new URLSearchParams({
+          category,
+          mode,
+          q: query.trim(),
+          limit: String(PAGE_SIZE),
+          offset: '0'
+        });
+        const res = await fetch(`/api/packages?${sp.toString()}`);
+        if (!res.ok) throw new Error('Catalog fetch failed');
+        const json = (await res.json()) as { items: PackageSummary[]; total: number };
+        if (!cancelled) {
+          setItems(json.items);
+          setTotal(json.total);
+        }
+      } catch {
+        if (!cancelled) {
+          setItems([]);
+          setTotal(0);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, query.trim() ? 200 : 0);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [category, mode, query]);
+
+  const handleLoadMore = async () => {
+    setLoadingMore(true);
+    try {
+      const sp = new URLSearchParams({
+        category,
+        mode,
+        q: query.trim(),
+        limit: String(PAGE_SIZE),
+        offset: String(items.length)
+      });
+      const res = await fetch(`/api/packages?${sp.toString()}`);
+      if (!res.ok) return;
+      const json = (await res.json()) as { items: PackageSummary[]; total: number };
+      setItems((prev) => [...prev, ...json.items]);
+      setTotal(json.total);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const pills: Array<{ cat: string; m: string; label: string }> = [
+    { cat: 'all', m: 'all', label: locale === 'zh' ? '全部软件' : 'All Apps' },
+    { cat: 'dev', m: 'all', label: locale === 'zh' ? '开发与终端' : 'Dev & CLI' },
+    { cat: 'productivity', m: 'all', label: locale === 'zh' ? '效率与笔记' : 'Productivity' },
+    { cat: 'utility', m: 'all', label: locale === 'zh' ? '系统与网络' : 'Utilities' },
+    { cat: 'media', m: 'all', label: locale === 'zh' ? '设计影音' : 'Media & Design' },
+    { cat: 'all', m: 'inflight', label: locale === 'zh' ? '⚡ 有在途更新' : '⚡ In-Flight' },
+    { cat: 'all', m: 'unlisted', label: locale === 'zh' ? '🌱 待收录新包' : '🌱 Unlisted New' }
+  ];
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
+            {locale === 'zh' ? '软件库' : 'Software Catalog'}
+          </h1>
+          <p className="text-[13px] mt-1" style={{ color: 'var(--muted)' }}>
+            {locale === 'zh'
+              ? `微软官方 source2.msix 全量索引 (${(totalCatalogCount ?? total).toLocaleString('en-US')} 款) · 一键复制安装或加入装机单`
+              : `Full Microsoft source2.msix index (${(totalCatalogCount ?? total).toLocaleString('en-US')} packages)`}
+          </p>
+        </div>
+
+        <div className="w-full sm:w-80">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={
+              locale === 'zh' ? '搜索软件名、ID 或标签 (如 markdown)…' : 'Filter by name, ID, or tag…'
+            }
+            className="w-full h-10 px-4 rounded-xl text-[14px] outline-none"
+            style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}
+          />
+        </div>
+      </div>
+
+      {/* Category & Mode Filter Pills */}
+      <div className="mt-5 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 text-[12px]">
+        {pills.map((p) => {
+          const active = category === p.cat && mode === p.m;
+          return (
+            <button
+              key={`${p.cat}-${p.m}`}
+              type="button"
+              onClick={() => {
+                setCategory(p.cat);
+                setMode(p.m);
+              }}
+              className="px-3.5 py-1.5 rounded-full whitespace-nowrap font-medium cursor-pointer transition-colors"
+              style={{
+                background: active ? 'var(--brand)' : 'var(--s1)',
+                color: active ? '#FFFFFF' : 'var(--ink)'
+              }}
+            >
+              {p.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Grid */}
+      <div className="mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {loading
+          ? Array.from({ length: 9 }).map((_, idx) => (
+              <div key={idx} className="h-40 rounded-3xl skeleton" />
+            ))
+          : items.map((pkg) => {
+              const inPack = selectedPackSet.has(pkg.id);
+              const cmd = `winget install -e --id ${pkg.id}`;
+              return (
+                <div
+                  key={pkg.id}
+                  onClick={() => onNavigate({ name: 'package', id: pkg.id })}
+                  className="rounded-3xl p-5 flex flex-col justify-between gap-4 card-hover cursor-pointer"
+                  style={{ background: 'var(--s1)' }}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <AppAvatar id={pkg.id} name={pkg.name} size="md" />
+                      <div className="min-w-0">
+                        <h3 className="font-bold text-[15px] truncate">{pkg.name}</h3>
+                        <div className="text-[12px] mono truncate" style={{ color: 'var(--muted)' }}>
+                          {pkg.id}
+                        </div>
+                      </div>
+                    </div>
+                    {pkg.inflight ? (
+                      <InflightStatusPill pr={pkg.inflight} locale={locale} />
+                    ) : pkg.latestVersion ? (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] mono tint-ok shrink-0">
+                        v{pkg.latestVersion}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {pkg.latestVersion ? (
+                      <>
+                        <CopyButton
+                          text={cmd}
+                          label={`$ winget install ${pkg.moniker ?? pkg.name.slice(0, 12)}`}
+                          locale={locale}
+                          title={cmd}
+                          onCopied={() =>
+                            onToast(locale === 'zh' ? '安装命令已复制' : 'Install command copied')
+                          }
+                          className="flex-1 min-w-0 truncate h-8 px-3 rounded-xl mono text-[11.5px] text-left bg-[var(--s0)] hover:opacity-90"
+                        />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePack(pkg.id);
+                          }}
+                          className="h-8 px-3 rounded-xl text-[12px] font-semibold shrink-0 cursor-pointer transition-colors"
+                          style={{
+                            background: inPack ? 'var(--brand)' : 'var(--s0)',
+                            color: inPack ? '#FFFFFF' : 'var(--brand)'
+                          }}
+                        >
+                          {inPack
+                            ? locale === 'zh'
+                              ? '✓ 已选'
+                              : '✓ Added'
+                            : locale === 'zh'
+                              ? '+ 装机单'
+                              : '+ Pack'}
+                        </button>
+                      </>
+                    ) : pkg.inflight ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNavigate({ name: 'pr', num: pkg.inflight!.prNumber });
+                        }}
+                        className="w-full h-8 px-3 rounded-xl text-[12px] font-semibold tint-warn cursor-pointer"
+                      >
+                        {locale === 'zh'
+                          ? `查看新包 PR #${pkg.inflight.prNumber} 排队进度 →`
+                          : `View PR #${pkg.inflight.prNumber} Queue Status →`}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+      </div>
+
+      {!loading && items.length === 0 ? (
+        <div className="py-16 text-center text-[14px]" style={{ color: 'var(--muted)' }}>
+          {locale === 'zh'
+            ? '未找到匹配的软件包，换个关键词或按 ⌘K 搜索试试。'
+            : 'No matching packages found.'}
+        </div>
+      ) : null}
+
+      {!loading && items.length > 0 && items.length < total && !query.trim() ? (
+        <div className="mt-8 text-center">
+          <button
+            type="button"
+            disabled={loadingMore}
+            onClick={handleLoadMore}
+            className="h-10 px-6 rounded-xl text-[13px] font-semibold cursor-pointer"
+            style={{ background: 'var(--s1)', color: 'var(--brand)' }}
+          >
+            {loadingMore
+              ? locale === 'zh'
+                ? '加载中…'
+                : 'Loading…'
+              : locale === 'zh'
+                ? `加载更多 (${items.length} / ${total.toLocaleString('en-US')})`
+                : `Load More (${items.length} / ${total.toLocaleString('en-US')})`}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

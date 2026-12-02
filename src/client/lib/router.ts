@@ -1,0 +1,114 @@
+import { useCallback, useEffect, useState } from 'react';
+
+export type RouteState =
+  | { name: 'home' }
+  | { name: 'packages'; q?: string; category?: string; mode?: string }
+  | { name: 'package'; id: string }
+  | { name: 'pr'; num: number }
+  | { name: 'queue'; filter?: string }
+  | { name: 'author'; handle: string }
+  | { name: 'pack'; ids: string[] };
+
+export function parseCurrentRoute(pathname: string, search: string): RouteState {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(search);
+
+  if (clean.startsWith('/p/')) {
+    const id = decodeURIComponent(clean.slice(3)).trim();
+    if (id) return { name: 'package', id };
+  }
+
+  if (clean.startsWith('/pr/')) {
+    const num = Number(clean.slice(4).replace(/[^0-9]/g, ''));
+    if (Number.isInteger(num) && num > 0) return { name: 'pr', num };
+  }
+
+  if (clean.startsWith('/@')) {
+    const handle = decodeURIComponent(clean.slice(2)).replace(/[^A-Za-z0-9-]/g, '');
+    if (handle) return { name: 'author', handle };
+  }
+
+  if (clean === '/queue') {
+    return { name: 'queue', filter: params.get('filter') ?? undefined };
+  }
+
+  if (clean === '/packages') {
+    return {
+      name: 'packages',
+      q: params.get('q') ?? undefined,
+      category: params.get('category') ?? undefined,
+      mode: params.get('mode') ?? undefined
+    };
+  }
+
+  if (clean === '/pack') {
+    const rawIds = params.get('ids') ?? '';
+    const ids = rawIds
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return { name: 'pack', ids };
+  }
+
+  return { name: 'home' };
+}
+
+export function buildHref(route: RouteState): string {
+  switch (route.name) {
+    case 'home':
+      return '/';
+    case 'package':
+      return `/p/${encodeURIComponent(route.id)}`;
+    case 'pr':
+      return `/pr/${route.num}`;
+    case 'author':
+      return `/@${encodeURIComponent(route.handle)}`;
+    case 'queue':
+      return route.filter && route.filter !== 'all'
+        ? `/queue?filter=${encodeURIComponent(route.filter)}`
+        : '/queue';
+    case 'packages': {
+      const sp = new URLSearchParams();
+      if (route.q) sp.set('q', route.q);
+      if (route.category && route.category !== 'all') sp.set('category', route.category);
+      if (route.mode && route.mode !== 'all') sp.set('mode', route.mode);
+      const qs = sp.toString();
+      return qs ? `/packages?${qs}` : '/packages';
+    }
+    case 'pack':
+      return route.ids.length > 0
+        ? `/pack?ids=${encodeURIComponent(route.ids.join(','))}`
+        : '/pack';
+  }
+}
+
+export function useRouter() {
+  const [route, setRoute] = useState<RouteState>(() =>
+    parseCurrentRoute(window.location.pathname, window.location.search)
+  );
+
+  useEffect(() => {
+    const onPopState = () => {
+      setRoute(parseCurrentRoute(window.location.pathname, window.location.search));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigate = useCallback((next: RouteState | string, opts?: { replace?: boolean }) => {
+    const targetUrl = typeof next === 'string' ? next : buildHref(next);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (targetUrl !== currentUrl) {
+      if (opts?.replace) {
+        window.history.replaceState(null, '', targetUrl);
+      } else {
+        window.history.pushState(null, '', targetUrl);
+      }
+    }
+    const u = new URL(targetUrl, window.location.origin);
+    setRoute(parseCurrentRoute(u.pathname, u.search));
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  return { route, navigate };
+}

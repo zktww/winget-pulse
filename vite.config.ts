@@ -4,9 +4,34 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  build: {
+    rollupOptions: {
+      output: {
+        entryFileNames: 'assets/app.js',
+        chunkFileNames: 'assets/[name].js',
+        assetFileNames: 'assets/app.[ext]'
+      }
+    }
+  },
   server: {
     proxy: {
       '/api': {
+        target: 'http://localhost:3001',
+        changeOrigin: true
+      },
+      '/badge': {
+        target: 'http://localhost:3001',
+        changeOrigin: true
+      },
+      '/og': {
+        target: 'http://localhost:3001',
+        changeOrigin: true
+      },
+      '/sitemap.xml': {
+        target: 'http://localhost:3001',
+        changeOrigin: true
+      },
+      '/robots.txt': {
         target: 'http://localhost:3001',
         changeOrigin: true
       }

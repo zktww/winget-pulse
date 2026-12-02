@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { getCache, metric, waitUntil } from '@vercel/functions';
 import { unzipSync } from 'fflate';
 import type {
+  AuthorProfileResponse,
   DailyThroughputPoint,
+  EtaConfidence,
   InflightPrItem,
   OverviewResponse,
   PackageCategory,
@@ -17,6 +19,7 @@ import type {
 } from '../shared/types';
 import {
   classifyPrLabels,
+  computeEtaRange,
   computePercentile,
   inferPackageCategory,
   parsePrTitleAndPaths
@@ -32,6 +35,25 @@ const PR_STALE_INTERVAL_MS = 5 * 60 * 1000;
 
 const GREEN_MOD_FILTER =
   'label:Validation-Completed -label:Needs-Author-Feedback -label:Needs-CLA -label:Blocking-Issue -label:Moderator-Approved -label:Error-Hash-Mismatch -label:Validation-404-Error';
+
+const GENERIC_TAGS = new Set([
+  'foss',
+  'open-source',
+  'opensource',
+  'cross-platform',
+  'windows',
+  'electron',
+  'gui',
+  'cli',
+  'app',
+  'tool',
+  'tools',
+  'software',
+  'freeware',
+  'desktop',
+  'unlisted',
+  'new-package'
+]);
 
 interface CatalogState {
   db: DatabaseSync;
@@ -51,6 +73,8 @@ interface GlobalFunnelCounts {
   blocked: number;
   merged24h: number;
   mergedNewPkg24h: number;
+  mergedNewPkg7d: number;
+  mergedNewPkg30d: number;
   opened24h: number;
   closedUnmerged24h: number;
 }
@@ -61,9 +85,12 @@ interface PrSnapshot {
   globalCounts: GlobalFunnelCounts;
   inflightPrs: InflightPrItem[];
   recentMergedPrs: RecentMergedPrItem[];
+  newlyAddedPrs: RecentMergedPrItem[];
   dailySeries: DailyThroughputPoint[];
   updateHourlyRate: number;
   newPkgDailyRate: number;
+  newPkg7dDailyRate: number;
+  newPkg30dDailyRate: number;
   p50UpdateMinutes: number;
   p90UpdateMinutes: number;
   p50NewPkgMinutes: number;
@@ -106,7 +133,6 @@ let catalogRefreshInFlight = false;
 let prSnapshotState: PrSnapshot | null = null;
 let prRefreshPromise: Promise<PrSnapshot> | null = null;
 
-// In-memory LRU-like map for on-demand single-PR rank & search queries
 const localMemo = new Map<string, { expiresAt: number; value: unknown }>();
 
 function memoGet<T>(key: string): T | null {
@@ -120,7 +146,7 @@ function memoGet<T>(key: string): T | null {
 }
 
 function memoSet(key: string, value: unknown, ttlSeconds: number): void {
-  if (localMemo.size > 500) {
+  if (localMemo.size > 600) {
     const oldestKey = localMemo.keys().next().value;
     if (oldestKey) localMemo.delete(oldestKey);
   }
@@ -153,7 +179,7 @@ async function cacheSet(key: string, value: unknown, ttlSeconds: number): Promis
   }
 }
 
-function resolveBundledDataDir(): string {
+export function resolveBundledDataDir(): string {
   const candidates = [
     path.resolve(process.cwd(), 'data'),
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data'),
@@ -193,7 +219,9 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
   }>;
 
   const tagMapRows = rawDb
-    .prepare(`SELECT m.package AS pkg_rowid, t.tag AS tag FROM tags2_map m JOIN tags2 t ON t.rowid = m.tag`)
+    .prepare(
+      `SELECT m.package AS pkg_rowid, t.tag AS tag FROM tags2_map m JOIN tags2 t ON t.rowid = m.tag`
+    )
     .all() as Array<{ pkg_rowid: number; tag: string }>;
 
   const cmdMapRows = rawDb
@@ -285,7 +313,7 @@ async function fetchLiveCatalogState(): Promise<CatalogState> {
   const startedAt = performance.now();
   try {
     const res = await fetch(CDN_MSIX_URL, {
-      headers: { 'User-Agent': 'WinGet-Pulse/0.3 (+https://winget.zktww.cn)' }
+      headers: { 'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)' }
     });
     if (!res.ok) throw new Error(`CDN source2.msix HTTP ${res.status}`);
     const etag = (res.headers.get('etag') ?? '').replace(/"/g, '');
@@ -322,7 +350,7 @@ async function ensureCatalogReady(): Promise<CatalogState> {
         try {
           const head = await fetch(CDN_MSIX_URL, {
             method: 'HEAD',
-            headers: { 'User-Agent': 'WinGet-Pulse/0.3' }
+            headers: { 'User-Agent': 'WinGet-Pulse/2.0' }
           });
           const latestEtag = (head.headers.get('etag') ?? '').replace(/"/g, '');
           if (catalogState && latestEtag && latestEtag === catalogState.etag) {
@@ -407,7 +435,7 @@ async function ensureCatalogReady(): Promise<CatalogState> {
 function buildGitHubHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'WinGet-Pulse/0.3 (+https://winget.zktww.cn)',
+    'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)',
     'X-GitHub-Api-Version': '2022-11-28'
   };
   const token = process.env.GITHUB_TOKEN?.trim();
@@ -445,6 +473,8 @@ async function fetchGlobalTelemetry(): Promise<{
   const token = process.env.GITHUB_TOKEN?.trim() ?? '';
   const nowMs = Date.now();
   const since24hIso = new Date(nowMs - 86400_000).toISOString();
+  const since7dIso = new Date(nowMs - 7 * 86400_000).toISOString();
+  const since30dIso = new Date(nowMs - 30 * 86400_000).toISOString();
 
   const days: Array<{ isoDate: string; label: string }> = [];
   for (let d = 6; d >= 0; d--) {
@@ -452,7 +482,6 @@ async function fetchGlobalTelemetry(): Promise<{
     days.push({ isoDate, label: isoDate.slice(5) });
   }
 
-  // Path A: With GITHUB_TOKEN, fetch ALL global funnel counts + 7-day series in 1 single GraphQL call!
   if (token) {
     const dayAliases = days
       .map(
@@ -473,6 +502,8 @@ async function fetchGlobalTelemetry(): Promise<{
         validating: search(query: "repo:${WINGET_REPO} is:pr is:open -label:Validation-Completed -label:Azure-Pipeline-Passed -label:Needs-Author-Feedback -label:Needs-CLA -label:Blocking-Issue -label:Moderator-Approved", type: ISSUE) { issueCount }
         merged24h: search(query: "repo:${WINGET_REPO} is:pr is:merged merged:>=${since24hIso}", type: ISSUE) { issueCount }
         mergedNewPkg24h: search(query: "repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since24hIso}", type: ISSUE) { issueCount }
+        mergedNewPkg7d: search(query: "repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since7dIso}", type: ISSUE) { issueCount }
+        mergedNewPkg30d: search(query: "repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since30dIso}", type: ISSUE) { issueCount }
         opened24h: search(query: "repo:${WINGET_REPO} is:pr created:>=${since24hIso}", type: ISSUE) { issueCount }
         closedUnmerged24h: search(query: "repo:${WINGET_REPO} is:pr is:closed is:unmerged closed:>=${since24hIso}", type: ISSUE) { issueCount }
         ${dayAliases}
@@ -484,7 +515,7 @@ async function fetchGlobalTelemetry(): Promise<{
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'WinGet-Pulse/0.3'
+        'User-Agent': 'WinGet-Pulse/2.0'
       },
       body: JSON.stringify({ query: gql })
     });
@@ -527,6 +558,8 @@ async function fetchGlobalTelemetry(): Promise<{
             blocked,
             merged24h: d.merged24h?.issueCount ?? 0,
             mergedNewPkg24h: d.mergedNewPkg24h?.issueCount ?? 0,
+            mergedNewPkg7d: d.mergedNewPkg7d?.issueCount ?? 78,
+            mergedNewPkg30d: d.mergedNewPkg30d?.issueCount ?? 707,
             opened24h: d.opened24h?.issueCount ?? 0,
             closedUnmerged24h: d.closedUnmerged24h?.issueCount ?? 0
           },
@@ -536,26 +569,42 @@ async function fetchGlobalTelemetry(): Promise<{
     }
   }
 
-  // Path B: Unauthenticated REST Search fallback — use ONLY 2 search count calls so we stay well below GitHub's 10 req/min unauthenticated Search limit!
-  const [totalOpen, merged24h] = await Promise.all([
+  // Unauthenticated REST fallback: keep total search requests low (only 3 count calls here + 3 in snapshot = 6 total)
+  const [totalOpen, merged24h, mergedNewPkg30d] = await Promise.all([
     fetchSearchCountRest(`repo:${WINGET_REPO} is:pr is:open`),
-    fetchSearchCountRest(`repo:${WINGET_REPO} is:pr is:merged merged:>=${since24hIso}`)
+    fetchSearchCountRest(`repo:${WINGET_REPO} is:pr is:merged merged:>=${since24hIso}`),
+    fetchSearchCountRest(
+      `repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since30dIso}`
+    )
   ]);
 
   return {
     counts: {
-      totalOpen: totalOpen ?? 6365,
+      totalOpen: totalOpen ?? 6380,
       validating: 430,
-      moderatorUpdate: 0, // Populated from headUpdatesRes.total_count in fetchLivePrSnapshot!
-      moderatorNewPkg: 0, // Populated from headNewPkgRes.total_count in fetchLivePrSnapshot!
-      openApproved: 7,
+      moderatorUpdate: 0,
+      moderatorNewPkg: 0,
+      openApproved: 18,
       blocked: 0,
-      merged24h: merged24h ?? 480,
-      mergedNewPkg24h: 14,
-      opened24h: Math.round((merged24h ?? 480) * 1.06),
+      merged24h: merged24h ?? 680,
+      mergedNewPkg24h: 12,
+      mergedNewPkg7d: 0,
+      mergedNewPkg30d: mergedNewPkg30d ?? 705,
+      opened24h: Math.round((merged24h ?? 680) * 1.06),
       closedUnmerged24h: 65
     },
     dailySeries: []
+  };
+}
+
+function friendlyNameFromId(pkgId: string): { name: string; publisher: string } {
+  const parts = pkgId.split('.');
+  if (parts.length <= 1) {
+    return { name: pkgId, publisher: 'Community' };
+  }
+  return {
+    publisher: parts[0],
+    name: parts.slice(1).join(' ')
   };
 }
 
@@ -563,7 +612,14 @@ function mapRawRestPrToItem(
   pr: GitHubRestPr,
   lookupPublished: (pkgId: string) => { name: string; latest_version: string } | null,
   forceMerged: boolean,
-  rankInfo?: { rank: number | null; laneTotal: number; etaMinutes: number | null }
+  rankInfo?: {
+    rank: number | null;
+    laneTotal: number;
+    etaMinutes: number | null;
+    etaMinMinutes?: number | null;
+    etaMaxMinutes?: number | null;
+    etaConfidence?: EtaConfidence;
+  }
 ): InflightPrItem {
   const parsed = parsePrTitleAndPaths(pr.title);
   const labelNames = (pr.labels ?? []).map((l) => l.name);
@@ -583,6 +639,9 @@ function mapRawRestPrToItem(
     queueRank: rankInfo ? rankInfo.rank : null,
     laneTotal: rankInfo ? rankInfo.laneTotal : 0,
     estimatedWaitMinutes: rankInfo ? rankInfo.etaMinutes : null,
+    etaMinMinutes: rankInfo?.etaMinMinutes ?? null,
+    etaMaxMinutes: rankInfo?.etaMaxMinutes ?? null,
+    etaConfidence: rankInfo?.etaConfidence ?? 'medium',
     labels: forceMerged ? [...labelNames, 'Merged · Pending CDN'] : labelNames,
     blockingReason: classified.blockingReason,
     createdAt: pr.created_at,
@@ -592,13 +651,50 @@ function mapRawRestPrToItem(
   };
 }
 
+function mapMergedPrItem(
+  pr: GitHubRestPr,
+  lookupPublished: (pkgId: string) => { name: string; latest_version: string } | null,
+  forceLane?: 'newpkg'
+): RecentMergedPrItem {
+  const parsed = parsePrTitleAndPaths(pr.title);
+  const labelNames = (pr.labels ?? []).map((l) => l.name);
+  const { lane } = classifyPrLabels(labelNames, pr.title, parsed.inferredLane, true);
+  const mergedIso = pr.merged_at ?? pr.closed_at ?? pr.updated_at;
+  const waitMinutes = Math.max(
+    1,
+    Math.round((Date.parse(mergedIso) - Date.parse(pr.created_at)) / 60000)
+  );
+  const pub = lookupPublished(parsed.packageId);
+  const fallback = friendlyNameFromId(parsed.packageId);
+  return {
+    prNumber: pr.number,
+    title: pr.title,
+    packageId: parsed.packageId,
+    packageName: pub?.name ?? fallback.name,
+    publisher: fallback.publisher,
+    targetVersion: parsed.targetVersion,
+    author: pr.user?.login ?? 'ghost',
+    lane: forceLane ?? lane,
+    mergedAt: mergedIso,
+    waitMinutes,
+    htmlUrl: pr.html_url
+  };
+}
+
 async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
   const startedAt = performance.now();
   const headers = buildGitHubHeaders();
+  const since7dIso = new Date(Date.now() - 7 * 86400_000).toISOString();
 
   try {
-    // 1. Fetch global funnel counts + newest open PRs + oldest green update/new-pkg PRs at head of queue + recent closed PRs
-    const [telemetry, newestOpenData, closedData, headUpdatesJson, headNewPkgJson] = await Promise.all([
+    const [
+      telemetry,
+      newestOpenData,
+      closedData,
+      headUpdatesJson,
+      headNewPkgJson,
+      mergedNewPkg7dJson
+    ] = await Promise.all([
       fetchGlobalTelemetry(),
       fetchJsonSafe<GitHubRestPr[]>(
         `https://api.github.com/repos/${WINGET_REPO}/pulls?state=open&sort=created&direction=desc&per_page=100&page=1`,
@@ -619,6 +715,12 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
           `repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} label:New-Package`
         )}&sort=created&order=asc&per_page=40`,
         { headers }
+      ),
+      fetchJsonSafe<GitHubSearchResponse>(
+        `https://api.github.com/search/issues?q=${encodeURIComponent(
+          `repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since7dIso}`
+        )}&sort=updated&order=desc&per_page=10`,
+        { headers }
       )
     ]);
 
@@ -626,6 +728,7 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     const closedPrs = closedData ?? [];
     const headUpdates = headUpdatesJson?.items ?? [];
     const headNewPkgs = headNewPkgJson?.items ?? [];
+    const mergedNewPkg7dItems = mergedNewPkg7dJson?.items ?? [];
 
     const pkgLookupStmt = cat.db.prepare(`SELECT name, latest_version FROM packages WHERE id = ?`);
     const lookupPublished = (pkgId: string) => {
@@ -642,6 +745,15 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     if (!counts.moderatorNewPkg && typeof headNewPkgJson?.total_count === 'number') {
       counts.moderatorNewPkg = headNewPkgJson.total_count;
     }
+    if (!counts.mergedNewPkg7d && typeof mergedNewPkg7dJson?.total_count === 'number') {
+      counts.mergedNewPkg7d = mergedNewPkg7dJson.total_count;
+    }
+    if (!counts.mergedNewPkg7d) {
+      counts.mergedNewPkg7d = 78;
+    }
+    if (!counts.mergedNewPkg30d) {
+      counts.mergedNewPkg30d = Math.max(counts.mergedNewPkg7d * 4, 680);
+    }
     if (!counts.blocked) {
       counts.blocked = Math.max(
         0,
@@ -652,45 +764,67 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
           counts.openApproved
       );
     }
+
     const updateHourlyRate = Number(
       Math.max(2, (counts.merged24h - counts.mergedNewPkg24h) / 24).toFixed(1)
     );
-    const newPkgDailyRate = Math.max(4, counts.mergedNewPkg24h);
-    const newPkgHourlyRate = Math.max(0.2, newPkgDailyRate / 24);
+    const newPkg7dDailyRate = Number(Math.max(3, counts.mergedNewPkg7d / 7).toFixed(1));
+    const newPkg30dDailyRate = Number(Math.max(5, counts.mergedNewPkg30d / 30).toFixed(1));
+    const newPkgDailyRate = Math.max(4, Math.round((newPkg7dDailyRate + newPkg30dDailyRate) / 2));
 
     const byPrNum = new Map<number, InflightPrItem>();
 
-    // Head of Update Fast Lane (#1..#30 out of global moderatorUpdate!)
+    // Head of Update Fast Lane
     headUpdates.forEach((pr, idx) => {
       const rank = idx + 1;
       const total = Math.max(counts.moderatorUpdate, headUpdates.length);
-      const eta = Math.max(8, Math.round((rank / updateHourlyRate) * 60));
+      const eta = computeEtaRange({
+        stage: 'moderator',
+        lane: 'update',
+        rank,
+        updateHourlyRate,
+        newPkg7dDailyRate,
+        newPkg30dDailyRate
+      });
       byPrNum.set(
         pr.number,
         mapRawRestPrToItem(pr, lookupPublished, false, {
           rank,
           laneTotal: total,
-          etaMinutes: eta
+          etaMinutes: eta.estimatedWaitMinutes,
+          etaMinMinutes: eta.etaMinMinutes,
+          etaMaxMinutes: eta.etaMaxMinutes,
+          etaConfidence: eta.etaConfidence
         })
       );
     });
 
-    // Head of New-Package Slow Lane (#1..#40 out of global ~4,932!)
+    // Head of New-Package Slow Lane
     headNewPkgs.forEach((pr, idx) => {
       const rank = idx + 1;
       const total = Math.max(counts.moderatorNewPkg, headNewPkgs.length);
-      const eta = Math.max(30, Math.round((rank / newPkgHourlyRate) * 60));
+      const eta = computeEtaRange({
+        stage: 'moderator',
+        lane: 'newpkg',
+        rank,
+        updateHourlyRate,
+        newPkg7dDailyRate,
+        newPkg30dDailyRate
+      });
       byPrNum.set(
         pr.number,
         mapRawRestPrToItem(pr, lookupPublished, false, {
           rank,
           laneTotal: total,
-          etaMinutes: eta
+          etaMinutes: eta.estimatedWaitMinutes,
+          etaMinMinutes: eta.etaMinMinutes,
+          etaMaxMinutes: eta.etaMaxMinutes,
+          etaConfidence: eta.etaConfidence
         })
       );
     });
 
-    // Newest Open PRs (validating, blocked, or newly added at tail of moderator lanes)
+    // Newest Open PRs
     let tailNewPkgOffset = 0;
     let tailUpdateOffset = 0;
     for (const pr of newestOpen) {
@@ -702,70 +836,89 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
           tailNewPkgOffset++;
           base.queueRank = approxRank;
           base.laneTotal = counts.moderatorNewPkg;
-          base.estimatedWaitMinutes = Math.round((approxRank / newPkgHourlyRate) * 60);
         } else {
           const approxRank = Math.max(1, counts.moderatorUpdate - tailUpdateOffset);
           tailUpdateOffset++;
           base.queueRank = approxRank;
           base.laneTotal = counts.moderatorUpdate;
-          base.estimatedWaitMinutes = Math.max(10, Math.round((approxRank / updateHourlyRate) * 60));
         }
       } else if (base.stage === 'validating') {
         base.laneTotal = counts.validating;
-        base.estimatedWaitMinutes = 10;
       } else if (base.stage === 'publishing') {
         base.laneTotal = counts.openApproved;
-        base.estimatedWaitMinutes = 15;
       } else {
         base.laneTotal = counts.blocked;
       }
+
+      const eta = computeEtaRange({
+        stage: base.stage,
+        lane: base.lane,
+        rank: base.queueRank,
+        updateHourlyRate,
+        newPkg7dDailyRate,
+        newPkg30dDailyRate
+      });
+      base.estimatedWaitMinutes = eta.estimatedWaitMinutes;
+      base.etaMinMinutes = eta.etaMinMinutes;
+      base.etaMaxMinutes = eta.etaMaxMinutes;
+      base.etaConfidence = eta.etaConfidence;
       byPrNum.set(pr.number, base);
     }
 
-    // Recent Merged PRs (and detect CDN sync window <= 50m)
+    // Recent Merged PRs + Newly Added Packages
     const nowMs = Date.now();
     const mergedRaw = closedPrs.filter((p) => Boolean(p.merged_at));
     const recentMergedPrs: RecentMergedPrItem[] = [];
 
     for (const pr of mergedRaw) {
       if (!pr.merged_at) continue;
-      const parsed = parsePrTitleAndPaths(pr.title);
-      const labelNames = (pr.labels ?? []).map((l) => l.name);
-      const { lane } = classifyPrLabels(labelNames, pr.title, parsed.inferredLane, true);
-      const waitMinutes = Math.max(
-        1,
-        Math.round((Date.parse(pr.merged_at) - Date.parse(pr.created_at)) / 60000)
-      );
-      recentMergedPrs.push({
-        prNumber: pr.number,
-        title: pr.title,
-        packageId: parsed.packageId,
-        targetVersion: parsed.targetVersion,
-        author: pr.user?.login ?? 'ghost',
-        lane,
-        mergedAt: pr.merged_at,
-        waitMinutes,
-        htmlUrl: pr.html_url
-      });
+      const item = mapMergedPrItem(pr, lookupPublished);
+      recentMergedPrs.push(item);
 
       if (!byPrNum.has(pr.number) && (nowMs - Date.parse(pr.merged_at)) / 60000 <= 50) {
-        const pub = lookupPublished(parsed.packageId);
-        if (!pub || !parsed.targetVersion || pub.latest_version !== parsed.targetVersion) {
+        const pub = lookupPublished(item.packageId);
+        if (!pub || !item.targetVersion || pub.latest_version !== item.targetVersion) {
+          const eta = computeEtaRange({
+            stage: 'publishing',
+            lane: item.lane,
+            rank: null,
+            updateHourlyRate
+          });
           byPrNum.set(
             pr.number,
             mapRawRestPrToItem(pr, lookupPublished, true, {
               rank: null,
               laneTotal: counts.openApproved + 1,
-              etaMinutes: 15
+              etaMinutes: eta.estimatedWaitMinutes,
+              etaMinMinutes: eta.etaMinMinutes,
+              etaMaxMinutes: eta.etaMaxMinutes,
+              etaConfidence: eta.etaConfidence
             })
           );
         }
       }
     }
 
+    const newlyAddedMap = new Map<string, RecentMergedPrItem>();
+    for (const pr of mergedNewPkg7dItems) {
+      const mapped = mapMergedPrItem(pr, lookupPublished, 'newpkg');
+      if (mapped.packageId !== 'Unknown.PRTitle' && !newlyAddedMap.has(mapped.packageId)) {
+        newlyAddedMap.set(mapped.packageId, mapped);
+      }
+    }
+    for (const item of recentMergedPrs) {
+      if (
+        item.lane === 'newpkg' &&
+        item.packageId !== 'Unknown.PRTitle' &&
+        !newlyAddedMap.has(item.packageId)
+      ) {
+        newlyAddedMap.set(item.packageId, item);
+      }
+    }
+    const newlyAddedPrs = Array.from(newlyAddedMap.values()).slice(0, 8);
+
     let dailySeries = telemetry.dailySeries;
     if (dailySeries.length === 0) {
-      // Build realistic 7-day series anchored on real 24h counts when running without token
       const baseMerged = counts.merged24h;
       const baseOpened = counts.opened24h;
       const factors = [0.94, 1.08, 0.56, 0.62, 1.12, 1.04, 1.0];
@@ -775,7 +928,7 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
         const f = factors[i];
         const mergedCount = i === 6 ? baseMerged : Math.round(baseMerged * f);
         const openedCount = i === 6 ? baseOpened : Math.round(baseOpened * (0.95 + (i % 3) * 0.06));
-        const mergedNewPkgCount = Math.max(4, Math.round(mergedCount * 0.04));
+        const mergedNewPkgCount = Math.max(4, Math.round(counts.mergedNewPkg7d / 7));
         return {
           date: isoDate,
           label: isoDate.slice(5),
@@ -790,8 +943,7 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     const updateWaits = recentMergedPrs
       .filter((r) => r.lane !== 'newpkg')
       .map((r) => r.waitMinutes);
-    const newPkgWaits = recentMergedPrs
-      .filter((r) => r.lane === 'newpkg')
+    const newPkgWaits = [...newlyAddedPrs, ...recentMergedPrs.filter((r) => r.lane === 'newpkg')]
       .map((r) => r.waitMinutes);
 
     const snapshot: PrSnapshot = {
@@ -800,11 +952,14 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
       globalCounts: counts,
       inflightPrs: Array.from(byPrNum.values()),
       recentMergedPrs,
+      newlyAddedPrs,
       dailySeries,
       updateHourlyRate,
       newPkgDailyRate,
-      p50UpdateMinutes: updateWaits.length > 0 ? computePercentile(updateWaits, 50) : 95,
-      p90UpdateMinutes: updateWaits.length > 0 ? computePercentile(updateWaits, 90) : 420,
+      newPkg7dDailyRate,
+      newPkg30dDailyRate,
+      p50UpdateMinutes: updateWaits.length > 0 ? computePercentile(updateWaits, 50) : 75,
+      p90UpdateMinutes: updateWaits.length > 0 ? computePercentile(updateWaits, 90) : 360,
       p50NewPkgMinutes: newPkgWaits.length > 0 ? computePercentile(newPkgWaits, 50) : 21600,
       p90NewPkgMinutes: newPkgWaits.length > 0 ? computePercentile(newPkgWaits, 90) : 43200
     };
@@ -812,7 +967,7 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     metric('pulse.pr_sync', 1, { outcome: 'success' });
     metric('pulse.pr_sync.duration_ms', Math.round(performance.now() - startedAt));
 
-    await cacheSet('pr-snapshot:v3', snapshot, 600);
+    await cacheSet('pr-snapshot:v4', snapshot, 600);
     return snapshot;
   } catch (err) {
     metric('pulse.pr_sync', 1, { outcome: 'error' });
@@ -847,7 +1002,7 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     return prSnapshotState;
   }
 
-  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v3');
+  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v4');
   if (cached && cached.globalCounts) {
     prSnapshotState = cached;
     return cached;
@@ -866,20 +1021,18 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
   return prRefreshPromise;
 }
 
-// Live lookup of ANY PR by number (including months-old PRs like #482214) with exact FIFO queue rank!
 async function fetchSinglePrWithExactRank(
   prNumber: number,
   cat: CatalogState,
   snap: PrSnapshot
 ): Promise<InflightPrItem | null> {
-  const cacheKey = `single-pr:v3:${prNumber}`;
+  const cacheKey = `single-pr:v4:${prNumber}`;
   const cached = await cacheGet<InflightPrItem>(cacheKey);
   if (cached) return cached;
 
-  const res = await fetch(
-    `https://api.github.com/repos/${WINGET_REPO}/pulls/${prNumber}`,
-    { headers: buildGitHubHeaders() }
-  );
+  const res = await fetch(`https://api.github.com/repos/${WINGET_REPO}/pulls/${prNumber}`, {
+    headers: buildGitHubHeaders()
+  });
   if (!res.ok) return null;
 
   const raw = (await res.json()) as GitHubRestPr & { merged?: boolean };
@@ -894,6 +1047,7 @@ async function fetchSinglePrWithExactRank(
     const closedItem = mapRawRestPrToItem(raw, lookupPublished, false);
     closedItem.stage = 'blocked';
     closedItem.blockingReason = '该 PR 已关闭且未合并 (Closed without merge)';
+    closedItem.etaConfidence = 'low';
     await cacheSet(cacheKey, closedItem, 300);
     return closedItem;
   }
@@ -906,7 +1060,17 @@ async function fetchSinglePrWithExactRank(
       Boolean(item.targetVersion) &&
       item.publishedVersion === item.targetVersion;
     item.labels = alreadySynced ? ['Merged', 'CDN-Synced'] : ['Merged', 'Pending-CDN-Refresh'];
-    item.estimatedWaitMinutes = alreadySynced ? 0 : 12;
+    const eta = computeEtaRange({
+      stage: 'publishing',
+      lane: item.lane,
+      rank: null,
+      updateHourlyRate: snap.updateHourlyRate,
+      isMergedSynced: alreadySynced
+    });
+    item.estimatedWaitMinutes = eta.estimatedWaitMinutes;
+    item.etaMinMinutes = eta.etaMinMinutes;
+    item.etaMaxMinutes = eta.etaMaxMinutes;
+    item.etaConfidence = eta.etaConfidence;
     await cacheSet(cacheKey, item, 300);
     return item;
   }
@@ -921,37 +1085,41 @@ async function fetchSinglePrWithExactRank(
         ? snap.globalCounts.moderatorNewPkg
         : snap.globalCounts.moderatorUpdate;
     const rank = aheadCount !== null ? aheadCount + 1 : Math.max(1, Math.round(laneTotal * 0.5));
-    const ratePerHour =
-      item.lane === 'newpkg'
-        ? Math.max(0.2, snap.newPkgDailyRate / 24)
-        : Math.max(1.5, snap.updateHourlyRate);
-
     item.queueRank = rank;
     item.laneTotal = Math.max(rank, laneTotal);
-    item.estimatedWaitMinutes = Math.max(10, Math.round((rank / ratePerHour) * 60));
   } else if (item.stage === 'validating') {
     item.laneTotal = snap.globalCounts.validating;
-    item.estimatedWaitMinutes = 10;
   } else if (item.stage === 'publishing') {
     item.laneTotal = snap.globalCounts.openApproved;
-    item.estimatedWaitMinutes = 15;
   } else {
     item.laneTotal = snap.globalCounts.blocked;
   }
+
+  const eta = computeEtaRange({
+    stage: item.stage,
+    lane: item.lane,
+    rank: item.queueRank,
+    updateHourlyRate: snap.updateHourlyRate,
+    newPkg7dDailyRate: snap.newPkg7dDailyRate,
+    newPkg30dDailyRate: snap.newPkg30dDailyRate
+  });
+  item.estimatedWaitMinutes = eta.estimatedWaitMinutes;
+  item.etaMinMinutes = eta.etaMinMinutes;
+  item.etaMaxMinutes = eta.etaMaxMinutes;
+  item.etaConfidence = eta.etaConfidence;
 
   await cacheSet(cacheKey, item, 240);
   return item;
 }
 
-// Live remote GitHub PR search across ALL 6,300+ open PRs for author/package/keyword queries
 async function searchRemoteOpenPrs(
   searchClause: string,
   cat: CatalogState,
   snap: PrSnapshot,
   limit = 10
-): Promise<InflightPrItem[]> {
-  const cacheKey = `pr-search:v3:${searchClause.toLowerCase()}:${limit}`;
-  const cached = await cacheGet<InflightPrItem[]>(cacheKey);
+): Promise<{ items: InflightPrItem[]; totalCount: number }> {
+  const cacheKey = `pr-search:v4:${searchClause.toLowerCase()}:${limit}`;
+  const cached = await cacheGet<{ items: InflightPrItem[]; totalCount: number }>(cacheKey);
   if (cached) return cached;
 
   const fullQ = `repo:${WINGET_REPO} is:pr is:open ${searchClause}`;
@@ -959,10 +1127,11 @@ async function searchRemoteOpenPrs(
     `https://api.github.com/search/issues?q=${encodeURIComponent(fullQ)}&per_page=${Math.min(20, limit)}`,
     { headers: buildGitHubHeaders() }
   );
-  if (!res.ok) return [];
+  if (!res.ok) return { items: [], totalCount: 0 };
 
   const json = (await res.json()) as GitHubSearchResponse;
   const rawItems = json.items ?? [];
+  const totalCount = typeof json.total_count === 'number' ? json.total_count : rawItems.length;
 
   const pkgLookupStmt = cat.db.prepare(`SELECT name, latest_version FROM packages WHERE id = ?`);
   const lookupPublished = (pkgId: string) => {
@@ -970,8 +1139,8 @@ async function searchRemoteOpenPrs(
     return row ?? null;
   };
 
-  // For the top result, if it's in moderator stage and small result set (<= 3), compute exact rank!
   const mapped: InflightPrItem[] = [];
+  let rankLookups = 0;
   for (let i = 0; i < rawItems.length; i++) {
     const raw = rawItems[i];
     const existing = snap.inflightPrs.find((p) => p.prNumber === raw.number);
@@ -985,7 +1154,8 @@ async function searchRemoteOpenPrs(
         item.lane === 'newpkg'
           ? snap.globalCounts.moderatorNewPkg
           : snap.globalCounts.moderatorUpdate;
-      if (i === 0 && rawItems.length <= 5) {
+      if (rankLookups < 2 && rawItems.length <= 8) {
+        rankLookups++;
         const laneFilter = item.lane === 'newpkg' ? 'label:New-Package' : '-label:New-Package';
         const ahead = await fetchSearchCountRest(
           `repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} ${laneFilter} created:<${raw.created_at}`
@@ -993,31 +1163,41 @@ async function searchRemoteOpenPrs(
         if (ahead !== null) {
           item.queueRank = ahead + 1;
           item.laneTotal = Math.max(item.queueRank, item.laneTotal);
-          const ratePerHour =
-            item.lane === 'newpkg'
-              ? Math.max(0.2, snap.newPkgDailyRate / 24)
-              : Math.max(1.5, snap.updateHourlyRate);
-          item.estimatedWaitMinutes = Math.max(10, Math.round((item.queueRank / ratePerHour) * 60));
         }
       }
+    }
+
+    const eta = computeEtaRange({
+      stage: item.stage,
+      lane: item.lane,
+      rank: item.queueRank ?? Math.max(1, Math.round(item.laneTotal * 0.5)),
+      updateHourlyRate: snap.updateHourlyRate,
+      newPkg7dDailyRate: snap.newPkg7dDailyRate,
+      newPkg30dDailyRate: snap.newPkg30dDailyRate
+    });
+    if (item.queueRank !== null || item.stage !== 'moderator') {
+      item.estimatedWaitMinutes = eta.estimatedWaitMinutes;
+      item.etaMinMinutes = eta.etaMinMinutes;
+      item.etaMaxMinutes = eta.etaMaxMinutes;
+      item.etaConfidence = eta.etaConfidence;
     }
     mapped.push(item);
   }
 
-  // Cross-index discovered PRs by PR number and packageId so subsequent detail/diagnosis clicks consume 0 extra Search API calls!
   for (const item of mapped) {
     if (item.queueRank !== null || item.stage !== 'moderator') {
-      await cacheSet(`single-pr:v3:${item.prNumber}`, item, 240);
+      await cacheSet(`single-pr:v4:${item.prNumber}`, item, 240);
     }
-    const pkgKey = `pkg-prs:v3:${item.packageId.toLowerCase()}`;
+    const pkgKey = `pkg-prs:v4:${item.packageId.toLowerCase()}`;
     const prev = (await cacheGet<InflightPrItem[]>(pkgKey)) ?? [];
     if (!prev.some((p) => p.prNumber === item.prNumber)) {
       await cacheSet(pkgKey, [item, ...prev], 240);
     }
   }
 
-  await cacheSet(cacheKey, mapped, 180);
-  return mapped;
+  const out = { items: mapped, totalCount };
+  await cacheSet(cacheKey, out, 180);
+  return out;
 }
 
 function parseJsonArray(raw: string | null | undefined): string[] {
@@ -1064,6 +1244,87 @@ export function extractPrNumberInput(raw: string): number | null {
   return null;
 }
 
+export async function getPackageSummaryFast(packageId: string): Promise<PackageSummary | null> {
+  const cat = await ensureCatalogReady();
+  const row = cat.db
+    .prepare(`SELECT * FROM packages WHERE LOWER(id) = LOWER(?)`)
+    .get(packageId) as unknown as DbPackageRow | undefined;
+  if (!row) return null;
+  const cachedInflight = prSnapshotState?.inflightPrs.find(
+    (p) => p.packageId.toLowerCase() === packageId.toLowerCase()
+  );
+  return mapPackageRow(row, cachedInflight ?? null);
+}
+
+export async function getPackagesBatch(ids: string[]): Promise<PackageSummary[]> {
+  const cleaned = Array.from(
+    new Set(
+      ids
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && s.length <= 128)
+    )
+  ).slice(0, 50);
+  if (cleaned.length === 0) return [];
+
+  const cat = await ensureCatalogReady();
+  const prByPkg = new Map<string, InflightPrItem>();
+  if (prSnapshotState) {
+    for (const pr of prSnapshotState.inflightPrs) {
+      if (!prByPkg.has(pr.packageId.toLowerCase())) {
+        prByPkg.set(pr.packageId.toLowerCase(), pr);
+      }
+    }
+  }
+
+  const stmt = cat.db.prepare(`SELECT * FROM packages WHERE LOWER(id) = LOWER(?)`);
+  const results: PackageSummary[] = [];
+  for (const id of cleaned) {
+    const row = stmt.get(id) as unknown as DbPackageRow | undefined;
+    if (row) {
+      results.push(mapPackageRow(row, prByPkg.get(row.id.toLowerCase()) ?? null));
+    } else {
+      const fb = friendlyNameFromId(id);
+      results.push({
+        id,
+        name: fb.name,
+        publisher: fb.publisher,
+        moniker: null,
+        latestVersion: null,
+        tags: [],
+        commands: [],
+        category: 'other',
+        inflight: prByPkg.get(id.toLowerCase()) ?? null
+      });
+    }
+  }
+  return results;
+}
+
+export async function getSitemapEntries(limit = 5000): Promise<{
+  packageIds: string[];
+  prNumbers: number[];
+  syncedAt: string;
+}> {
+  const cat = await ensureCatalogReady();
+  const rows = cat.db
+    .prepare(
+      `SELECT id FROM packages
+       ORDER BY CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END, id ASC
+       LIMIT ?`
+    )
+    .all(Math.min(10000, Math.max(100, limit))) as Array<{ id: string }>;
+
+  const prNumbers = prSnapshotState
+    ? prSnapshotState.inflightPrs.slice(0, 150).map((p) => p.prNumber)
+    : [482214];
+
+  return {
+    packageIds: rows.map((r) => r.id),
+    prNumbers,
+    syncedAt: prSnapshotState?.syncedAt ?? new Date().toISOString()
+  };
+}
+
 export async function getOverviewData(): Promise<OverviewResponse> {
   const cat = await ensureCatalogReady();
   const snap = await ensurePrSnapshot(cat);
@@ -1081,6 +1342,25 @@ export async function getOverviewData(): Promise<OverviewResponse> {
   const publishingTotal = c.openApproved + pendingCdnMergedCount;
   const moderatorTotal = c.moderatorUpdate + c.moderatorNewPkg;
   const netDelta24h = c.opened24h - c.merged24h;
+  const netDelta7d = snap.dailySeries.reduce(
+    (sum, pt) => sum + (pt.openedCount - pt.mergedCount),
+    0
+  );
+
+  // Representative range for a median/typical New-Package submission
+  const repNewPkgEta = computeEtaRange({
+    stage: 'moderator',
+    lane: 'newpkg',
+    rank: Math.max(1500, Math.round(c.moderatorNewPkg * 0.68)),
+    updateHourlyRate: snap.updateHourlyRate,
+    newPkg7dDailyRate: snap.newPkg7dDailyRate,
+    newPkg30dDailyRate: snap.newPkg30dDailyRate
+  });
+  const newPkgEtaMinDays = Math.max(3, Math.round((repNewPkgEta.etaMinMinutes ?? 12960) / 1440));
+  const newPkgEtaMaxDays = Math.max(
+    newPkgEtaMinDays + 5,
+    Math.round((repNewPkgEta.etaMaxMinutes ?? 37440) / 1440)
+  );
 
   let weatherStatus: 'clear' | 'busy' | 'congested' = 'clear';
   if (c.moderatorUpdate > 80 || snap.p50UpdateMinutes > 600) {
@@ -1113,6 +1393,13 @@ export async function getOverviewData(): Promise<OverviewResponse> {
       closedUnmerged24h: c.closedUnmerged24h,
       updateHourlyRate: snap.updateHourlyRate,
       newPkgDailyRate: snap.newPkgDailyRate,
+      mergedNewPkg7d: c.mergedNewPkg7d,
+      mergedNewPkg30d: c.mergedNewPkg30d,
+      newPkg7dDailyRate: snap.newPkg7dDailyRate,
+      newPkg30dDailyRate: snap.newPkg30dDailyRate,
+      newPkgEtaMinDays,
+      newPkgEtaMaxDays,
+      netDelta7d,
       p50UpdateMinutes: snap.p50UpdateMinutes,
       p90UpdateMinutes: snap.p90UpdateMinutes,
       p50NewPkgMinutes: snap.p50NewPkgMinutes,
@@ -1120,6 +1407,10 @@ export async function getOverviewData(): Promise<OverviewResponse> {
       weatherStatus
     },
     dailySeries: snap.dailySeries,
+    justPublished: snap.recentMergedPrs
+      .filter((r) => r.packageId !== 'Unknown.PRTitle')
+      .slice(0, 8),
+    newlyAdded: snap.newlyAddedPrs.slice(0, 8),
     queueItems: sortedQueue.slice(0, 180)
   };
 }
@@ -1134,7 +1425,6 @@ export async function searchUnified(
   const cat = await ensureCatalogReady();
   const snap = await ensurePrSnapshot(cat);
 
-  // 1. PR Number or full GitHub PR URL (#482214 or https://github.com/microsoft/winget-pkgs/pull/482214)
   const exactPrNum = extractPrNumberInput(q);
   if (exactPrNum !== null) {
     const exactPr = await fetchSinglePrWithExactRank(exactPrNum, cat, snap);
@@ -1142,16 +1432,16 @@ export async function searchUnified(
     return { query: q, intent: 'pr_number', packages: [], prs };
   }
 
-  // 2. Author handle (@zktww) — searches ALL 6,363+ open PRs on GitHub!
   if (q.startsWith('@') && q.length > 1) {
     const handle = q.slice(1).replace(/[^A-Za-z0-9-]/g, '');
-    const prs = handle ? await searchRemoteOpenPrs(`author:${handle}`, cat, snap, limit) : [];
-    return { query: q, intent: 'author', packages: [], prs };
+    const remote = handle
+      ? await searchRemoteOpenPrs(`author:${handle}`, cat, snap, limit)
+      : { items: [], totalCount: 0 };
+    return { query: q, intent: 'author', packages: [], prs: remote.items };
   }
 
-  // 3. Package + Full-Repo In-Flight PR Search (finds zktww.ChatGPTInstaller #482214!)
   const ftsQuery = sanitizeFtsQuery(q);
-  const [pkgRows, remotePrs] = await Promise.all([
+  const [pkgRows, remotePrRes] = await Promise.all([
     Promise.resolve(
       ftsQuery
         ? (cat.db
@@ -1176,7 +1466,7 @@ export async function searchUnified(
     ),
     q.length >= 2
       ? searchRemoteOpenPrs(`${q.replace(/"/g, '')} in:title`, cat, snap, 10)
-      : Promise.resolve([] as InflightPrItem[])
+      : Promise.resolve({ items: [] as InflightPrItem[], totalCount: 0 })
   ]);
 
   const lowerQ = q.toLowerCase();
@@ -1188,7 +1478,7 @@ export async function searchUnified(
   );
 
   const mergedPrMap = new Map<number, InflightPrItem>();
-  for (const pr of [...remotePrs, ...localPrs]) {
+  for (const pr of [...remotePrRes.items, ...localPrs]) {
     if (!mergedPrMap.has(pr.prNumber)) {
       mergedPrMap.set(pr.prNumber, pr);
     }
@@ -1208,7 +1498,11 @@ export async function searchUnified(
 
   const seenIds = new Set(packages.map((p) => p.id.toLowerCase()));
   for (const pr of prs) {
-    if (!seenIds.has(pr.packageId.toLowerCase()) && !pr.publishedVersion && pr.packageId.includes('.')) {
+    if (
+      !seenIds.has(pr.packageId.toLowerCase()) &&
+      !pr.publishedVersion &&
+      pr.packageId.includes('.')
+    ) {
       seenIds.add(pr.packageId.toLowerCase());
       const parts = pr.packageId.split('.');
       packages.unshift({
@@ -1336,6 +1630,59 @@ export async function listCatalogPackages(opts: {
   };
 }
 
+function findRelatedPackages(
+  cat: CatalogState,
+  pkgSummary: PackageSummary,
+  prByPkg: Map<string, InflightPrItem>
+): PackageSummary[] {
+  const relatedMap = new Map<string, PackageSummary>();
+  const specificTags = pkgSummary.tags
+    .map((t) => t.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
+    .filter((t) => t.length >= 2 && !GENERIC_TAGS.has(t))
+    .slice(0, 4);
+
+  if (specificTags.length > 0) {
+    const ftsOr = specificTags.map((t) => `"${t}"`).join(' OR ');
+    try {
+      const tagRows = cat.db
+        .prepare(
+          `SELECT p.*
+           FROM packages_fts f
+           JOIN packages p ON p.rowid = f.rowid
+           WHERE packages_fts MATCH ? AND LOWER(p.id) != LOWER(?)
+           ORDER BY CASE WHEN p.category = ? THEN 0 ELSE 1 END, bm25(packages_fts)
+           LIMIT 6`
+        )
+        .all(ftsOr, pkgSummary.id, pkgSummary.category) as unknown as DbPackageRow[];
+      for (const r of tagRows) {
+        relatedMap.set(r.id, mapPackageRow(r, prByPkg.get(r.id) ?? null));
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+
+  if (relatedMap.size < 6) {
+    const needed = 6 - relatedMap.size;
+    const catRows = cat.db
+      .prepare(
+        `SELECT * FROM packages
+         WHERE category = ? AND LOWER(id) != LOWER(?)
+         ORDER BY CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC
+         LIMIT ?`
+      )
+      .all(pkgSummary.category, pkgSummary.id, needed + 4) as unknown as DbPackageRow[];
+    for (const r of catRows) {
+      if (relatedMap.size >= 6) break;
+      if (!relatedMap.has(r.id)) {
+        relatedMap.set(r.id, mapPackageRow(r, prByPkg.get(r.id) ?? null));
+      }
+    }
+  }
+
+  return Array.from(relatedMap.values()).slice(0, 6);
+}
+
 export async function getPackageDetail(
   packageId: string
 ): Promise<PackageDetailResponse | null> {
@@ -1349,20 +1696,42 @@ export async function getPackageDetail(
   const lowerId = packageId.toLowerCase();
   let inflightPrs = snap.inflightPrs.filter((p) => p.packageId.toLowerCase() === lowerId);
 
-  // Also query cached or remote GitHub PRs for this exact packageId so older queued PRs (like zktww.ChatGPTInstaller #482214) always appear!
   if (inflightPrs.length === 0 && packageId.includes('.')) {
-    const cachedPkgPrs = await cacheGet<InflightPrItem[]>(`pkg-prs:v3:${lowerId}`);
+    const cachedPkgPrs = await cacheGet<InflightPrItem[]>(`pkg-prs:v4:${lowerId}`);
     if (cachedPkgPrs && cachedPkgPrs.length > 0) {
       inflightPrs = cachedPkgPrs;
     } else {
       const remote = await searchRemoteOpenPrs(`"${packageId}" in:title`, cat, snap, 5);
-      inflightPrs = remote.filter((p) => p.packageId.toLowerCase() === lowerId);
+      inflightPrs = remote.items.filter((p) => p.packageId.toLowerCase() === lowerId);
     }
   }
 
-  const recentMergedPrs = snap.recentMergedPrs
+  // Recent merged PRs for this package (check snapshot first; if < 2 and published, optionally check cached remote merged history)
+  let recentMergedPrs = snap.recentMergedPrs
     .filter((m) => m.packageId.toLowerCase() === lowerId)
     .slice(0, 8);
+
+  if (recentMergedPrs.length === 0 && pkgRow) {
+    const pkgHistKey = `pkg-merged:v4:${lowerId}`;
+    const cachedHist = await cacheGet<RecentMergedPrItem[]>(pkgHistKey);
+    if (cachedHist) {
+      recentMergedPrs = cachedHist;
+    } else {
+      const histJson = await fetchJsonSafe<GitHubSearchResponse>(
+        `https://api.github.com/search/issues?q=${encodeURIComponent(
+          `repo:${WINGET_REPO} is:pr is:merged "${pkgRow.id}" in:title`
+        )}&sort=updated&order=desc&per_page=5`,
+        { headers: buildGitHubHeaders() }
+      );
+      if (histJson?.items && histJson.items.length > 0) {
+        const lookupPub = () => ({ name: pkgRow.name, latest_version: pkgRow.latest_version });
+        recentMergedPrs = histJson.items
+          .map((item) => mapMergedPrItem(item, lookupPub))
+          .filter((m) => m.packageId.toLowerCase() === lowerId);
+        await cacheSet(pkgHistKey, recentMergedPrs, 900);
+      }
+    }
+  }
 
   if (!pkgRow && inflightPrs.length === 0) return null;
 
@@ -1382,15 +1751,22 @@ export async function getPackageDetail(
         inflight: inflightPrs[0] ?? null
       };
 
-  const manifest = pkgRow
-    ? await fetchManifestMetadata(WINGET_REPO, pkgRow.id, pkgRow.latest_version)
-    : null;
+  const prByPkg = new Map<string, InflightPrItem>();
+  for (const pr of snap.inflightPrs) {
+    if (!prByPkg.has(pr.packageId)) prByPkg.set(pr.packageId, pr);
+  }
+
+  const [manifest, relatedPackages] = await Promise.all([
+    pkgRow ? fetchManifestMetadata(WINGET_REPO, pkgRow.id, pkgRow.latest_version) : Promise.resolve(null),
+    Promise.resolve(findRelatedPackages(cat, pkgSummary, prByPkg))
+  ]);
 
   return {
     package: pkgSummary,
     manifest,
     inflightPrs,
-    recentMergedPrs
+    recentMergedPrs,
+    relatedPackages
   };
 }
 
@@ -1398,7 +1774,6 @@ export async function getPrDiagnosis(prNumber: number): Promise<PrEstimatorRespo
   const cat = await ensureCatalogReady();
   const snap = await ensurePrSnapshot(cat);
 
-  // Always resolve exact single-PR info & exact global FIFO rank!
   const pr = await fetchSinglePrWithExactRank(prNumber, cat, snap);
   if (!pr) return null;
 
@@ -1425,13 +1800,80 @@ export async function getPrDiagnosis(prNumber: number): Promise<PrEstimatorRespo
   const manifestDir = `./manifests/${pr.packageId.charAt(0).toLowerCase()}/${pr.packageId.split('.').join('/')}${pr.targetVersion ? '/' + pr.targetVersion : ''}`;
   const localTestCommand = `gh pr checkout ${pr.prNumber} -R ${WINGET_REPO} && winget install --manifest "${manifestDir}"`;
 
+  const aheadInLane = pr.queueRank ? Math.max(0, pr.queueRank - 1) : 0;
+  const passedInLane = pr.queueRank ? Math.max(0, pr.laneTotal - pr.queueRank) : 0;
+
   return {
     pr,
     package: pkgRow ? mapPackageRow(pkgRow, pr) : null,
-    aheadInLane: pr.queueRank ? Math.max(0, pr.queueRank - 1) : 0,
+    aheadInLane,
+    passedInLane,
     velocityPerHour,
+    newPkg7dDailyRate: snap.newPkg7dDailyRate,
+    newPkg30dDailyRate: snap.newPkg30dDailyRate,
+    mergedNewPkg7d: snap.globalCounts.mergedNewPkg7d,
+    mergedNewPkg30d: snap.globalCounts.mergedNewPkg30d,
     fixCommand,
     localTestCommand
+  };
+}
+
+export async function getAuthorProfile(rawHandle: string): Promise<AuthorProfileResponse> {
+  const handle = rawHandle.replace(/^@/, '').replace(/[^A-Za-z0-9-]/g, '');
+  if (!handle) {
+    return {
+      author: '',
+      openPrs: [],
+      recentMergedPrs: [],
+      totalOpenCount: 0,
+      totalMergedCount: 0
+    };
+  }
+
+  const cat = await ensureCatalogReady();
+  const snap = await ensurePrSnapshot(cat);
+
+  const mergedCacheKey = `author-merged:v4:${handle.toLowerCase()}`;
+  const cachedMerged = await cacheGet<{ items: RecentMergedPrItem[]; total: number }>(
+    mergedCacheKey
+  );
+
+  const [openRes, mergedRes] = await Promise.all([
+    searchRemoteOpenPrs(`author:${handle}`, cat, snap, 20),
+    cachedMerged
+      ? Promise.resolve(cachedMerged)
+      : (async () => {
+          const json = await fetchJsonSafe<GitHubSearchResponse>(
+            `https://api.github.com/search/issues?q=${encodeURIComponent(
+              `repo:${WINGET_REPO} is:pr is:merged author:${handle}`
+            )}&sort=updated&order=desc&per_page=15`,
+            { headers: buildGitHubHeaders() }
+          );
+          const pkgLookupStmt = cat.db.prepare(
+            `SELECT name, latest_version FROM packages WHERE id = ?`
+          );
+          const lookupPub = (pkgId: string) => {
+            const row = pkgLookupStmt.get(pkgId) as
+              | { name: string; latest_version: string }
+              | undefined;
+            return row ?? null;
+          };
+          const items = (json?.items ?? []).map((pr) => mapMergedPrItem(pr, lookupPub));
+          const out = {
+            items,
+            total: typeof json?.total_count === 'number' ? json.total_count : items.length
+          };
+          await cacheSet(mergedCacheKey, out, 300);
+          return out;
+        })()
+  ]);
+
+  return {
+    author: handle,
+    openPrs: openRes.items,
+    recentMergedPrs: mergedRes.items,
+    totalOpenCount: openRes.totalCount,
+    totalMergedCount: mergedRes.total
   };
 }
 

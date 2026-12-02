@@ -24,6 +24,13 @@ export async function GET(request: Request): Promise<Response> {
   }
 }
 
+export async function HEAD(request: Request): Promise<Response> {
+  const normalized = normalizeRewrittenRequest(request);
+  const getReq = new Request(normalized.url, { headers: normalized.headers, method: 'GET' });
+  const res = await GET(getReq);
+  return new Response(null, { status: res.status, headers: res.headers });
+}
+
 export async function POST(request: Request): Promise<Response> {
   try {
     return await app.fetch(normalizeRewrittenRequest(request));
