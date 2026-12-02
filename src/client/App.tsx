@@ -34,7 +34,7 @@ import { PackExportModal } from './components/PackExportModal';
 type ViewTab = 'radar' | 'packages' | 'estimator';
 type StageFilter = 'all' | 'validating' | 'moderator' | 'newpkg' | 'publishing' | 'blocked';
 
-const PACK_STORAGE_KEY = 'winget_pulse_pack_v1';
+const PACK_STORAGE_KEY = 'winget_pulse_pack_v2';
 const THEME_STORAGE_KEY = 'winget_pulse_theme';
 const LOCALE_STORAGE_KEY = 'winget_pulse_locale';
 
@@ -91,7 +91,7 @@ export function App() {
     } catch {
       // Ignore corrupt localStorage
     }
-    return new Set(['Microsoft.VisualStudioCode', 'Git.Git']);
+    return new Set();
   });
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -1215,7 +1215,9 @@ export function App() {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    const cleaned = Number(estimatorInput.replace(/^#/, '').trim());
+                    const raw = estimatorInput.trim();
+                    const urlMatch = raw.match(/\/pull\/(\d+)/i);
+                    const cleaned = urlMatch ? Number(urlMatch[1]) : Number(raw.replace(/^#/, ''));
                     if (cleaned > 0) loadPrDiagnosis(cleaned);
                   }}
                   className="flex flex-wrap items-center gap-2 max-w-md"
