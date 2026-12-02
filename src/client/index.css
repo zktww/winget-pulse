@@ -6,10 +6,10 @@
   --subtle: #f1f5f9;
   --border: #e2e8f0;
   --border-strong: #cbd5e1;
-  --fg: #0f172a;
+  --fg: #051026;
   --muted: #64748b;
-  --code-fg: #1e293b;
-  --primary: #2563eb;
+  --code-fg: #0f172a;
+  --primary: #155ce8;
   --primary-fg: #ffffff;
   --success: #059669;
   --warning: #d97706;
@@ -17,15 +17,15 @@
 }
 
 html.dark {
-  --bg: #090d16;
-  --card: #111827;
-  --subtle: #182234;
-  --border: #1f2937;
-  --border-strong: #334155;
+  --bg: #051026;
+  --card: #0c1933;
+  --subtle: #132342;
+  --border: #1d3158;
+  --border-strong: #2b4475;
   --fg: #f1f5f9;
   --muted: #94a3b8;
   --code-fg: #e2e8f0;
-  --primary: #3b82f6;
+  --primary: #318efd;
   --primary-fg: #ffffff;
   --success: #10b981;
   --warning: #f59e0b;

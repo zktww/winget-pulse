@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  Box,
   Check,
   Copy,
   ExternalLink,
@@ -17,6 +16,7 @@ import {
   Sun,
   Terminal
 } from 'lucide-react';
+import { BrandAppIcon, BrandLockup } from './components/BrandLogo';
 import type {
   OverviewResponse,
   PackageSummary,
@@ -337,24 +337,20 @@ export function App() {
       {/* Top Sticky App Bar — Spacious on Mobile, Full Nav on Desktop */}
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-13 sm:h-14 flex items-center justify-between gap-2">
-          {/* Brand (Never truncated on mobile!) */}
-          <button
-            onClick={() => switchMainTab('radar')}
-            className="flex items-center gap-2 min-w-0 cursor-pointer text-left"
-          >
-            <div className="w-8 h-8 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] flex items-center justify-center shrink-0 shadow-xs">
-              <Box className="w-4 h-4" />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold tracking-tight text-sm sm:text-base whitespace-nowrap">
-                WinGet Pulse
-              </span>
-              <span className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full border text-xs tint-success whitespace-nowrap">
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] live-dot" />
-                <span className="hidden sm:inline">{t.brandSub}</span>
-              </span>
-            </div>
-          </button>
+          {/* Brand Lockup (Extracted from official design sheet — adapts between Light & Dark!) */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              onClick={() => switchMainTab('radar')}
+              className="flex items-center gap-2 min-w-0 cursor-pointer text-left"
+            >
+              <BrandLockup dark={dark} size="md" />
+            </button>
+            <span className="hidden md:inline-block h-4 w-px bg-[var(--border)] mx-0.5" />
+            <span className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full border text-xs tint-success whitespace-nowrap">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] live-dot" />
+              <span className="hidden sm:inline">{t.brandSub}</span>
+            </span>
+          </div>
 
           {/* Desktop Primary Navigation (Hidden on mobile; mobile uses Native Bottom Tab Bar!) */}
           <nav className="hidden md:flex items-center gap-1 p-1 rounded-lg bg-[var(--card)] border border-[var(--border)]">
@@ -623,8 +619,8 @@ export function App() {
       {/* Main Content */}
       <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 space-y-5 sm:space-y-6">
         {loadingOverview && !overview ? (
-          <div className="py-20 flex flex-col items-center justify-center gap-3 text-xs text-[var(--muted)]">
-            <Loader2 className="w-6 h-6 animate-spin text-[var(--primary)]" />
+          <div className="py-20 flex flex-col items-center justify-center gap-3.5 text-xs text-[var(--muted)]">
+            <BrandAppIcon dark={dark} className="w-12 h-12 animate-pulse" />
             <span>正在加载实时队列与包索引数据...</span>
           </div>
         ) : (
@@ -1514,6 +1510,29 @@ export function App() {
             )}
           </>
         )}
+
+        {/* Footer Brand Lockup & Attribution */}
+        <footer className="pt-6 pb-2 border-t border-[var(--border)] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[var(--muted)]">
+          <div className="flex items-center gap-3">
+            <BrandLockup dark={dark} size="sm" />
+            <span className="hidden sm:inline text-[var(--border-strong)]">|</span>
+            <span className="hidden sm:inline">
+              {locale === 'zh'
+                ? '实时追踪 Windows Package Manager 生态'
+                : 'Live telemetry for Windows Package Manager'}
+            </span>
+          </div>
+          <div className="flex items-center gap-3 font-mono">
+            <a
+              href="https://github.com/microsoft/winget-pkgs/pulls"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-[var(--primary)] transition-colors"
+            >
+              microsoft/winget-pkgs ↗
+            </a>
+          </div>
+        </footer>
       </main>
 
       {/* Desktop Floating Install Pack Bar (Hidden on mobile where Bottom Tab 4 handles Pack!) */}

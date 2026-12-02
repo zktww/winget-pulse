@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <style>
+    .bg { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 4; }
+    .body { fill: #155CE8; }
+    .fin { fill: #318EFD; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #051026; stroke: none; }
+      .body { fill: #FFFFFF; }
+      .fin { fill: #318EFD; }
+    }
+  </style>
+  <rect class="bg" x="4" y="4" width="248" height="248" rx="56"/>
+  <g transform="translate(34, 31) scale(0.86)">
+    <path class="body" d="M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z"/>
+    <path class="body" d="M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z"/>
+    <path class="fin" d="M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z"/>
+  </g>
+</svg>

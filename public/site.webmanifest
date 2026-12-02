@@ -1,0 +1,26 @@
+{
+  "name": "WinGet Pulse",
+  "short_name": "WinGet Pulse",
+  "description": "全量已发布软件检索 & microsoft/winget-pkgs 实时 PR 审核队列雷达",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#051026",
+  "theme_color": "#155CE8",
+  "icons": [
+    {
+      "src": "/icon-light-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-dark-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
