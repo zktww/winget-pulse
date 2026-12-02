@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Box,
   Check,
   Copy,
   ExternalLink,
+  GitPullRequest,
   Globe,
   Loader2,
   Moon,
+  Package,
   Plus,
   RefreshCw,
   Search,
@@ -38,6 +41,15 @@ const PACK_STORAGE_KEY = 'winget_pulse_pack_v2';
 const THEME_STORAGE_KEY = 'winget_pulse_theme';
 const LOCALE_STORAGE_KEY = 'winget_pulse_locale';
 
+function parsePrNumFromInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  const direct = trimmed.match(/^#?(\d{4,7})$/);
+  if (direct) return Number(direct[1]);
+  const urlMatch = trimmed.match(/\/pull\/(\d+)/i);
+  if (urlMatch) return Number(urlMatch[1]);
+  return null;
+}
+
 export function App() {
   const [locale, setLocale] = useState<Locale>(() => {
     const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
@@ -61,9 +73,9 @@ export function App() {
   const [searching, setSearching] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Radar table filter & pagination
+  // Radar queue filter & pagination
   const [stageFilter, setStageFilter] = useState<StageFilter>('all');
-  const [visibleQueueRows, setVisibleQueueRows] = useState(30);
+  const [visibleQueueRows, setVisibleQueueRows] = useState(25);
 
   // Catalog explorer state
   const [pkgCategory, setPkgCategory] = useState<string>('all');
@@ -115,14 +127,14 @@ export function App() {
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2300);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2200);
   }, []);
 
   const handleCopy = useCallback(
     (text: string, customLabel?: string) => {
       navigator.clipboard?.writeText(text).catch(() => {});
       const prefix = customLabel ?? t.copiedToast;
-      const preview = text.length > 40 ? `${text.slice(0, 40)}...` : text;
+      const preview = text.length > 34 ? `${text.slice(0, 34)}...` : text;
       showToast(`${prefix}: ${preview}`);
     },
     [showToast, t.copiedToast]
@@ -172,7 +184,6 @@ export function App() {
     };
   }, [searchText]);
 
-  // Fetch catalog packages whenever tab === 'packages' or category/mode changes
   const fetchCatalog = useCallback(
     async (offset = 0, append = false) => {
       setLoadingCatalog(true);
@@ -202,7 +213,6 @@ export function App() {
     }
   }, [activeTab, fetchCatalog]);
 
-  // Estimator loader
   const loadPrDiagnosis = useCallback(async (prNumber: number) => {
     setEstimatorInput(String(prNumber));
     setLoadingEstimator(true);
@@ -213,7 +223,7 @@ export function App() {
         setEstimatorData(null);
         setEstimatorError(
           res.status === 404
-            ? '未在活跃队列或近期合并记录中找到该 PR 编号'
+            ? '未在活跃队列或近期记录中找到该 PR 编号'
             : `请求异常 (${res.status})`
         );
         return;
@@ -224,14 +234,17 @@ export function App() {
     }
   }, []);
 
-  // Auto-populate estimator with a real PR when switching to Estimator tab first time
   useEffect(() => {
-    if (activeTab === 'estimator' && !estimatorData && !loadingEstimator && overview?.queueItems[0]) {
+    if (
+      activeTab === 'estimator' &&
+      !estimatorData &&
+      !loadingEstimator &&
+      overview?.queueItems[0]
+    ) {
       loadPrDiagnosis(overview.queueItems[0].prNumber);
     }
   }, [activeTab, estimatorData, loadingEstimator, overview, loadPrDiagnosis]);
 
-  // Global keyboard shortcuts (Cmd/Ctrl+K & Escape)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -254,9 +267,11 @@ export function App() {
       const res = await fetch('/api/sync', { method: 'POST' });
       if (res.ok) {
         await fetchOverview();
-        showToast(locale === 'zh' ? '已从 GitHub 同步最新队列快照' : 'Synced latest PR queue from GitHub');
+        showToast(
+          locale === 'zh' ? '已同步最新 GitHub 队列快照' : 'Synced latest PR queue from GitHub'
+        );
       } else {
-        showToast(locale === 'zh' ? '同步受限（生产环境需配置管理员密钥）' : 'Sync requires admin key');
+        showToast(locale === 'zh' ? '同步受限（需管理员密钥）' : 'Sync requires admin key');
       }
     } finally {
       setSyncingLive(false);
@@ -277,14 +292,21 @@ export function App() {
       setSearchText('');
       setActiveTab('estimator');
       loadPrDiagnosis(prNum);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [loadPrDiagnosis]
   );
 
-  // Dynamic spotlight scenarios derived from real loaded queue
+  const switchMainTab = useCallback((tab: ViewTab) => {
+    setSearchText('');
+    setActiveTab(tab);
+  }, []);
+
   const spotlightSamples = useMemo(() => {
     const list = overview?.queueItems ?? [];
-    const fastUpdate = list.find((i) => i.stage === 'moderator' && i.lane === 'update' && i.publishedVersion);
+    const fastUpdate = list.find(
+      (i) => i.stage === 'moderator' && i.lane === 'update' && i.publishedVersion
+    );
     const newPkg = list.find((i) => i.lane === 'newpkg');
     const publishing = list.find((i) => i.stage === 'publishing');
     const blocked = list.find((i) => i.stage === 'blocked');
@@ -311,28 +333,31 @@ export function App() {
   );
 
   return (
-    <div className="min-h-screen pb-28">
-      {/* Top Sticky App Shell */}
+    <div className="min-h-screen pb-24 md:pb-28">
+      {/* Top Sticky App Bar — Spacious on Mobile, Full Nav on Desktop */}
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur-md">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2.5">
-          {/* Brand */}
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-13 sm:h-14 flex items-center justify-between gap-2">
+          {/* Brand (Never truncated on mobile!) */}
+          <button
+            onClick={() => switchMainTab('radar')}
+            className="flex items-center gap-2 min-w-0 cursor-pointer text-left"
+          >
             <div className="w-8 h-8 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] flex items-center justify-center shrink-0 shadow-xs">
               <Box className="w-4 h-4" />
             </div>
-            <div className="flex items-center gap-2 truncate">
-              <span className="font-semibold tracking-tight text-sm sm:text-base">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold tracking-tight text-sm sm:text-base whitespace-nowrap">
                 WinGet Pulse
               </span>
-              <span className="hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-xs tint-success">
+              <span className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full border text-xs tint-success whitespace-nowrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] live-dot" />
-                <span>{t.brandSub}</span>
+                <span className="hidden sm:inline">{t.brandSub}</span>
               </span>
             </div>
-          </div>
+          </button>
 
-          {/* Primary Navigation */}
-          <nav className="flex items-center gap-1 p-1 rounded-lg bg-[var(--card)] border border-[var(--border)] overflow-x-auto whitespace-nowrap">
+          {/* Desktop Primary Navigation (Hidden on mobile; mobile uses Native Bottom Tab Bar!) */}
+          <nav className="hidden md:flex items-center gap-1 p-1 rounded-lg bg-[var(--card)] border border-[var(--border)]">
             {(
               [
                 ['radar', t.tabRadar],
@@ -342,10 +367,7 @@ export function App() {
             ).map(([key, label]) => (
               <button
                 key={key}
-                onClick={() => {
-                  setSearchText('');
-                  setActiveTab(key);
-                }}
+                onClick={() => switchMainTab(key)}
                 className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                   activeTab === key
                     ? 'bg-[var(--primary)] text-[var(--primary-fg)] shadow-xs'
@@ -357,13 +379,13 @@ export function App() {
             ))}
           </nav>
 
-          {/* Utility Controls */}
+          {/* Right Utility Controls */}
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={handleManualSync}
               disabled={syncingLive}
-              title={overview ? `Last sync: ${formatRelativeAgo(overview.syncedAt, locale)}` : ''}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-xs text-[var(--muted)] hover:text-[var(--fg)] transition-colors cursor-pointer disabled:opacity-50"
+              title={overview ? `Last sync: ${formatRelativeAgo(overview.syncedAt, locale)}` : 'Sync'}
+              className="inline-flex items-center justify-center gap-1.5 w-8 h-8 lg:w-auto lg:px-2.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-xs text-[var(--muted)] hover:text-[var(--fg)] transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncingLive ? 'animate-spin' : ''}`} />
               <span className="hidden lg:inline">{syncingLive ? t.syncing : t.syncBtn}</span>
@@ -371,7 +393,7 @@ export function App() {
 
             <button
               onClick={() => setLocale((l) => (l === 'zh' ? 'en' : 'zh'))}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-xs font-medium cursor-pointer"
+              className="inline-flex items-center justify-center gap-1 h-8 px-2 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-xs font-medium cursor-pointer"
               title="Switch Language"
             >
               <Globe className="w-3.5 h-3.5 text-[var(--muted)]" />
@@ -380,28 +402,24 @@ export function App() {
 
             <button
               onClick={() => setDark((d) => !d)}
-              className="p-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-[var(--muted)] hover:text-[var(--fg)] cursor-pointer"
+              className="w-8 h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] flex items-center justify-center text-[var(--muted)] hover:text-[var(--fg)] cursor-pointer"
               title="Toggle Theme"
             >
               {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
 
+            {/* Desktop Pack Button (Mobile has dedicated Bottom Tab!) */}
             <button
-              onClick={() => {
-                if (selectedPack.size === 0) {
-                  setActiveTab('packages');
-                  showToast(locale === 'zh' ? '请先在软件库勾选软件' : 'Select packages first');
-                } else {
-                  setPackModalOpen(true);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-xs font-medium cursor-pointer"
+              onClick={() => setPackModalOpen(true)}
+              className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-xs font-medium cursor-pointer"
             >
               <ShoppingBag className="w-3.5 h-3.5 text-[var(--primary)]" />
-              <span className="hidden sm:inline">{t.packBtn}</span>
-              <span className="px-1.5 py-0.5 rounded-full bg-[var(--primary)] text-[var(--primary-fg)] font-mono text-xs leading-none">
-                {selectedPack.size}
-              </span>
+              <span>{t.packBtn}</span>
+              {selectedPack.size > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-[var(--primary)] text-[var(--primary-fg)] font-mono text-xs leading-none">
+                  {selectedPack.size}
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -409,20 +427,20 @@ export function App() {
 
       {/* Hero Omnibox Section */}
       <section className="border-b border-[var(--border)] bg-[var(--subtle)]/55">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 space-y-3">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-5 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <h1 className="text-base sm:text-lg font-semibold tracking-tight">{t.heroTitle}</h1>
-              <p className="text-xs text-[var(--muted)] mt-0.5">{t.heroSub}</p>
+              <h1 className="text-sm sm:text-lg font-semibold tracking-tight">{t.heroTitle}</h1>
+              <p className="text-xs text-[var(--muted)] mt-0.5 hidden sm:block">{t.heroSub}</p>
             </div>
             <div className="flex items-center gap-2 text-xs text-[var(--muted)]">
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)]">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg border border-[var(--border)] bg-[var(--card)]">
                 <span>{t.indexedCount}</span>
                 <strong className="font-mono text-[var(--fg)] ml-0.5">
                   {overview ? overview.cdnMeta.totalPackages.toLocaleString() : '—'}
                 </strong>
               </span>
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)]">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg border border-[var(--border)] bg-[var(--card)]">
                 <span>{t.openPrCount}</span>
                 <strong className="font-mono text-[var(--primary)] ml-0.5">
                   {overview ? overview.funnel.totalOpen.toLocaleString() : '—'}
@@ -431,8 +449,17 @@ export function App() {
             </div>
           </div>
 
-          {/* Search Input */}
-          <div className="relative">
+          {/* Search Form */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const maybePr = parsePrNumFromInput(searchText);
+              if (maybePr) {
+                jumpToDiagnose(maybePr);
+              }
+            }}
+            className="relative"
+          >
             <div className="absolute inset-y-0 left-3.5 flex items-center pointer-events-none text-[var(--muted)]">
               {searching ? (
                 <Loader2 className="w-4 h-4 animate-spin text-[var(--primary)]" />
@@ -442,15 +469,21 @@ export function App() {
             </div>
             <input
               ref={searchInputRef}
-              type="text"
+              type="search"
+              enterKeyHint="search"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              placeholder={t.omniboxPlaceholder}
-              className="w-full pl-10 pr-24 py-2.5 rounded-xl bg-[var(--card)] border border-[var(--border-strong)] text-sm text-[var(--fg)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[var(--primary)] transition-colors"
+              placeholder={
+                locale === 'zh'
+                  ? '搜软件 / 包 ID / #PR号 (如 #482214) / @作者...'
+                  : 'Search app / ID / #PR (#482214) / @author...'
+              }
+              className="w-full pl-10 pr-16 sm:pr-24 py-2.5 rounded-xl bg-[var(--card)] border border-[var(--border-strong)] text-sm text-[var(--fg)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[var(--primary)] transition-colors"
             />
             <div className="absolute inset-y-0 right-2.5 flex items-center gap-1.5">
               {searchText && (
                 <button
+                  type="button"
                   onClick={() => setSearchText('')}
                   className="px-2 py-1 rounded text-xs text-[var(--muted)] hover:text-[var(--fg)] cursor-pointer"
                 >
@@ -461,62 +494,59 @@ export function App() {
                 ⌘K
               </kbd>
             </div>
-          </div>
+          </form>
 
-          {/* Dynamic Quick-Jump Scenario Chips */}
-          <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-0.5 text-xs">
+          {/* Edge-to-edge Smooth Horizontal Quick-Jump Chips */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar whitespace-nowrap -mx-4 px-4 sm:mx-0 sm:px-0 pb-0.5 text-xs">
             <span className="text-[var(--muted)] shrink-0">{t.tryScenarios}</span>
             <button
               onClick={() => setSearchText('Obsidian.Obsidian')}
-              className="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] cursor-pointer"
+              className="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] shrink-0 cursor-pointer"
             >
               📦 Obsidian
             </button>
             {spotlightSamples.fastUpdate && (
               <button
                 onClick={() => setDetailPkgId(spotlightSamples.fastUpdate!.packageId)}
-                className="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] cursor-pointer"
+                className="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] shrink-0 cursor-pointer"
               >
                 ⚡ {spotlightSamples.fastUpdate.packageName ?? spotlightSamples.fastUpdate.packageId}{' '}
                 <span className="text-[var(--muted)]">
-                  (#{spotlightSamples.fastUpdate.queueRank} {locale === 'zh' ? '排队中' : 'queued'})
+                  (#{spotlightSamples.fastUpdate.queueRank})
                 </span>
               </button>
             )}
-            {spotlightSamples.newPkg && (
-              <button
-                onClick={() => jumpToDiagnose(spotlightSamples.newPkg!.prNumber)}
-                className="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] cursor-pointer"
-              >
-                🌱 #{spotlightSamples.newPkg.prNumber}{' '}
-                <span className="text-[var(--muted)]">(New-Package)</span>
-              </button>
-            )}
+            <button
+              onClick={() => jumpToDiagnose(482214)}
+              className="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] shrink-0 cursor-pointer"
+            >
+              🌱 #482214 <span className="text-[var(--muted)]">(ChatGPTInstaller)</span>
+            </button>
             {spotlightSamples.blocked && (
               <button
                 onClick={() => jumpToDiagnose(spotlightSamples.blocked!.prNumber)}
-                className="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] cursor-pointer"
+                className="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] shrink-0 cursor-pointer"
               >
                 ⚠️ #{spotlightSamples.blocked.prNumber}{' '}
                 <span className="text-[var(--muted)]">
-                  ({locale === 'zh' ? '异常阻塞诊断' : 'Blocked PR'})
+                  ({locale === 'zh' ? '异常诊断' : 'Blocked'})
                 </span>
               </button>
             )}
           </div>
 
-          {/* Unified Search Results Panel */}
+          {/* Mobile-Friendly Unified Search Results Panel */}
           {searchResult && searchText.trim() && (
-            <div className="rounded-xl bg-[var(--card)] border border-[var(--border-strong)] p-3.5 sm:p-4 space-y-3 shadow-lg">
+            <div className="rounded-xl bg-[var(--card)] border border-[var(--border-strong)] p-3 sm:p-4 space-y-3 shadow-lg">
               <div className="flex items-center justify-between border-b border-[var(--border)] pb-2 text-xs">
                 <span className="font-medium text-[var(--muted)]">
                   {locale === 'zh'
                     ? `匹配到 ${searchResult.packages.length} 个软件 · ${searchResult.prs.length} 条在途 PR`
-                    : `Found ${searchResult.packages.length} packages · ${searchResult.prs.length} active PRs`}
+                    : `Found ${searchResult.packages.length} apps · ${searchResult.prs.length} PRs`}
                 </span>
                 <button
                   onClick={() => setSearchText('')}
-                  className="text-[var(--primary)] hover:underline cursor-pointer"
+                  className="text-[var(--primary)] hover:underline whitespace-nowrap cursor-pointer"
                 >
                   {t.closeSearch}
                 </button>
@@ -525,44 +555,36 @@ export function App() {
               {searchResult.packages.length === 0 && searchResult.prs.length === 0 ? (
                 <div className="py-6 text-center text-xs text-[var(--muted)]">
                   {locale === 'zh'
-                    ? '未在 source2.msix 索引库或活跃 PR 队列中找到匹配结果。'
+                    ? '未在索引库或活跃 PR 队列中找到匹配结果。'
                     : 'No matching package or open PR found.'}
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
                   {searchResult.packages.map((p) => (
                     <div
                       key={p.id}
                       onClick={() => setDetailPkgId(p.id)}
-                      className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--subtle)]/65 hover:border-[var(--primary)] p-3 flex flex-col justify-between gap-2 transition-colors"
+                      className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--subtle)]/65 hover:border-[var(--primary)] p-3 space-y-2 transition-colors"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-sm truncate">{p.name}</span>
-                            {p.latestVersion ? (
-                              <span className="px-1.5 py-0.5 rounded text-xs font-mono border tint-muted">
-                                v{p.latestVersion}
-                              </span>
-                            ) : (
-                              <span className="px-1.5 py-0.5 rounded text-xs border tint-warning">
-                                {t.unlistedBadge}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-xs font-mono text-[var(--muted)] truncate">
-                            {p.id}
-                          </div>
-                        </div>
-                        <InflightStatusPill pr={p.inflight} locale={locale} showWhenIdle />
+                      {/* Row 1: Full Package Name + Single Version/Unlisted Pill */}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm truncate">{p.name}</span>
+                        {p.latestVersion ? (
+                          <span className="px-2 py-0.5 rounded text-xs font-mono border tint-muted whitespace-nowrap shrink-0">
+                            v{p.latestVersion}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded text-xs border tint-warning whitespace-nowrap shrink-0">
+                            {t.unlistedBadge}
+                          </span>
+                        )}
                       </div>
-                      <div className="flex items-center justify-between pt-1.5 border-t border-[var(--border)] text-xs">
-                        <span className="text-[var(--muted)] truncate">
-                          {p.inflight
-                            ? `PR #${p.inflight.prNumber} (@${p.inflight.author}) · ${formatDuration(p.inflight.estimatedWaitMinutes, locale)}`
-                            : `${p.publisher}`}
-                        </span>
-                        <span className="text-[var(--primary)] shrink-0 ml-2">
+                      {/* Row 2: Uncramped Package ID */}
+                      <div className="text-xs font-mono text-[var(--muted)] truncate">{p.id}</div>
+                      {/* Row 3: Status Pill + Action */}
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)] text-xs">
+                        <InflightStatusPill pr={p.inflight} locale={locale} showWhenIdle />
+                        <span className="text-[var(--primary)] font-medium whitespace-nowrap shrink-0">
                           {locale === 'zh' ? '详情 →' : 'Inspect →'}
                         </span>
                       </div>
@@ -574,20 +596,20 @@ export function App() {
                       <div
                         key={pr.prNumber}
                         onClick={() => jumpToDiagnose(pr.prNumber)}
-                        className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--subtle)]/65 hover:border-[var(--primary)] p-3 flex flex-col justify-between gap-2 transition-colors"
+                        className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--subtle)]/65 hover:border-[var(--primary)] p-3 space-y-2 transition-colors"
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-mono text-xs font-semibold text-[var(--primary)]">
-                              #{pr.prNumber} · @{pr.author}
-                            </div>
-                            <div className="font-medium text-sm truncate mt-0.5">{pr.title}</div>
-                          </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-xs font-semibold text-[var(--primary)] truncate">
+                            #{pr.prNumber} · @{pr.author}
+                          </span>
                           <InflightStatusPill pr={pr} locale={locale} />
                         </div>
-                        <div className="text-xs text-[var(--muted)] flex items-center justify-between pt-1 border-t border-[var(--border)]">
+                        <div className="font-medium text-sm line-clamp-2">{pr.title}</div>
+                        <div className="text-xs text-[var(--muted)] flex items-center justify-between pt-1.5 border-t border-[var(--border)]">
                           <span>{formatRelativeAgo(pr.createdAt, locale)}</span>
-                          <span className="text-[var(--primary)]">{t.diagnoseBtn} →</span>
+                          <span className="text-[var(--primary)] font-medium whitespace-nowrap">
+                            {t.diagnoseBtn} →
+                          </span>
                         </div>
                       </div>
                     ))}
@@ -598,8 +620,8 @@ export function App() {
         </div>
       </section>
 
-      {/* Main Views */}
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
+      {/* Main Content */}
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 space-y-5 sm:space-y-6">
         {loadingOverview && !overview ? (
           <div className="py-20 flex flex-col items-center justify-center gap-3 text-xs text-[var(--muted)]">
             <Loader2 className="w-6 h-6 animate-spin text-[var(--primary)]" />
@@ -609,66 +631,68 @@ export function App() {
           <>
             {/* ==================== TAB 1: QUEUE RADAR ==================== */}
             {activeTab === 'radar' && overview && funnel && velocity && (
-              <div className="space-y-6">
-                {/* 4 KPI Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                  <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs text-[var(--muted)]">
-                      <span>{t.kpiModTitle}</span>
-                      <span className="px-2 py-0.5 rounded-full border tint-primary font-mono">
+              <div className="space-y-5 sm:space-y-6">
+                {/* 2x2 Compact Mobile KPI Grid -> 4 Columns on Desktop */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+                  <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3 sm:p-4 space-y-1.5 sm:space-y-2">
+                    <div className="flex items-center justify-between gap-1 text-xs text-[var(--muted)]">
+                      <span className="truncate">
+                        {locale === 'zh' ? '绿灯待审' : 'Green Queue'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-full border tint-primary font-mono text-xs">
                         FIFO
                       </span>
                     </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className="text-2xl font-bold font-mono tabular-nums">
-                        {funnel.moderator}
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="text-xl sm:text-2xl font-bold font-mono tabular-nums whitespace-nowrap">
+                        {funnel.moderator.toLocaleString()}
                       </span>
                       <span className="text-xs text-[var(--muted)]">PRs</span>
                     </div>
-                    <div className="text-xs text-[var(--muted)] flex items-center justify-between pt-1.5 border-t border-[var(--border)]">
-                      <span>
-                        {t.updateCountLabel}:{' '}
+                    <div className="text-xs text-[var(--muted)] flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 pt-1.5 border-t border-[var(--border)]">
+                      <span className="whitespace-nowrap">
+                        {locale === 'zh' ? '更新' : 'Upd'}:{' '}
                         <strong className="text-[var(--fg)] font-mono">
                           {funnel.moderatorUpdate}
                         </strong>
                       </span>
-                      <span>
-                        {t.newPkgCountLabel}:{' '}
+                      <span className="whitespace-nowrap">
+                        {locale === 'zh' ? '新包' : 'New'}:{' '}
                         <strong className="text-[var(--fg)] font-mono">
-                          {funnel.moderatorNewPkg}
+                          {funnel.moderatorNewPkg.toLocaleString()}
                         </strong>
                       </span>
                     </div>
                   </div>
 
-                  <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs text-[var(--muted)]">
-                      <span>{t.kpiMergedTitle}</span>
+                  <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3 sm:p-4 space-y-1.5 sm:space-y-2">
+                    <div className="flex items-center justify-between gap-1 text-xs text-[var(--muted)]">
+                      <span className="truncate">
+                        {locale === 'zh' ? '24h 已通过' : 'Merged 24h'}
+                      </span>
                       <span
-                        className={`px-2 py-0.5 rounded-full border font-mono ${
+                        className={`px-1.5 py-0.5 rounded-full border font-mono text-xs whitespace-nowrap ${
                           velocity.netDelta24h <= 0 ? 'tint-success' : 'tint-warning'
                         }`}
                       >
                         {velocity.netDelta24h <= 0
-                          ? `${velocity.netDelta24h} ${locale === 'zh' ? '净消化' : 'net'}`
-                          : `+${velocity.netDelta24h} ${locale === 'zh' ? '新增' : 'net'}`}
+                          ? `${velocity.netDelta24h}`
+                          : `+${velocity.netDelta24h}`}
                       </span>
                     </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className="text-2xl font-bold font-mono tabular-nums text-[var(--success)]">
-                        {velocity.merged24h}
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-[var(--success)] whitespace-nowrap">
+                        {velocity.merged24h.toLocaleString()}
                       </span>
-                      <span className="text-xs text-[var(--muted)]">Merged</span>
+                      <span className="text-xs text-[var(--muted)] hidden sm:inline">Merged</span>
                     </div>
-                    <div className="text-xs text-[var(--muted)] flex items-center justify-between pt-1.5 border-t border-[var(--border)]">
-                      <span>
-                        {t.opened24hLabel}:{' '}
-                        <strong className="text-[var(--fg)] font-mono">
-                          {velocity.opened24h}
-                        </strong>
+                    <div className="text-xs text-[var(--muted)] flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 pt-1.5 border-t border-[var(--border)]">
+                      <span className="whitespace-nowrap">
+                        {locale === 'zh' ? '新提' : 'New'}:{' '}
+                        <strong className="text-[var(--fg)] font-mono">{velocity.opened24h}</strong>
                       </span>
-                      <span>
-                        {t.closed24hLabel}:{' '}
+                      <span className="whitespace-nowrap">
+                        {locale === 'zh' ? '关闭' : 'Closed'}:{' '}
                         <strong className="text-[var(--fg)] font-mono">
                           {velocity.closedUnmerged24h}
                         </strong>
@@ -676,57 +700,49 @@ export function App() {
                     </div>
                   </div>
 
-                  <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs text-[var(--muted)]">
-                      <span>{t.kpiUpdateP50Title}</span>
-                      <span className="px-2 py-0.5 rounded-full border tint-success">
+                  <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3 sm:p-4 space-y-1.5 sm:space-y-2">
+                    <div className="flex items-center justify-between gap-1 text-xs text-[var(--muted)]">
+                      <span className="truncate">
+                        {locale === 'zh' ? '更新耗时 P50' : 'Update P50'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-full border tint-success whitespace-nowrap">
                         {t.fastLane}
                       </span>
                     </div>
-                    <div className="flex items-baseline gap-2 flex-wrap">
-                      <span className="text-2xl font-bold font-mono tabular-nums whitespace-nowrap">
+                    <div className="flex items-baseline gap-1.5 flex-wrap">
+                      <span className="text-xl sm:text-2xl font-bold font-mono tabular-nums whitespace-nowrap">
                         {formatDuration(velocity.p50UpdateMinutes, locale).replace(/^约\s*|^~/, '')}
                       </span>
-                      <span className="text-xs text-[var(--muted)] font-mono whitespace-nowrap">
-                        (P90: {formatDuration(velocity.p90UpdateMinutes, locale)})
-                      </span>
                     </div>
-                    <div className="text-xs text-[var(--muted)] flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)]">
-                      <span className="truncate font-mono" title={overview.cdnMeta.sourceVersion}>
-                        CDN {overview.cdnMeta.sourceVersion}
+                    <div className="text-xs text-[var(--muted)] flex items-center justify-between gap-1 pt-1.5 border-t border-[var(--border)]">
+                      <span className="truncate font-mono">
+                        P90 {formatDuration(velocity.p90UpdateMinutes, locale).replace(/^约\s*/, '')}
                       </span>
-                      <span className="shrink-0">
-                        {t.hourlyRateLabel}:{' '}
-                        <strong className="text-[var(--fg)] font-mono">
-                          ~{velocity.updateHourlyRate}/h
-                        </strong>
+                      <span className="shrink-0 font-mono text-[var(--fg)]">
+                        ~{velocity.updateHourlyRate}/h
                       </span>
                     </div>
                   </div>
 
-                  <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs text-[var(--muted)]">
-                      <span>{t.kpiNewPkgP50Title}</span>
-                      <span className="px-2 py-0.5 rounded-full border tint-warning">
-                        {t.slowLane}
+                  <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3 sm:p-4 space-y-1.5 sm:space-y-2">
+                    <div className="flex items-center justify-between gap-1 text-xs text-[var(--muted)]">
+                      <span className="truncate">
+                        {locale === 'zh' ? '新包耗时 P50' : 'New Pkg P50'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-full border tint-warning whitespace-nowrap">
+                        {locale === 'zh' ? '慢车道' : 'Slow'}
                       </span>
                     </div>
-                    <div className="flex items-baseline gap-2 flex-wrap">
-                      <span className="text-2xl font-bold font-mono tabular-nums whitespace-nowrap">
+                    <div className="flex items-baseline gap-1.5 flex-wrap">
+                      <span className="text-xl sm:text-2xl font-bold font-mono tabular-nums whitespace-nowrap">
                         {formatDuration(velocity.p50NewPkgMinutes, locale).replace(/^约\s*|^~/, '')}
                       </span>
-                      <span className="text-xs text-[var(--muted)] font-mono whitespace-nowrap">
-                        (P90: {formatDuration(velocity.p90NewPkgMinutes, locale)})
-                      </span>
                     </div>
-                    <div className="text-xs text-[var(--muted)] flex items-center justify-between pt-1.5 border-t border-[var(--border)]">
-                      <span>{locale === 'zh' ? '含安全与归属复核' : 'Manual security audit'}</span>
-                      <span>
-                        {t.dailyNewPkgLabel}:{' '}
-                        <strong className="text-[var(--fg)] font-mono">
-                          {velocity.newPkgDailyRate}
-                        </strong>
-                      </span>
+                    <div className="text-xs text-[var(--muted)] flex items-center justify-between gap-1 pt-1.5 border-t border-[var(--border)]">
+                      <span className="truncate">{locale === 'zh' ? '24h审过' : '24h Merged'}</span>
+                      <strong className="text-[var(--fg)] font-mono shrink-0">
+                        {velocity.newPkgDailyRate}
+                      </strong>
                     </div>
                   </div>
                 </div>
@@ -734,22 +750,21 @@ export function App() {
                 {/* Funnel + 7-Day Chart */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                   <div className="lg:col-span-7 rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 sm:p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start justify-between gap-2">
                       <div>
                         <h2 className="text-sm font-semibold">{t.funnelTitle}</h2>
-                        <p className="text-xs text-[var(--muted)]">{t.funnelSub}</p>
+                        <p className="text-xs text-[var(--muted)] mt-0.5">{t.funnelSub}</p>
                       </div>
                       {stageFilter !== 'all' && (
                         <button
                           onClick={() => setStageFilter('all')}
-                          className="text-xs text-[var(--primary)] hover:underline cursor-pointer"
+                          className="text-xs text-[var(--primary)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           {t.resetFilter}
                         </button>
                       )}
                     </div>
 
-                    {/* Proportional Bar */}
                     <div className="h-3 w-full rounded-full overflow-hidden flex gap-0.5 bg-[var(--subtle)] p-0.5 border border-[var(--border)]">
                       <div
                         style={{
@@ -823,17 +838,19 @@ export function App() {
                               : 'border-[var(--border)] bg-[var(--subtle)]/50 hover:bg-[var(--subtle)]'
                           }`}
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium min-w-0">
                               <span
-                                className="w-2 h-2 rounded-full"
+                                className="w-2 h-2 rounded-full shrink-0"
                                 style={{ background: dotColor }}
                               />
-                              <span>{title}</span>
+                              <span className="truncate">{title}</span>
                             </span>
-                            <span className="font-mono font-bold text-sm">{count}</span>
+                            <span className="font-mono font-bold text-sm shrink-0">
+                              {count.toLocaleString()}
+                            </span>
                           </div>
-                          <p className="text-xs text-[var(--muted)]">{desc}</p>
+                          <p className="text-xs text-[var(--muted)] line-clamp-2">{desc}</p>
                         </button>
                       ))}
                     </div>
@@ -841,17 +858,17 @@ export function App() {
 
                   {/* 7-Day SVG Chart */}
                   <div className="lg:col-span-5 rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 sm:p-5 flex flex-col justify-between space-y-3">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-start justify-between gap-2">
                       <div>
                         <h2 className="text-sm font-semibold">{t.chartTitle}</h2>
-                        <p className="text-xs text-[var(--muted)]">{t.chartSub}</p>
+                        <p className="text-xs text-[var(--muted)] mt-0.5">{t.chartSub}</p>
                       </div>
-                      <div className="flex items-center gap-3 text-xs shrink-0">
-                        <span className="inline-flex items-center gap-1">
+                      <div className="flex items-center gap-2.5 text-xs shrink-0">
+                        <span className="inline-flex items-center gap-1 whitespace-nowrap">
                           <span className="w-2.5 h-2.5 rounded-xs bg-[var(--success)]" />
                           {t.legendMerged}
                         </span>
-                        <span className="inline-flex items-center gap-1">
+                        <span className="inline-flex items-center gap-1 whitespace-nowrap">
                           <span className="w-2.5 h-2.5 rounded-xs bg-[var(--primary)] opacity-75" />
                           {t.legendOpened}
                         </span>
@@ -860,9 +877,9 @@ export function App() {
 
                     <ThroughputChart series={overview.dailySeries} />
 
-                    <div className="rounded-lg bg-[var(--subtle)] border border-[var(--border)] px-3 py-2 text-xs flex items-center justify-between">
-                      <span className="text-[var(--muted)]">{t.weatherLabel}</span>
-                      <span className="font-medium">
+                    <div className="rounded-lg bg-[var(--subtle)] border border-[var(--border)] px-3 py-2 text-xs flex items-center justify-between gap-2">
+                      <span className="text-[var(--muted)] shrink-0">{t.weatherLabel}</span>
+                      <span className="font-medium truncate">
                         {velocity.weatherStatus === 'clear'
                           ? t.weatherClear
                           : velocity.weatherStatus === 'busy'
@@ -873,19 +890,19 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Live Queue Table */}
+                {/* Live Queue Section: Native Card Feed on H5 Mobile, Data Table on Desktop! */}
                 <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] overflow-hidden">
-                  <div className="p-4 border-b border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="p-3.5 sm:p-4 border-b border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <h2 className="text-sm font-semibold">{t.tableTitle}</h2>
-                      <p className="text-xs text-[var(--muted)]">{t.tableSub}</p>
+                      <p className="text-xs text-[var(--muted)] mt-0.5">{t.tableSub}</p>
                     </div>
-                    <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap text-xs">
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap -mx-3.5 px-3.5 sm:mx-0 sm:px-0 text-xs">
                       {(
                         [
                           ['all', `${t.pillAll} (${overview.queueItems.length})`],
-                          ['moderator', `${t.pillMod} (${funnel.moderator})`],
-                          ['newpkg', `${t.pillNewPkg} (${funnel.moderatorNewPkg})`],
+                          ['moderator', `${t.pillMod} (${funnel.moderator.toLocaleString()})`],
+                          ['newpkg', `${t.pillNewPkg} (${funnel.moderatorNewPkg.toLocaleString()})`],
                           ['publishing', `${t.pillPub} (${funnel.publishing})`],
                           ['blocked', `${t.pillBlocked} (${funnel.blocked})`]
                         ] as const
@@ -894,9 +911,9 @@ export function App() {
                           key={key}
                           onClick={() => {
                             setStageFilter(key);
-                            setVisibleQueueRows(30);
+                            setVisibleQueueRows(25);
                           }}
-                          className={`px-2.5 py-1 rounded-md border transition-colors cursor-pointer ${
+                          className={`px-2.5 py-1.5 rounded-lg border transition-colors shrink-0 cursor-pointer ${
                             stageFilter === key
                               ? 'tint-primary font-medium'
                               : 'border-[var(--border)] bg-[var(--subtle)] text-[var(--muted)] hover:text-[var(--fg)]'
@@ -908,7 +925,78 @@ export function App() {
                     </div>
                   </div>
 
-                  <div className="overflow-x-auto">
+                  {/* MOBILE H5 CARD LIST (< md): Zero horizontal scroll, instant thumb readability! */}
+                  <div className="md:hidden divide-y divide-[var(--border)]">
+                    {filteredQueueItems.slice(0, visibleQueueRows).map((pr) => (
+                      <div
+                        key={pr.prNumber}
+                        onClick={() => setDetailPkgId(pr.packageId)}
+                        className="p-3.5 space-y-2 active:bg-[var(--subtle)] transition-colors cursor-pointer"
+                      >
+                        {/* Card Top: Rank/Status Pill + Non-wrapping ETA */}
+                        <div className="flex items-center justify-between gap-2">
+                          <InflightStatusPill pr={pr} locale={locale} />
+                          <span className="font-mono text-xs text-[var(--muted)] whitespace-nowrap shrink-0">
+                            {formatDuration(pr.estimatedWaitMinutes, locale)}
+                          </span>
+                        </div>
+
+                        {/* Card Middle: Package Name + Version Diff */}
+                        <div className="flex items-baseline justify-between gap-2">
+                          <div className="font-semibold text-sm truncate min-w-0">
+                            {pr.packageName ?? pr.packageId}
+                          </div>
+                          <div className="font-mono text-xs shrink-0 whitespace-nowrap">
+                            {pr.publishedVersion ? (
+                              <span>
+                                <span className="text-[var(--muted)]">{pr.publishedVersion}</span>
+                                <span className="text-[var(--muted)] mx-1">→</span>
+                                <span className="font-semibold">{pr.targetVersion ?? 'upd'}</span>
+                              </span>
+                            ) : (
+                              <span className="text-[var(--warning)]">
+                                {pr.targetVersion ? `v${pr.targetVersion}` : 'New'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Card Bottom: PR Link & Author + Diagnose Button */}
+                        <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
+                          <div className="flex items-center gap-1.5 text-[var(--muted)] min-w-0 truncate">
+                            <a
+                              href={pr.htmlUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="font-mono text-[var(--primary)] font-medium hover:underline shrink-0"
+                            >
+                              #{pr.prNumber}
+                            </a>
+                            <span>·</span>
+                            <span className="truncate">@{pr.author}</span>
+                            <span>·</span>
+                            <span className="whitespace-nowrap shrink-0">
+                              {formatRelativeAgo(pr.createdAt, locale)}
+                            </span>
+                          </div>
+
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              jumpToDiagnose(pr.prNumber);
+                            }}
+                            className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--subtle)] text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {t.diagnoseBtn}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* DESKTOP DATA TABLE (>= md) */}
+                  <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="border-b border-[var(--border)] bg-[var(--subtle)]/70 text-xs text-[var(--muted)]">
@@ -920,7 +1008,7 @@ export function App() {
                           <th className="py-2.5 px-4 font-medium text-right">{t.colAction}</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[var(--border)] text-xs sm:text-sm">
+                      <tbody className="divide-y divide-[var(--border)] text-sm">
                         {filteredQueueItems.slice(0, visibleQueueRows).map((pr) => (
                           <tr
                             key={pr.prNumber}
@@ -1026,8 +1114,8 @@ export function App() {
                   {filteredQueueItems.length > visibleQueueRows && (
                     <div className="p-3 border-t border-[var(--border)] text-center">
                       <button
-                        onClick={() => setVisibleQueueRows((n) => n + 40)}
-                        className="px-4 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--subtle)] text-xs font-medium hover:border-[var(--primary)] cursor-pointer"
+                        onClick={() => setVisibleQueueRows((n) => n + 35)}
+                        className="px-4 py-2 rounded-xl border border-[var(--border)] bg-[var(--subtle)] text-xs font-medium hover:border-[var(--primary)] cursor-pointer"
                       >
                         {locale === 'zh'
                           ? `展开更多 (${visibleQueueRows} / ${filteredQueueItems.length})`
@@ -1041,9 +1129,9 @@ export function App() {
 
             {/* ==================== TAB 2: EXPLORE PACKAGES ==================== */}
             {activeTab === 'packages' && (
-              <div className="space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap text-xs pb-1 sm:pb-0">
+              <div className="space-y-4 sm:space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap -mx-4 px-4 sm:mx-0 sm:px-0 text-xs">
                     {(
                       [
                         ['all', 'all', t.catAll],
@@ -1063,7 +1151,7 @@ export function App() {
                             setPkgCategory(cat);
                             setPkgMode(mode);
                           }}
-                          className={`px-3 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                          className={`px-3 py-1.5 rounded-lg border shrink-0 transition-colors cursor-pointer ${
                             isSelected
                               ? 'bg-[var(--primary)] text-[var(--primary-fg)] border-[var(--primary)] font-medium'
                               : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted)] hover:text-[var(--fg)]'
@@ -1078,7 +1166,7 @@ export function App() {
                   <div className="text-xs text-[var(--muted)] font-mono">
                     {locale === 'zh'
                       ? `共匹配 ${catalogTotal.toLocaleString()} 个软件包`
-                      : `${catalogTotal.toLocaleString()} packages matched`}
+                      : `${catalogTotal.toLocaleString()} packages`}
                   </div>
                 </div>
 
@@ -1088,7 +1176,7 @@ export function App() {
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
                       {catalogItems.map((p) => {
                         const inPack = selectedPack.has(p.id);
                         const initials = p.name.slice(0, 2).toUpperCase();
@@ -1096,9 +1184,9 @@ export function App() {
                           <div
                             key={p.id}
                             onClick={() => setDetailPkgId(p.id)}
-                            className="cursor-pointer rounded-xl bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] p-4 flex flex-col justify-between gap-3 transition-all"
+                            className="cursor-pointer rounded-xl bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] p-3.5 sm:p-4 flex flex-col justify-between gap-3 transition-all"
                           >
-                            <div className="space-y-2.5">
+                            <div className="space-y-2">
                               <div className="flex items-start justify-between gap-2">
                                 <div className="flex items-center gap-2.5 min-w-0">
                                   <div className="w-9 h-9 rounded-lg bg-[var(--subtle)] border border-[var(--border)] flex items-center justify-center font-mono font-bold text-xs shrink-0">
@@ -1112,11 +1200,11 @@ export function App() {
                                   </div>
                                 </div>
                                 {p.latestVersion ? (
-                                  <span className="px-2 py-0.5 rounded border text-xs font-mono tint-muted shrink-0">
+                                  <span className="px-2 py-0.5 rounded border text-xs font-mono tint-muted whitespace-nowrap shrink-0 max-w-[110px] truncate">
                                     v{p.latestVersion}
                                   </span>
                                 ) : (
-                                  <span className="px-2 py-0.5 rounded border text-xs tint-warning shrink-0">
+                                  <span className="px-2 py-0.5 rounded border text-xs tint-warning whitespace-nowrap shrink-0">
                                     {t.unlistedBadge}
                                   </span>
                                 )}
@@ -1143,16 +1231,14 @@ export function App() {
                               {p.latestVersion ? (
                                 <>
                                   <button
-                                    onClick={() =>
-                                      handleCopy(`winget install -e --id ${p.id}`)
-                                    }
+                                    onClick={() => handleCopy(`winget install -e --id ${p.id}`)}
                                     className="px-2.5 py-1.5 rounded-lg bg-[var(--subtle)] border border-[var(--border)] hover:border-[var(--primary)] font-mono text-xs truncate flex-1 text-left cursor-pointer"
                                   >
                                     $ winget install {p.moniker ?? p.id}
                                   </button>
                                   <button
                                     onClick={() => togglePack(p.id)}
-                                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium shrink-0 inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium shrink-0 inline-flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
                                       inPack
                                         ? 'tint-primary'
                                         : 'border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)]'
@@ -1177,8 +1263,8 @@ export function App() {
                                   className="w-full px-2.5 py-1.5 rounded-lg border tint-warning text-xs font-medium text-center cursor-pointer"
                                 >
                                   {locale === 'zh'
-                                    ? '查看在途新包 PR 与本地测试安装命令 →'
-                                    : 'View New-Package PR & local test command →'}
+                                    ? '查看在途新包 PR 与测试命令 →'
+                                    : 'Inspect New-Package PR →'}
                                 </button>
                               )}
                             </div>
@@ -1192,9 +1278,11 @@ export function App() {
                         <button
                           disabled={loadingCatalog}
                           onClick={() => fetchCatalog(catalogItems.length, true)}
-                          className="px-5 py-2 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-xs font-medium cursor-pointer disabled:opacity-50"
+                          className="px-5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-xs font-medium cursor-pointer disabled:opacity-50"
                         >
-                          {loadingCatalog ? '...' : `${t.loadMore} (${catalogItems.length} / ${catalogTotal.toLocaleString()})`}
+                          {loadingCatalog
+                            ? '...'
+                            : `${t.loadMore} (${catalogItems.length} / ${catalogTotal.toLocaleString()})`}
                         </button>
                       </div>
                     )}
@@ -1205,42 +1293,39 @@ export function App() {
 
             {/* ==================== TAB 3: PR ESTIMATOR ==================== */}
             {activeTab === 'estimator' && (
-              <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 sm:p-6 space-y-5">
+              <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 sm:p-6 space-y-4 sm:space-y-5">
                 <div className="max-w-2xl space-y-1">
                   <h2 className="text-base font-semibold">{t.estTitle}</h2>
                   <p className="text-xs text-[var(--muted)]">{t.estSub}</p>
                 </div>
 
-                {/* PR Number Input Form */}
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    const raw = estimatorInput.trim();
-                    const urlMatch = raw.match(/\/pull\/(\d+)/i);
-                    const cleaned = urlMatch ? Number(urlMatch[1]) : Number(raw.replace(/^#/, ''));
-                    if (cleaned > 0) loadPrDiagnosis(cleaned);
+                    const cleaned = parsePrNumFromInput(estimatorInput);
+                    if (cleaned) loadPrDiagnosis(cleaned);
                   }}
-                  className="flex flex-wrap items-center gap-2 max-w-md"
+                  className="flex items-center gap-2 max-w-md"
                 >
                   <input
                     type="text"
                     value={estimatorInput}
                     onChange={(e) => setEstimatorInput(e.target.value)}
                     placeholder={t.estPlaceholder}
-                    className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--subtle)] border border-[var(--border-strong)] font-mono text-sm focus:outline-none focus:border-[var(--primary)]"
+                    className="flex-1 min-w-0 px-3.5 py-2 rounded-xl bg-[var(--subtle)] border border-[var(--border-strong)] font-mono text-sm focus:outline-none focus:border-[var(--primary)]"
                   />
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-[var(--primary)] text-[var(--primary-fg)] text-xs font-medium cursor-pointer"
+                    className="px-4 py-2 rounded-xl bg-[var(--primary)] text-[var(--primary-fg)] text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {t.estCheckBtn}
                   </button>
                 </form>
 
-                {/* Live Sample Chips */}
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="text-[var(--muted)]">
-                    {locale === 'zh' ? '点击诊断当前真实在途 PR:' : 'Pick live queued PRs:'}
+                {/* Horizontal Scrollable Sample Strip on Mobile */}
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar whitespace-nowrap -mx-4 px-4 sm:mx-0 sm:px-0 text-xs">
+                  <span className="text-[var(--muted)] shrink-0">
+                    {locale === 'zh' ? '示例 PR:' : 'Samples:'}
                   </span>
                   {[
                     spotlightSamples.fastUpdate,
@@ -1253,7 +1338,7 @@ export function App() {
                       <button
                         key={sample!.prNumber}
                         onClick={() => loadPrDiagnosis(sample!.prNumber)}
-                        className={`px-3 py-1.5 rounded-lg border font-mono cursor-pointer transition-colors ${
+                        className={`px-2.5 py-1.5 rounded-lg border font-mono shrink-0 cursor-pointer transition-colors ${
                           estimatorData?.pr.prNumber === sample!.prNumber
                             ? 'tint-primary font-semibold'
                             : 'border-[var(--border)] bg-[var(--subtle)] hover:border-[var(--primary)]'
@@ -1264,7 +1349,6 @@ export function App() {
                     ))}
                 </div>
 
-                {/* Diagnosis Output */}
                 {loadingEstimator ? (
                   <div className="py-12 flex justify-center">
                     <Loader2 className="w-6 h-6 animate-spin text-[var(--primary)]" />
@@ -1272,22 +1356,25 @@ export function App() {
                 ) : estimatorError ? (
                   <div className="rounded-xl border tint-error p-4 text-xs">{estimatorError}</div>
                 ) : estimatorData ? (
-                  <div className="rounded-xl bg-[var(--subtle)]/70 border border-[var(--border)] p-4 sm:p-5 space-y-4">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="space-y-1">
+                  <div className="rounded-xl bg-[var(--subtle)]/70 border border-[var(--border)] p-3.5 sm:p-5 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                      <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <a
                             href={estimatorData.pr.htmlUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--primary)] hover:underline"
+                            className="inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--primary)] hover:underline whitespace-nowrap"
                           >
                             <span>#{estimatorData.pr.prNumber}</span>
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
-                          <span className="font-semibold text-base">{estimatorData.pr.title}</span>
+                          <InflightStatusPill pr={estimatorData.pr} locale={locale} />
                         </div>
-                        <div className="text-xs text-[var(--muted)] font-mono">
+                        <div className="font-semibold text-sm sm:text-base break-words">
+                          {estimatorData.pr.title}
+                        </div>
+                        <div className="text-xs text-[var(--muted)] font-mono break-all">
                           {estimatorData.pr.packageId} · @{estimatorData.pr.author} ·{' '}
                           {formatRelativeAgo(estimatorData.pr.createdAt, locale)}
                         </div>
@@ -1295,19 +1382,21 @@ export function App() {
 
                       <button
                         onClick={() => setDetailPkgId(estimatorData.pr.packageId)}
-                        className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-xs font-medium cursor-pointer"
+                        className="self-start px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--subtle)] text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        {locale === 'zh' ? '查看完整包详情页 →' : 'Open Package Detail →'}
+                        {locale === 'zh' ? '完整包详情 →' : 'Package Detail →'}
                       </button>
                     </div>
 
-                    {/* Visual Progress Bar */}
+                    {/* Visual Progress Bar (Non-wrapping ETA on right!) */}
                     {(() => {
                       const pr = estimatorData.pr;
                       const pct = pr.queueRank
                         ? Math.max(
                             8,
-                            Math.round(((pr.laneTotal - pr.queueRank + 1) / Math.max(1, pr.laneTotal)) * 100)
+                            Math.round(
+                              ((pr.laneTotal - pr.queueRank + 1) / Math.max(1, pr.laneTotal)) * 100
+                            )
                           )
                         : pr.stage === 'publishing'
                           ? 95
@@ -1321,15 +1410,15 @@ export function App() {
 
                       return (
                         <div className="space-y-1.5">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="text-[var(--muted)]">
+                          <div className="flex items-center justify-between gap-3 text-xs">
+                            <span className="text-[var(--muted)] min-w-0 truncate">
                               {pr.queueRank
                                 ? locale === 'zh'
-                                  ? `前方同轨道还有 ${estimatorData.aheadInLane} 个绿灯 PR (当前速率 ~${estimatorData.velocityPerHour}/h)`
-                                  : `${estimatorData.aheadInLane} PRs ahead in lane (~${estimatorData.velocityPerHour}/h)`
+                                  ? `前方同轨还有 ${estimatorData.aheadInLane.toLocaleString()} 单 (~${estimatorData.velocityPerHour}/h)`
+                                  : `${estimatorData.aheadInLane.toLocaleString()} ahead (~${estimatorData.velocityPerHour}/h)`
                                 : pr.stage}
                             </span>
-                            <span className="font-mono font-semibold">
+                            <span className="font-mono font-semibold whitespace-nowrap shrink-0">
                               {formatDuration(pr.estimatedWaitMinutes, locale)}
                             </span>
                           </div>
@@ -1354,7 +1443,7 @@ export function App() {
                             <span className="truncate">{estimatorData.fixCommand}</span>
                             <button
                               onClick={() => handleCopy(estimatorData.fixCommand!)}
-                              className="inline-flex items-center gap-1 text-[var(--primary)] font-sans font-medium shrink-0 cursor-pointer"
+                              className="inline-flex items-center gap-1 text-[var(--primary)] font-sans font-medium whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               <Copy className="w-3.5 h-3.5" />
                               <span>{locale === 'zh' ? '复制' : 'Copy'}</span>
@@ -1363,45 +1452,45 @@ export function App() {
                         )}
                       </div>
                     ) : estimatorData.pr.lane === 'newpkg' ? (
-                      <div className="rounded-xl border tint-warning p-3.5 text-xs space-y-1">
+                      <div className="rounded-xl border tint-warning p-3.5 text-xs space-y-1 leading-relaxed">
                         <div className="font-semibold">
                           🌱{' '}
                           {locale === 'zh'
-                            ? `位于 New-Package 独立人工严审通道 (#${estimatorData.pr.queueRank ?? '—'} / ${estimatorData.pr.laneTotal})`
-                            : `In New-Package manual security audit lane (#${estimatorData.pr.queueRank ?? '—'} / ${estimatorData.pr.laneTotal})`}
+                            ? `位于 New-Package 独立人工严审通道 (#${estimatorData.pr.queueRank ?? '—'} / ${estimatorData.pr.laneTotal.toLocaleString()})`
+                            : `In New-Package audit lane (#${estimatorData.pr.queueRank ?? '—'} / ${estimatorData.pr.laneTotal.toLocaleString()})`}
                         </div>
                         <p className="opacity-90">
                           {locale === 'zh'
-                            ? '首次提交的新包需要社区 Moderator 人工核验发布者数字签名、官网归属与沙箱卸载行为，排队周期显著长于常规版本更新，属正常现象。'
-                            : 'Brand-new packages require manual publisher verification and sandbox security checks, taking longer than version updates.'}
+                            ? '首次收录的新包需 Moderator 人工核验数字签名、官网归属与卸载残留，排队周期远长于常规版本更新，当前状态健康无需修改。'
+                            : 'Brand-new packages require manual publisher & sandbox security checks, taking longer than routine updates.'}
                         </p>
                       </div>
                     ) : estimatorData.pr.stage === 'publishing' ? (
-                      <div className="rounded-xl border tint-success p-3.5 text-xs space-y-1">
+                      <div className="rounded-xl border tint-success p-3.5 text-xs space-y-1 leading-relaxed">
                         <div className="font-semibold">
                           🎉{' '}
                           {locale === 'zh'
                             ? '审核已通过！正在等待微软 CDN 刷入 source2.msix'
-                            : 'Approved / Merged! Awaiting Microsoft CDN source2.msix publication'}
+                            : 'Approved / Merged! Awaiting CDN source2.msix refresh'}
                         </div>
                         <p className="opacity-90">
                           {locale === 'zh'
-                            ? 'Publish Pipeline 通常每 15~30 分钟打包一次全量 SQLite 索引，稍后执行 winget source update 即可拉取到该版本。'
-                            : 'Run winget source update in 15~30 minutes once the CDN index refreshes.'}
+                            ? '稍后执行 winget source update 即可拉取到该版本。'
+                            : 'Run winget source update in ~15 minutes.'}
                         </p>
                       </div>
                     ) : (
-                      <div className="rounded-xl border tint-primary p-3.5 text-xs space-y-1">
+                      <div className="rounded-xl border tint-primary p-3.5 text-xs space-y-1 leading-relaxed">
                         <div className="font-semibold">
                           ✅{' '}
                           {locale === 'zh'
-                            ? '状态正常：已进入版本更新快车道或正在完成自动化测试'
+                            ? '状态正常：已进入版本更新快车道'
                             : 'Healthy: Queued in version update fast lane'}
                         </div>
                         <p className="opacity-90">
                           {locale === 'zh'
-                            ? '无需人工催单，Moderator 按绿灯通过先后顺序 (FIFO) 自动依次合并发布。'
-                            : 'Moderators process green PRs oldest-first (FIFO). No further action required.'}
+                            ? 'Moderator 按绿灯先后顺序 (FIFO) 自动依次合并发布。'
+                            : 'Moderators process green PRs oldest-first (FIFO).'}
                         </p>
                       </div>
                     )}
@@ -1414,9 +1503,9 @@ export function App() {
                       </div>
                       <button
                         onClick={() => handleCopy(estimatorData.localTestCommand)}
-                        className="text-[var(--primary)] font-medium shrink-0 hover:underline cursor-pointer"
+                        className="text-[var(--primary)] font-medium whitespace-nowrap shrink-0 hover:underline cursor-pointer"
                       >
-                        {locale === 'zh' ? '复制测试命令' : 'Copy'}
+                        {locale === 'zh' ? '复制命令' : 'Copy'}
                       </button>
                     </div>
                   </div>
@@ -1427,15 +1516,15 @@ export function App() {
         )}
       </main>
 
-      {/* Persistent Floating Install Pack Bar */}
+      {/* Desktop Floating Install Pack Bar (Hidden on mobile where Bottom Tab 4 handles Pack!) */}
       {selectedPack.size > 0 && (
-        <div className="fixed bottom-4 inset-x-4 z-30 max-w-3xl mx-auto rounded-2xl bg-[var(--card)] border border-[var(--primary)] px-4 py-3 shadow-xl flex flex-wrap items-center justify-between gap-3">
+        <div className="hidden md:flex fixed bottom-4 inset-x-4 z-30 max-w-3xl mx-auto rounded-2xl bg-[var(--card)] border border-[var(--primary)] px-4 py-3 shadow-xl items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="w-8 h-8 rounded-lg tint-primary border flex items-center justify-center font-mono font-bold text-xs shrink-0">
               {selectedPack.size}
             </span>
             <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-medium truncate">{t.packBarTitle}</div>
+              <div className="text-sm font-medium truncate">{t.packBarTitle}</div>
               <div className="text-xs text-[var(--muted)] truncate font-mono">
                 {Array.from(selectedPack).join(' · ')}
               </div>
@@ -1458,7 +1547,61 @@ export function App() {
         </div>
       )}
 
-      {/* Modals */}
+      {/* Native Mobile H5 Bottom Tab Navigation Bar (< md) */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--card)]/95 backdrop-blur-md pb-safe">
+        <div className="grid grid-cols-4 h-14">
+          <button
+            onClick={() => switchMainTab('radar')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-xs font-medium transition-colors cursor-pointer ${
+              activeTab === 'radar' ? 'text-[var(--primary)]' : 'text-[var(--muted)]'
+            }`}
+          >
+            <Activity className="w-4 h-4" />
+            <span>{locale === 'zh' ? '队列雷达' : 'Radar'}</span>
+          </button>
+
+          <button
+            onClick={() => switchMainTab('packages')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-xs font-medium transition-colors cursor-pointer ${
+              activeTab === 'packages' ? 'text-[var(--primary)]' : 'text-[var(--muted)]'
+            }`}
+          >
+            <Package className="w-4 h-4" />
+            <span>{locale === 'zh' ? '软件库' : 'Apps'}</span>
+          </button>
+
+          <button
+            onClick={() => switchMainTab('estimator')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-xs font-medium transition-colors cursor-pointer ${
+              activeTab === 'estimator' ? 'text-[var(--primary)]' : 'text-[var(--muted)]'
+            }`}
+          >
+            <GitPullRequest className="w-4 h-4" />
+            <span>{locale === 'zh' ? '查 PR' : 'My PR'}</span>
+          </button>
+
+          <button
+            onClick={() => setPackModalOpen(true)}
+            className="relative flex flex-col items-center justify-center gap-0.5 text-xs font-medium text-[var(--muted)] active:text-[var(--primary)] transition-colors cursor-pointer"
+          >
+            <div className="relative">
+              <ShoppingBag
+                className={`w-4 h-4 ${selectedPack.size > 0 ? 'text-[var(--primary)]' : ''}`}
+              />
+              {selectedPack.size > 0 && (
+                <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--primary)] text-[var(--primary-fg)] font-mono text-[10px] leading-4 text-center">
+                  {selectedPack.size}
+                </span>
+              )}
+            </div>
+            <span className={selectedPack.size > 0 ? 'text-[var(--primary)]' : ''}>
+              {locale === 'zh' ? '装机单' : 'Pack'}
+            </span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Modals / H5 Bottom Sheets */}
       <PackageDetailModal
         packageId={detailPkgId}
         locale={locale}
@@ -1474,13 +1617,15 @@ export function App() {
         locale={locale}
         selectedPack={selectedPack}
         onRemoveItem={togglePack}
+        onClearAll={() => setSelectedPack(new Set())}
         onCopy={handleCopy}
+        onBrowsePackages={() => switchMainTab('packages')}
         onClose={() => setPackModalOpen(false)}
       />
 
       {/* Toast */}
       {toastMsg && (
-        <div className="fixed top-16 right-4 z-50 px-3.5 py-2 rounded-lg bg-[var(--fg)] text-[var(--bg)] text-xs font-medium shadow-lg">
+        <div className="fixed top-15 inset-x-4 sm:inset-x-auto sm:right-4 z-50 max-w-sm mx-auto sm:mx-0 px-3.5 py-2 rounded-xl bg-[var(--fg)] text-[var(--bg)] text-xs font-medium shadow-lg text-center sm:text-left">
           {toastMsg}
         </div>
       )}

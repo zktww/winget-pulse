@@ -13,7 +13,7 @@ export function InflightStatusPill({
   if (!pr) {
     if (!showWhenIdle) return null;
     return (
-      <span className="inline-flex items-center px-2 py-0.5 rounded-full border text-xs tint-muted">
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full border text-xs whitespace-nowrap shrink-0 tint-muted">
         {locale === 'zh' ? '无在途更新' : 'Up to date'}
       </span>
     );
@@ -21,16 +21,16 @@ export function InflightStatusPill({
 
   if (pr.stage === 'publishing') {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium tint-success">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium whitespace-nowrap shrink-0 tint-success">
         <span>🔄</span>
         <span>
           {pr.mergedAt
             ? locale === 'zh'
-              ? 'PR已合并 · 等CDN刷新'
-              : 'Merged · Syncing CDN'
+              ? '已合并 · 等CDN'
+              : 'Merged · CDN'
             : locale === 'zh'
-              ? '已获批 · 待合并发布'
-              : 'Moderator Approved'}
+              ? '已获批 · 待发布'
+              : 'Approved'}
         </span>
       </span>
     );
@@ -38,11 +38,11 @@ export function InflightStatusPill({
 
   if (pr.stage === 'validating') {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium tint-warning">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium whitespace-nowrap shrink-0 tint-warning">
         <span>⏳</span>
         <span>
           {locale === 'zh'
-            ? `自动验证中 (${formatDuration(pr.estimatedWaitMinutes, locale)})`
+            ? `验证中 (${formatDuration(pr.estimatedWaitMinutes, locale)})`
             : `Validating (${formatDuration(pr.estimatedWaitMinutes, locale)})`}
         </span>
       </span>
@@ -51,33 +51,33 @@ export function InflightStatusPill({
 
   if (pr.stage === 'blocked') {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium tint-error">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium whitespace-nowrap shrink-0 tint-error">
         <span>⚠️</span>
-        <span>{locale === 'zh' ? '验证异常 · 待修复' : 'Blocked · Needs Fix'}</span>
+        <span>{locale === 'zh' ? '验证异常 · 待修复' : 'Blocked · Fix'}</span>
       </span>
     );
   }
 
   if (pr.lane === 'newpkg') {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium tint-warning">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium whitespace-nowrap shrink-0 tint-warning">
         <span>🌱</span>
         <span>
           {locale === 'zh'
-            ? `新包待审 #${pr.queueRank ?? '—'}/${pr.laneTotal}`
-            : `New Pkg #${pr.queueRank ?? '—'}/${pr.laneTotal}`}
+            ? `新包 #${pr.queueRank ?? '—'}/${pr.laneTotal}`
+            : `New #${pr.queueRank ?? '—'}/${pr.laneTotal}`}
         </span>
       </span>
     );
   }
 
   return (
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium tint-primary">
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium whitespace-nowrap shrink-0 tint-primary">
       <span>⚡</span>
       <span>
         {locale === 'zh'
-          ? `${pr.targetVersion ? `v${pr.targetVersion} ` : ''}排第 #${pr.queueRank ?? '—'} 位`
-          : `${pr.targetVersion ? `v${pr.targetVersion} ` : ''}Queue #${pr.queueRank ?? '—'}`}
+          ? `${pr.targetVersion ? `v${pr.targetVersion} ` : ''}#${pr.queueRank ?? '—'}`
+          : `${pr.targetVersion ? `v${pr.targetVersion} ` : ''}#${pr.queueRank ?? '—'}`}
       </span>
     </span>
   );
@@ -87,9 +87,17 @@ export function GitHubLabelChip({ label }: { label: string }) {
   let cls = 'tint-muted';
   if (label.includes('Validation-Completed') || label.includes('Azure-Pipeline-Passed')) {
     cls = 'tint-primary';
-  } else if (label.includes('Moderator-Approved') || label.includes('Merged') || label.includes('Synced')) {
+  } else if (
+    label.includes('Moderator-Approved') ||
+    label.includes('Merged') ||
+    label.includes('Synced')
+  ) {
     cls = 'tint-success';
-  } else if (label.includes('New-Package') || label.includes('Needs-Review') || label.includes('Running')) {
+  } else if (
+    label.includes('New-Package') ||
+    label.includes('Needs-Review') ||
+    label.includes('Running')
+  ) {
     cls = 'tint-warning';
   } else if (
     label.includes('Error') ||
@@ -104,7 +112,9 @@ export function GitHubLabelChip({ label }: { label: string }) {
   }
 
   return (
-    <span className={`inline-block px-2 py-0.5 rounded border text-xs font-mono ${cls}`}>
+    <span
+      className={`inline-block px-2 py-0.5 rounded border text-xs font-mono whitespace-nowrap ${cls}`}
+    >
       {label}
     </span>
   );
