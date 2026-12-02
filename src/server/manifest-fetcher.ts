@@ -1,7 +1,6 @@
 import { getCache, metric } from '@vercel/functions';
 import { parse as parseYaml } from 'yaml';
 import type { ManifestMetadata } from '../shared/types';
-import { buildManifestBaseUrl } from './classifier.js';
 
 interface RawLocaleYaml {
   ShortDescription?: string;
@@ -27,16 +26,57 @@ interface RawInstallerYaml extends RawLocaleYaml {
   Installers?: RawInstallerEntry[];
 }
 
-async function fetchTextSafe(url: string): Promise<string | null> {
-  try {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'WinGet-Pulse/0.2 (+https://winget.zktww.cn)' }
-    });
-    if (!res.ok) return null;
-    return await res.text();
-  } catch {
-    return null;
+const MANIFEST_MIRRORS = [
+  'https://raw.githack.com',
+  'https://cdn.statically.io/gh',
+  'https://raw.githubusercontent.com'
+];
+
+function hashSeed(str: string): number {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) {
+    h = (h * 31 + str.charCodeAt(i)) >>> 0;
   }
+  return h;
+}
+
+export async function fetchManifestFileWithMirrors(
+  repo: string,
+  packageId: string,
+  version: string,
+  fileName: string
+): Promise<string | null> {
+  const firstLetter = packageId.charAt(0).toLowerCase();
+  const segments = packageId
+    .split('.')
+    .map((s) => encodeURIComponent(s))
+    .join('/');
+  const relPath = `manifests/${firstLetter}/${segments}/${encodeURIComponent(version)}/${encodeURIComponent(fileName)}`;
+  const startIdx = hashSeed(packageId) % MANIFEST_MIRRORS.length;
+
+  for (let i = 0; i < MANIFEST_MIRRORS.length; i++) {
+    const base = MANIFEST_MIRRORS[(startIdx + i) % MANIFEST_MIRRORS.length];
+    const url =
+      base === 'https://cdn.statically.io/gh'
+        ? `${base}/${repo}/master/${relPath}`
+        : `${base}/${repo}/master/${relPath}`;
+
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)' }
+      });
+      if (res.status === 200) {
+        return await res.text();
+      }
+      if (res.status === 404) {
+        return null;
+      }
+      // On 429 or 5xx, try next mirror
+    } catch {
+      // Try next mirror
+    }
+  }
+  return null;
 }
 
 export async function fetchManifestMetadata(
@@ -59,19 +99,21 @@ export async function fetchManifestMetadata(
     runtimeCache = null;
   }
 
-  const baseUrl = buildManifestBaseUrl(repo, packageId, version);
-  const encodedId = encodeURIComponent(packageId);
-
   const [localeRaw, installerRaw] = await Promise.all([
-    fetchTextSafe(`${baseUrl}/${encodedId}.locale.en-US.yaml`),
-    fetchTextSafe(`${baseUrl}/${encodedId}.installer.yaml`)
+    fetchManifestFileWithMirrors(repo, packageId, version, `${packageId}.locale.en-US.yaml`),
+    fetchManifestFileWithMirrors(repo, packageId, version, `${packageId}.installer.yaml`)
   ]);
 
   let localeDoc: RawLocaleYaml = {};
   let installerDoc: RawInstallerYaml = {};
 
   if (!localeRaw && !installerRaw) {
-    const singleRaw = await fetchTextSafe(`${baseUrl}/${encodedId}.yaml`);
+    const singleRaw = await fetchManifestFileWithMirrors(
+      repo,
+      packageId,
+      version,
+      `${packageId}.yaml`
+    );
     if (!singleRaw) {
       metric('pulse.manifest_fetch', 1, { outcome: 'miss' });
       return null;

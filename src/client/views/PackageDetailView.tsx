@@ -179,7 +179,12 @@ export function PackageDetailView({
 
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-start gap-5 sm:gap-6">
-        <AppAvatar id={pkg.id} name={pkg.name} homepage={manifest?.homepage} size="lg" />
+        <AppAvatar
+          id={pkg.id}
+          name={pkg.name}
+          unlisted={!pkg.latestVersion}
+          size="lg"
+        />
         <div className="flex-1 min-w-0">
           <h1 className="text-[26px] sm:text-[32px] font-bold tracking-[-0.02em] leading-tight">
             {pkg.name}

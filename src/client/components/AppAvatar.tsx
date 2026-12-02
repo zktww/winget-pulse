@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 const GRADIENTS = [
   'linear-gradient(135deg, #155CE8, #318EFD)',
@@ -18,63 +18,86 @@ function hashIndex(seed: string): number {
   return h % GRADIENTS.length;
 }
 
-function extractDomain(url?: string | null): string | null {
-  if (!url) return null;
-  try {
-    const u = new URL(url);
-    if (u.hostname === 'github.com') return null;
-    return u.hostname;
-  } catch {
-    return null;
-  }
+function extractCleanInitial(name: string, id: string): string {
+  const fromName = name.trim().match(/[A-Za-z0-9\u4e00-\u9fa5]/)?.[0];
+  if (fromName) return fromName.toUpperCase();
+  const tailId = id.includes('.') ? id.split('.').slice(1).join('') : id;
+  const fromId = tailId.match(/[A-Za-z0-9]/)?.[0];
+  return (fromId || 'W').toUpperCase();
 }
 
 export function AppAvatar({
   id,
   name,
-  homepage,
+  unlisted = false,
   size = 'md'
 }: {
   id: string;
   name: string;
   homepage?: string | null;
-  size?: 'sm' | 'md' | 'lg';
+  unlisted?: boolean;
+  size?: 'xs' | 'sm' | 'md' | 'lg';
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
-  const domain = extractDomain(homepage);
-  const bg = GRADIENTS[hashIndex(id)];
-  const initial = (name.trim().charAt(0) || id.charAt(0) || 'W').toUpperCase();
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(
+    unlisted || !id.includes('.') ? 'error' : 'loading'
+  );
 
-  const sizeCls =
+  useEffect(() => {
+    setStatus(unlisted || !id.includes('.') ? 'error' : 'loading');
+  }, [id, unlisted]);
+
+  const bg = GRADIENTS[hashIndex(id)];
+  const initial = extractCleanInitial(name, id);
+
+  const boxCls =
     size === 'lg'
       ? 'w-16 h-16 rounded-2xl text-[24px]'
       : size === 'sm'
         ? 'w-9 h-9 rounded-xl text-[14px]'
-        : 'w-11 h-11 rounded-xl text-[17px]';
+        : size === 'xs'
+          ? 'w-6 h-6 rounded-lg text-[11px]'
+          : 'w-11 h-11 rounded-xl text-[16px]';
 
-  if (domain && !imgFailed) {
-    return (
-      <div
-        className={`${sizeCls} shrink-0 grid place-items-center overflow-hidden bg-[var(--s2)] p-2`}
-      >
-        <img
-          src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`}
-          alt=""
-          loading="lazy"
-          onError={() => setImgFailed(true)}
-          className="w-full h-full object-contain rounded-md"
-        />
-      </div>
-    );
-  }
+  const padCls =
+    size === 'lg'
+      ? 'p-2.5'
+      : size === 'xs'
+        ? 'p-1'
+        : size === 'sm'
+          ? 'p-1.5'
+          : 'p-2';
 
   return (
-    <div
-      className={`${sizeCls} shrink-0 grid place-items-center text-white font-bold select-none shadow-xs`}
-      style={{ background: bg }}
-      aria-hidden="true"
-    >
-      {initial}
+    <div className={`${boxCls} relative shrink-0 select-none overflow-hidden`}>
+      {/* Base fallback monogram (visible while loading or when unlisted/404) */}
+      {status !== 'loaded' ? (
+        <div
+          className="absolute inset-0 grid place-items-center text-white font-bold shadow-xs"
+          style={{ background: bg }}
+          aria-hidden="true"
+        >
+          {initial}
+        </div>
+      ) : null}
+
+      {/* Real Official App Icon proxied & edge-cached via /icon/:id */}
+      {status !== 'error' ? (
+        <div
+          className={`absolute inset-0 grid place-items-center bg-white ring-1 ring-black/6 transition-opacity duration-150 ${padCls} ${
+            status === 'loaded' ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <img
+            src={`/icon/${encodeURIComponent(id)}`}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            onLoad={() => setStatus('loaded')}
+            onError={() => setStatus('error')}
+            className="w-full h-full object-contain rounded-[4px]"
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

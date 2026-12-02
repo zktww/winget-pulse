@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { InflightPrItem, PackageSummary, UnifiedSearchResponse } from '../../shared/types';
+import { AppAvatar } from './AppAvatar';
 import { InflightStatusPill } from './StatusPill';
 import type { Locale } from '../i18n';
 import type { RouteState } from '../lib/router';
@@ -325,11 +326,19 @@ export function CommandPalette({
                   >
                     {opt.kind === 'pkg' ? (
                       <>
-                        <div className="min-w-0 flex-1 truncate">
-                          <b className="font-semibold">{opt.pkg.name}</b>{' '}
-                          <span className="mono text-[12px] ml-1" style={{ color: 'var(--muted)' }}>
-                            {opt.pkg.id}
-                          </span>
+                        <div className="min-w-0 flex-1 flex items-center gap-2.5">
+                          <AppAvatar
+                            id={opt.pkg.id}
+                            name={opt.pkg.name}
+                            unlisted={!opt.pkg.latestVersion}
+                            size="xs"
+                          />
+                          <div className="truncate min-w-0">
+                            <b className="font-semibold">{opt.pkg.name}</b>{' '}
+                            <span className="mono text-[12px] ml-1" style={{ color: 'var(--muted)' }}>
+                              {opt.pkg.id}
+                            </span>
+                          </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           {opt.pkg.inflight ? (

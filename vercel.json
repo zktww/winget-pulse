@@ -23,6 +23,10 @@
       "destination": "/api/index?__path=og/$1"
     },
     {
+      "source": "/icon/(.*)",
+      "destination": "/api/index?__path=icon/$1"
+    },
+    {
       "source": "/sitemap.xml",
       "destination": "/api/index?__path=sitemap.xml"
     },

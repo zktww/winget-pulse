@@ -7,6 +7,7 @@ import {
   type Locale
 } from '../i18n';
 import { CopyButton } from '../components/CopyButton';
+import { AppAvatar } from '../components/AppAvatar';
 import type { RouteState } from '../lib/router';
 
 export interface WatchedPrEntry {
@@ -423,16 +424,23 @@ export function HomeView({
                     key={item.prNumber}
                     type="button"
                     onClick={() => onNavigate({ name: 'package', id: item.packageId })}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl card-hover cursor-pointer text-left"
+                    className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl card-hover cursor-pointer text-left"
                     style={{ background: 'var(--s1)' }}
                   >
-                    <span className="truncate min-w-0">
-                      <b className="font-semibold">{item.packageName ?? item.packageId}</b>{' '}
-                      {item.targetVersion ? (
-                        <span className="mono text-[12px] ml-1" style={{ color: 'var(--muted)' }}>
-                          {item.targetVersion}
-                        </span>
-                      ) : null}
+                    <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <AppAvatar
+                        id={item.packageId}
+                        name={item.packageName ?? item.packageId}
+                        size="xs"
+                      />
+                      <span className="truncate min-w-0">
+                        <b className="font-semibold">{item.packageName ?? item.packageId}</b>{' '}
+                        {item.targetVersion ? (
+                          <span className="mono text-[12px] ml-1" style={{ color: 'var(--muted)' }}>
+                            {item.targetVersion}
+                          </span>
+                        ) : null}
+                      </span>
                     </span>
                     <span className="text-[11px] shrink-0" style={{ color: 'var(--muted)' }}>
                       {formatRelativeAgo(item.mergedAt, locale)}
@@ -463,13 +471,20 @@ export function HomeView({
                     key={item.prNumber}
                     type="button"
                     onClick={() => onNavigate({ name: 'package', id: item.packageId })}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl card-hover cursor-pointer text-left"
+                    className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl card-hover cursor-pointer text-left"
                     style={{ background: 'var(--s1)' }}
                   >
-                    <span className="truncate min-w-0">
-                      <b className="font-semibold">{item.packageName ?? item.packageId}</b>{' '}
-                      <span className="text-[12px] ml-1" style={{ color: 'var(--muted)' }}>
-                        {item.publisher ?? item.author}
+                    <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <AppAvatar
+                        id={item.packageId}
+                        name={item.packageName ?? item.packageId}
+                        size="xs"
+                      />
+                      <span className="truncate min-w-0">
+                        <b className="font-semibold">{item.packageName ?? item.packageId}</b>{' '}
+                        <span className="text-[12px] ml-1" style={{ color: 'var(--muted)' }}>
+                          {item.publisher ?? item.author}
+                        </span>
                       </span>
                     </span>
                     <span className="text-[11px] px-1.5 py-0.5 rounded tint-ok font-semibold shrink-0 mono">

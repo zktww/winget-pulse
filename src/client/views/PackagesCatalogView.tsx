@@ -178,7 +178,12 @@ export function PackagesCatalogView({
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <AppAvatar id={pkg.id} name={pkg.name} size="md" />
+                      <AppAvatar
+                        id={pkg.id}
+                        name={pkg.name}
+                        unlisted={!pkg.latestVersion}
+                        size="md"
+                      />
                       <div className="min-w-0">
                         <h3 className="font-bold text-[15px] truncate">{pkg.name}</h3>
                         <div className="text-[12px] mono truncate" style={{ color: 'var(--muted)' }}>

@@ -13,6 +13,7 @@ import {
 } from './store.js';
 import { renderPackageOgSvg, renderPrBadgeSvg, renderPrOgSvg } from './svg-cards.js';
 import { renderRobotsTxt, renderSeoHtml, renderSitemapXml } from './seo.js';
+import { resolvePackageIcon } from './icon-service.js';
 
 export const app = new Hono();
 
@@ -199,6 +200,29 @@ async function handlePackageOg(rawParam: string): Promise<Response> {
 
 app.get('/api/og/p/:raw', (c) => handlePackageOg(c.req.param('raw')));
 app.get('/og/p/:raw', (c) => handlePackageOg(c.req.param('raw')));
+
+async function handlePackageIcon(rawParam: string): Promise<Response> {
+  const pkgId = decodeURIComponent(rawParam);
+  const icon = await resolvePackageIcon(pkgId);
+  if (!icon) {
+    return new Response(null, {
+      status: 404,
+      headers: {
+        'Cache-Control': 'public, max-age=1800, s-maxage=3600'
+      }
+    });
+  }
+  return new Response(Buffer.from(icon.bytes), {
+    status: 200,
+    headers: {
+      'Content-Type': icon.contentType,
+      'Cache-Control': 'public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400'
+    }
+  });
+}
+
+app.get('/api/icon/:raw', (c) => handlePackageIcon(c.req.param('raw')));
+app.get('/icon/:raw', (c) => handlePackageIcon(c.req.param('raw')));
 
 async function handleSitemap(): Promise<Response> {
   const xml = await renderSitemapXml();
