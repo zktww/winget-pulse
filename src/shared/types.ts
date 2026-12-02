@@ -156,3 +156,11 @@ export interface AuthorProfileResponse {
   totalOpenCount: number;
   totalMergedCount: number;
 }
+
+export interface PaginatedQueueResponse {
+  items: InflightPrItem[];
+  total: number;
+  page: number;
+  perPage: number;
+  totalPages: number;
+}

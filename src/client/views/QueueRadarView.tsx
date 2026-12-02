@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
-import type { OverviewResponse } from '../../shared/types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { OverviewResponse, PaginatedQueueResponse } from '../../shared/types';
 import { formatDuration, formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
+import { PaginationBar } from '../components/PaginationBar';
 import { QueueRowBadge } from '../components/StatusPill';
 import type { RouteState } from '../lib/router';
 
@@ -15,6 +16,8 @@ interface QueueRadarViewProps {
 type QueueFilter = 'all' | 'update' | 'newpkg' | 'validating' | 'publishing' | 'blocked';
 type QueueSort = 'rank' | 'wait_desc' | 'newest';
 
+const PER_PAGE = 20;
+
 export function QueueRadarView({
   overview,
   loading,
@@ -28,7 +31,62 @@ export function QueueRadarView({
   });
   const [sortBy, setSortBy] = useState<QueueSort>('rank');
   const [keyword, setKeyword] = useState('');
+  const [page, setPage] = useState(1);
   const [prJump, setPrJump] = useState('');
+
+  const [queueData, setQueueData] = useState<PaginatedQueueResponse | null>(null);
+  const [queueLoading, setQueueLoading] = useState(true);
+  const tableTopRef = useRef<HTMLDivElement | null>(null);
+
+  // Reset to page 1 when filter, sort, or search keyword changes
+  useEffect(() => {
+    setPage(1);
+  }, [filter, sortBy, keyword]);
+
+  // Fetch server-backed paginated & full-repo searchable queue slice
+  useEffect(() => {
+    let cancelled = false;
+    setQueueLoading(true);
+    const trimmed = keyword.trim();
+
+    const timer = window.setTimeout(
+      async () => {
+        try {
+          const sp = new URLSearchParams({
+            filter,
+            sort: sortBy,
+            q: trimmed,
+            page: String(page),
+            perPage: String(PER_PAGE)
+          });
+          const res = await fetch(`/api/queue?${sp.toString()}`);
+          if (!res.ok) throw new Error('Queue fetch failed');
+          const json = (await res.json()) as PaginatedQueueResponse;
+          if (!cancelled) {
+            setQueueData(json);
+          }
+        } catch {
+          if (!cancelled && overview) {
+            setQueueData({
+              items: overview.queueItems.slice(0, PER_PAGE),
+              total: overview.funnel.totalOpen,
+              page: 1,
+              perPage: PER_PAGE,
+              totalPages: Math.max(1, Math.ceil(overview.funnel.totalOpen / PER_PAGE))
+            });
+          }
+        } finally {
+          if (!cancelled) setQueueLoading(false);
+        }
+      },
+      trimmed ? 240 : 0
+    );
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [filter, sortBy, keyword, page, overview]);
 
   const funnel = overview?.funnel;
   const totalOpen = Math.max(1, funnel?.totalOpen ?? 6380);
@@ -60,41 +118,6 @@ export function QueueRadarView({
     return Math.max(200, ...pts.flatMap((p) => [p.mergedCount, p.openedCount]));
   }, [overview?.dailySeries]);
 
-  const filteredItems = useMemo(() => {
-    const raw = overview?.queueItems ?? [];
-    const kw = keyword.trim().toLowerCase();
-
-    const list = raw.filter((item) => {
-      if (filter === 'update' && !(item.stage === 'moderator' && item.lane !== 'newpkg')) {
-        return false;
-      }
-      if (filter === 'newpkg' && !(item.stage === 'moderator' && item.lane === 'newpkg')) {
-        return false;
-      }
-      if (filter === 'validating' && item.stage !== 'validating') return false;
-      if (filter === 'publishing' && item.stage !== 'publishing') return false;
-      if (filter === 'blocked' && item.stage !== 'blocked') return false;
-
-      if (kw) {
-        return (
-          item.packageId.toLowerCase().includes(kw) ||
-          (item.packageName ?? '').toLowerCase().includes(kw) ||
-          item.author.toLowerCase().includes(kw) ||
-          String(item.prNumber).includes(kw)
-        );
-      }
-      return true;
-    });
-
-    if (sortBy === 'newest') {
-      return [...list].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    }
-    if (sortBy === 'wait_desc') {
-      return [...list].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-    }
-    return list;
-  }, [overview?.queueItems, filter, keyword, sortBy]);
-
   const handleJump = (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number(prJump.replace(/[^0-9]/g, ''));
@@ -103,7 +126,13 @@ export function QueueRadarView({
     }
   };
 
+  const handlePageChange = (nextPage: number) => {
+    setPage(nextPage);
+    tableTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+
   const net7d = overview?.velocity.netDelta7d ?? 0;
+  const displayItems = queueData?.items ?? [];
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
@@ -115,8 +144,8 @@ export function QueueRadarView({
           </h1>
           <p className="text-[13px] mt-1" style={{ color: 'var(--muted)' }}>
             {locale === 'zh'
-              ? `microsoft/winget-pkgs 全部 ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} 个在审 PR 的实时闯关分布`
-              : `Live pipeline breakdown across ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} open PRs in microsoft/winget-pkgs`}
+              ? `microsoft/winget-pkgs 全部 ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} 个在审 PR 的实时闯关分布与全量检索`
+              : `Live pipeline breakdown & full search across ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} open PRs`}
           </p>
         </div>
 
@@ -377,8 +406,12 @@ export function QueueRadarView({
         </div>
       </div>
 
-      {/* Live Queue Table / List */}
-      <div className="mt-6 rounded-3xl overflow-hidden" style={{ background: 'var(--s1)' }}>
+      {/* Live Full-Repo Searchable & Paginated Queue Table */}
+      <div
+        ref={tableTopRef}
+        className="mt-6 rounded-3xl overflow-hidden"
+        style={{ background: 'var(--s1)' }}
+      >
         <div
           className="px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3"
           style={{ borderBottom: '1px solid var(--line)' }}
@@ -413,18 +446,37 @@ export function QueueRadarView({
           </div>
 
           <div className="flex items-center gap-2 w-full sm:w-auto">
-            <input
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder={locale === 'zh' ? '筛选包名 / 作者…' : 'Filter list…'}
-              className="flex-1 sm:w-40 h-8 px-3 rounded-lg text-[12px] outline-none"
+            <div
+              className="relative flex-1 sm:w-56 flex items-center rounded-lg"
               style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
-            />
+            >
+              <input
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+                placeholder={
+                  locale === 'zh'
+                    ? '搜全量 PR：包名 / #PR / @作者…'
+                    : 'Search all PRs, #num, @author…'
+                }
+                className="w-full h-8 pl-3 pr-7 text-[12px] bg-transparent outline-none"
+              />
+              {keyword ? (
+                <button
+                  type="button"
+                  onClick={() => setKeyword('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 text-[11px] opacity-60 hover:opacity-100 cursor-pointer"
+                >
+                  ✕
+                </button>
+              ) : null}
+            </div>
+
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as QueueSort)}
               aria-label="Sort queue"
-              className="h-8 px-2.5 rounded-lg text-[12px] outline-none cursor-pointer"
+              className="h-8 px-2.5 rounded-lg text-[12px] outline-none cursor-pointer shrink-0"
               style={{ background: 'var(--s0)', border: '1px solid var(--line)', color: 'var(--ink)' }}
             >
               <option value="rank">{locale === 'zh' ? '按排队位次' : 'By Rank'}</option>
@@ -434,21 +486,21 @@ export function QueueRadarView({
           </div>
         </div>
 
-        <div>
-          {loading && filteredItems.length === 0 ? (
+        <div className={queueLoading && displayItems.length > 0 ? 'opacity-60 transition-opacity' : ''}>
+          {queueLoading && displayItems.length === 0 ? (
             <div className="p-6 space-y-2.5">
               {[0, 1, 2, 3, 4, 5].map((i) => (
                 <div key={i} className="h-12 rounded-xl skeleton" />
               ))}
             </div>
-          ) : filteredItems.length === 0 ? (
+          ) : displayItems.length === 0 ? (
             <div className="py-12 text-center text-[13px]" style={{ color: 'var(--muted)' }}>
               {locale === 'zh'
-                ? '当前筛选条件下没有匹配的队列采样项，可使用上方输入框直接查询任意 PR 编号。'
-                : 'No sampled PRs match this filter. Enter any #PR number above to inspect it directly.'}
+                ? '没有找到匹配的在审 PR，请检查关键词或尝试直接输入 #PR 编号。'
+                : 'No matching open PRs found in microsoft/winget-pkgs.'}
             </div>
           ) : (
-            filteredItems.map((item) => {
+            displayItems.map((item) => {
               const eta = formatEtaRange(item, locale);
               const verDiff =
                 item.publishedVersion && item.targetVersion && item.publishedVersion !== item.targetVersion
@@ -505,6 +557,27 @@ export function QueueRadarView({
             })
           )}
         </div>
+
+        {/* Bottom Pagination Footer */}
+        {queueData && queueData.total > 0 ? (
+          <div className="px-4 sm:px-6 py-4">
+            <PaginationBar
+              page={queueData.page}
+              totalPages={queueData.totalPages}
+              totalItems={queueData.total}
+              locale={locale}
+              loading={queueLoading}
+              note={
+                filter !== 'all' && queueData.total > 1000
+                  ? locale === 'zh'
+                    ? 'GitHub 搜索接口最多翻阅前 1,000 条，可直接搜包名精准定位'
+                    : 'GitHub Search caps at 1,000 items; type a keyword to narrow down'
+                  : undefined
+              }
+              onPageChange={handlePageChange}
+            />
+          </div>
+        ) : null}
       </div>
     </div>
   );

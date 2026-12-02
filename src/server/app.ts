@@ -9,6 +9,7 @@ import {
   getPackagesBatch,
   getPrDiagnosis,
   listCatalogPackages,
+  queryQueuePage,
   searchUnified
 } from './store.js';
 import { renderPackageOgSvg, renderPrBadgeSvg, renderPrOgSvg } from './svg-cards.js';
@@ -79,6 +80,25 @@ app.get('/api/search', async (c) => {
   const result = await searchUnified(q, Number.isFinite(limit) ? limit : 16);
   safeMetric('pulse.api.search', 1, { intent: result.intent });
   c.header('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+  return c.json(result);
+});
+
+app.get('/api/queue', async (c) => {
+  const filter = c.req.query('filter') ?? 'all';
+  const sort = c.req.query('sort') ?? 'rank';
+  const q = c.req.query('q') ?? '';
+  const page = Number(c.req.query('page') ?? '1');
+  const perPage = Number(c.req.query('perPage') ?? '20');
+
+  const result = await queryQueuePage({
+    filter,
+    sort,
+    q,
+    page: Number.isFinite(page) ? page : 1,
+    perPage: Number.isFinite(perPage) ? perPage : 20
+  });
+  safeMetric('pulse.api.queue', 1, { filter });
+  c.header('Cache-Control', 'public, s-maxage=45, stale-while-revalidate=180');
   return c.json(result);
 });
 

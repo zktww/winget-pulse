@@ -13,6 +13,7 @@ import type {
   PackageCategory,
   PackageDetailResponse,
   PackageSummary,
+  PaginatedQueueResponse,
   PrEstimatorResponse,
   RecentMergedPrItem,
   UnifiedSearchResponse
@@ -1596,11 +1597,78 @@ export async function listCatalogPackages(opts: {
   }
 
   if (q) {
-    const unified = await searchUnified(q, limit);
-    const filtered = category
-      ? unified.packages.filter((p) => p.category === category)
-      : unified.packages;
-    return { items: filtered, total: filtered.length };
+    const ftsQuery = sanitizeFtsQuery(q);
+    if (!ftsQuery) return { items: [], total: 0 };
+
+    const sqlWhere = category
+      ? `WHERE packages_fts MATCH ? AND p.category = ?`
+      : `WHERE packages_fts MATCH ?`;
+    const countArgs = category ? [ftsQuery, category] : [ftsQuery];
+
+    const cntRow = cat.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM packages_fts f
+         JOIN packages p ON p.rowid = f.rowid
+         ${sqlWhere}`
+      )
+      .get(...countArgs) as { cnt: number };
+
+    const rows = cat.db
+      .prepare(
+        `SELECT p.*
+         FROM packages_fts f
+         JOIN packages p ON p.rowid = f.rowid
+         ${sqlWhere}
+         ORDER BY
+           CASE
+             WHEN LOWER(p.id) = LOWER(?) THEN 0
+             WHEN LOWER(p.moniker) = LOWER(?) THEN 1
+             WHEN LOWER(p.name) = LOWER(?) THEN 2
+             WHEN LOWER(p.id) LIKE LOWER(?) THEN 3
+             ELSE 4
+           END,
+           bm25(packages_fts)
+         LIMIT ? OFFSET ?`
+      )
+      .all(
+        ...countArgs,
+        q,
+        q,
+        q,
+        `${q}%`,
+        limit,
+        offset
+      ) as unknown as DbPackageRow[];
+
+    const items = rows.map((r) => mapPackageRow(r, prByPkg.get(r.id) ?? null));
+    let total = cntRow?.cnt ?? items.length;
+
+    // On page 1 without category filter, also surface matching unlisted open PRs (e.g. zktww.ChatGPTInstaller)
+    if (offset === 0 && !category && q.length >= 2) {
+      const remote = await searchRemoteOpenPrs(`${q.replace(/"/g, '')} in:title`, cat, snap, 4);
+      const seen = new Set(items.map((p) => p.id.toLowerCase()));
+      for (const pr of remote.items) {
+        if (!pr.publishedVersion && pr.packageId.includes('.') && !seen.has(pr.packageId.toLowerCase())) {
+          seen.add(pr.packageId.toLowerCase());
+          const parts = pr.packageId.split('.');
+          items.unshift({
+            id: pr.packageId,
+            name: parts.slice(1).join(' ') || pr.packageId,
+            publisher: parts[0],
+            moniker: null,
+            latestVersion: null,
+            tags: ['unlisted', 'new-package'],
+            commands: [],
+            category: 'other',
+            inflight: pr
+          });
+          total += 1;
+        }
+      }
+    }
+
+    return { items: items.slice(0, limit), total };
   }
 
   const rows = (category
@@ -1874,6 +1942,293 @@ export async function getAuthorProfile(rawHandle: string): Promise<AuthorProfile
     recentMergedPrs: mergedRes.items,
     totalOpenCount: openRes.totalCount,
     totalMergedCount: mergedRes.total
+  };
+}
+
+export async function queryQueuePage(opts: {
+  filter?: string;
+  sort?: string;
+  q?: string;
+  page?: number;
+  perPage?: number;
+}): Promise<PaginatedQueueResponse> {
+  const filter = opts.filter ?? 'all';
+  const sort = opts.sort ?? 'rank';
+  const q = (opts.q ?? '').trim();
+  const perPage = Math.min(50, Math.max(10, opts.perPage ?? 20));
+  const requestedPage = Math.max(1, opts.page ?? 1);
+
+  const cat = await ensureCatalogReady();
+  const snap = await ensurePrSnapshot(cat);
+
+  // 1. Direct #PR number or GitHub Pull Request URL
+  if (q) {
+    const exactPrNum = extractPrNumberInput(q);
+    if (exactPrNum !== null) {
+      const pr = await fetchSinglePrWithExactRank(exactPrNum, cat, snap);
+      return {
+        items: pr ? [pr] : [],
+        total: pr ? 1 : 0,
+        page: 1,
+        perPage,
+        totalPages: 1
+      };
+    }
+  }
+
+  // 2. Fast path: Default Page 1 ('all', 'rank', no query) served directly from warm snapshot
+  if (!q && filter === 'all' && sort === 'rank' && requestedPage === 1) {
+    const sorted = [...snap.inflightPrs].sort((a, b) => {
+      const stageOrder = (s: string) =>
+        s === 'moderator' ? 1 : s === 'publishing' ? 2 : s === 'validating' ? 3 : 4;
+      const diff = stageOrder(a.stage) - stageOrder(b.stage);
+      if (diff !== 0) return diff;
+      return (a.queueRank ?? 999999) - (b.queueRank ?? 999999);
+    });
+    const total = snap.globalCounts.totalOpen;
+    return {
+      items: sorted.slice(0, perPage),
+      total,
+      page: 1,
+      perPage,
+      totalPages: Math.max(1, Math.ceil(total / perPage))
+    };
+  }
+
+  const cacheKey = `queue-page:v1:${filter}:${sort}:${q.toLowerCase()}:${requestedPage}:${perPage}`;
+  const cached = await cacheGet<PaginatedQueueResponse>(cacheKey);
+  if (cached) return cached;
+
+  const pkgLookupStmt = cat.db.prepare(`SELECT name, latest_version FROM packages WHERE id = ?`);
+  const lookupPublished = (pkgId: string) => {
+    const row = pkgLookupStmt.get(pkgId) as { name: string; latest_version: string } | undefined;
+    return row ?? null;
+  };
+
+  // 3. Full-repo unfiltered pagination via GitHub Core REST /pulls (supports all 6,400+ open PRs!)
+  if (!q && filter === 'all') {
+    const total = snap.globalCounts.totalOpen;
+    const totalPages = Math.max(1, Math.ceil(total / perPage));
+    const page = Math.min(requestedPage, totalPages);
+    const direction = sort === 'newest' ? 'desc' : 'asc';
+
+    const rawPulls = await fetchJsonSafe<GitHubRestPr[]>(
+      `https://api.github.com/repos/${WINGET_REPO}/pulls?state=open&sort=created&direction=${direction}&per_page=${perPage}&page=${page}`,
+      { headers: buildGitHubHeaders() }
+    );
+
+    if (rawPulls && rawPulls.length > 0) {
+      const items = rawPulls.map((raw, idx) => {
+        const snapMatch = snap.inflightPrs.find((p) => p.prNumber === raw.number);
+        if (snapMatch && snapMatch.queueRank) return snapMatch;
+
+        const item = mapRawRestPrToItem(raw, lookupPublished, false);
+        const globalPos =
+          direction === 'asc'
+            ? (page - 1) * perPage + idx + 1
+            : Math.max(1, total - ((page - 1) * perPage + idx));
+
+        if (item.stage === 'moderator') {
+          if (item.lane === 'newpkg') {
+            const approxRank = Math.min(
+              snap.globalCounts.moderatorNewPkg,
+              Math.max(1, Math.round((globalPos / Math.max(1, total)) * snap.globalCounts.moderatorNewPkg))
+            );
+            item.queueRank = approxRank;
+            item.laneTotal = snap.globalCounts.moderatorNewPkg;
+          } else {
+            const approxRank = Math.min(
+              snap.globalCounts.moderatorUpdate,
+              Math.max(1, Math.round((globalPos / Math.max(1, total)) * snap.globalCounts.moderatorUpdate))
+            );
+            item.queueRank = approxRank;
+            item.laneTotal = snap.globalCounts.moderatorUpdate;
+          }
+        } else if (item.stage === 'validating') {
+          item.laneTotal = snap.globalCounts.validating;
+        } else if (item.stage === 'publishing') {
+          item.laneTotal = snap.globalCounts.openApproved;
+        } else {
+          item.laneTotal = snap.globalCounts.blocked;
+        }
+
+        const eta = computeEtaRange({
+          stage: item.stage,
+          lane: item.lane,
+          rank: item.queueRank,
+          updateHourlyRate: snap.updateHourlyRate,
+          newPkg7dDailyRate: snap.newPkg7dDailyRate,
+          newPkg30dDailyRate: snap.newPkg30dDailyRate
+        });
+        item.estimatedWaitMinutes = eta.estimatedWaitMinutes;
+        item.etaMinMinutes = eta.etaMinMinutes;
+        item.etaMaxMinutes = eta.etaMaxMinutes;
+        item.etaConfidence = eta.etaConfidence;
+        return item;
+      });
+
+      const out: PaginatedQueueResponse = {
+        items,
+        total,
+        page,
+        perPage,
+        totalPages
+      };
+      await cacheSet(cacheKey, out, 90);
+      return out;
+    }
+  }
+
+  // 4. Filtered or Keyword-Searched Full-Repo Query via GitHub Search API
+  let filterClause = '';
+  if (filter === 'update') {
+    filterClause = `${GREEN_MOD_FILTER} -label:New-Package`;
+  } else if (filter === 'newpkg') {
+    filterClause = `${GREEN_MOD_FILTER} label:New-Package`;
+  } else if (filter === 'validating') {
+    filterClause =
+      '-label:Validation-Completed -label:Azure-Pipeline-Passed -label:Needs-Author-Feedback -label:Needs-CLA -label:Blocking-Issue -label:Moderator-Approved';
+  } else if (filter === 'publishing') {
+    filterClause = 'label:Moderator-Approved';
+  } else if (filter === 'blocked') {
+    filterClause =
+      'label:Needs-Author-Feedback,Needs-CLA,Blocking-Issue,Error-Hash-Mismatch,Validation-404-Error,Possible-Duplicate,Binary-Validation-Error,Manifest-Validation-Error';
+  }
+
+  let qClause = '';
+  if (q.startsWith('@') && q.length > 1) {
+    const cleanHandle = q.slice(1).replace(/[^A-Za-z0-9-]/g, '');
+    if (cleanHandle) qClause = `author:${cleanHandle}`;
+  } else if (q) {
+    qClause = q.replace(/"/g, '');
+  }
+
+  const fullSearchQuery = ['repo:' + WINGET_REPO, 'is:pr', 'is:open', filterClause, qClause]
+    .filter(Boolean)
+    .join(' ');
+  const order = sort === 'newest' ? 'desc' : 'asc';
+  const maxSearchPages = Math.max(1, Math.floor(1000 / perPage));
+  const safePage = Math.min(requestedPage, maxSearchPages);
+
+  const searchJson = await fetchJsonSafe<GitHubSearchResponse>(
+    `https://api.github.com/search/issues?q=${encodeURIComponent(fullSearchQuery)}&sort=created&order=${order}&per_page=${perPage}&page=${safePage}`,
+    { headers: buildGitHubHeaders() }
+  );
+
+  if (searchJson && Array.isArray(searchJson.items)) {
+    const rawTotal =
+      typeof searchJson.total_count === 'number' ? searchJson.total_count : searchJson.items.length;
+    // GitHub Search API caps retrievable items at first 1,000
+    const effectiveTotalPages = Math.max(
+      1,
+      Math.min(maxSearchPages, Math.ceil(rawTotal / perPage))
+    );
+
+    const mapped: InflightPrItem[] = [];
+    let exactRankLookups = 0;
+
+    for (let i = 0; i < searchJson.items.length; i++) {
+      const raw = searchJson.items[i];
+      const existing = snap.inflightPrs.find((p) => p.prNumber === raw.number);
+      if (existing && existing.queueRank) {
+        mapped.push(existing);
+        continue;
+      }
+
+      const item = mapRawRestPrToItem(raw, lookupPublished, false);
+
+      if (!q && (filter === 'update' || filter === 'newpkg')) {
+        const laneTotal =
+          filter === 'newpkg'
+            ? Math.max(rawTotal, snap.globalCounts.moderatorNewPkg)
+            : Math.max(rawTotal, snap.globalCounts.moderatorUpdate);
+        const exactRank =
+          order === 'asc'
+            ? (safePage - 1) * perPage + i + 1
+            : Math.max(1, laneTotal - ((safePage - 1) * perPage + i));
+        item.queueRank = exactRank;
+        item.laneTotal = laneTotal;
+      } else if (item.stage === 'moderator') {
+        item.laneTotal =
+          item.lane === 'newpkg'
+            ? snap.globalCounts.moderatorNewPkg
+            : snap.globalCounts.moderatorUpdate;
+        if (q && exactRankLookups < 2 && searchJson.items.length <= 10) {
+          exactRankLookups++;
+          const laneFilter = item.lane === 'newpkg' ? 'label:New-Package' : '-label:New-Package';
+          const ahead = await fetchSearchCountRest(
+            `repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} ${laneFilter} created:<${raw.created_at}`
+          );
+          if (ahead !== null) {
+            item.queueRank = ahead + 1;
+            item.laneTotal = Math.max(item.queueRank, item.laneTotal);
+          }
+        }
+      } else if (item.stage === 'validating') {
+        item.laneTotal = snap.globalCounts.validating;
+      } else if (item.stage === 'publishing') {
+        item.laneTotal = snap.globalCounts.openApproved;
+      } else {
+        item.laneTotal = snap.globalCounts.blocked;
+      }
+
+      const eta = computeEtaRange({
+        stage: item.stage,
+        lane: item.lane,
+        rank: item.queueRank ?? Math.max(1, Math.round(item.laneTotal * 0.5)),
+        updateHourlyRate: snap.updateHourlyRate,
+        newPkg7dDailyRate: snap.newPkg7dDailyRate,
+        newPkg30dDailyRate: snap.newPkg30dDailyRate
+      });
+      item.estimatedWaitMinutes = eta.estimatedWaitMinutes;
+      item.etaMinMinutes = eta.etaMinMinutes;
+      item.etaMaxMinutes = eta.etaMaxMinutes;
+      item.etaConfidence = eta.etaConfidence;
+
+      if (item.queueRank !== null || item.stage !== 'moderator') {
+        await cacheSet(`single-pr:v4:${item.prNumber}`, item, 240);
+      }
+      mapped.push(item);
+    }
+
+    const out: PaginatedQueueResponse = {
+      items: mapped,
+      total: rawTotal,
+      page: safePage,
+      perPage,
+      totalPages: effectiveTotalPages
+    };
+    await cacheSet(cacheKey, out, 90);
+    return out;
+  }
+
+  // 5. Graceful fallback to in-memory snapshot if GitHub Search is temporarily unavailable
+  const kw = q.replace(/^@/, '').toLowerCase();
+  const fallbackFiltered = snap.inflightPrs.filter((item) => {
+    if (filter === 'update' && !(item.stage === 'moderator' && item.lane !== 'newpkg')) return false;
+    if (filter === 'newpkg' && !(item.stage === 'moderator' && item.lane === 'newpkg')) return false;
+    if (filter === 'validating' && item.stage !== 'validating') return false;
+    if (filter === 'publishing' && item.stage !== 'publishing') return false;
+    if (filter === 'blocked' && item.stage !== 'blocked') return false;
+    if (kw) {
+      return (
+        item.packageId.toLowerCase().includes(kw) ||
+        (item.packageName ?? '').toLowerCase().includes(kw) ||
+        item.author.toLowerCase().includes(kw) ||
+        String(item.prNumber).includes(kw)
+      );
+    }
+    return true;
+  });
+
+  const totalPages = Math.max(1, Math.ceil(fallbackFiltered.length / perPage));
+  const safeFallbackPage = Math.min(requestedPage, totalPages);
+  return {
+    items: fallbackFiltered.slice((safeFallbackPage - 1) * perPage, safeFallbackPage * perPage),
+    total: fallbackFiltered.length,
+    page: safeFallbackPage,
+    perPage,
+    totalPages
   };
 }
 

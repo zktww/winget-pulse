@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PackageSummary } from '../../shared/types';
 import { type Locale } from '../i18n';
 import { AppAvatar } from '../components/AppAvatar';
 import { CopyButton } from '../components/CopyButton';
+import { PaginationBar } from '../components/PaginationBar';
 import { InflightStatusPill } from '../components/StatusPill';
 import type { RouteState } from '../lib/router';
 
@@ -34,70 +35,67 @@ export function PackagesCatalogView({
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState(initialCategory || 'all');
   const [mode, setMode] = useState(initialMode || 'all');
+  const [page, setPage] = useState(1);
   const [items, setItems] = useState<PackageSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const topRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setQuery(initialQuery);
+    setPage(1);
   }, [initialQuery]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [category, mode, query]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    const trimmed = query.trim();
 
-    const timer = window.setTimeout(async () => {
-      try {
-        const sp = new URLSearchParams({
-          category,
-          mode,
-          q: query.trim(),
-          limit: String(PAGE_SIZE),
-          offset: '0'
-        });
-        const res = await fetch(`/api/packages?${sp.toString()}`);
-        if (!res.ok) throw new Error('Catalog fetch failed');
-        const json = (await res.json()) as { items: PackageSummary[]; total: number };
-        if (!cancelled) {
-          setItems(json.items);
-          setTotal(json.total);
+    const timer = window.setTimeout(
+      async () => {
+        try {
+          const sp = new URLSearchParams({
+            category,
+            mode,
+            q: trimmed,
+            limit: String(PAGE_SIZE),
+            offset: String((page - 1) * PAGE_SIZE)
+          });
+          const res = await fetch(`/api/packages?${sp.toString()}`);
+          if (!res.ok) throw new Error('Catalog fetch failed');
+          const json = (await res.json()) as { items: PackageSummary[]; total: number };
+          if (!cancelled) {
+            setItems(json.items);
+            setTotal(json.total);
+          }
+        } catch {
+          if (!cancelled) {
+            setItems([]);
+            setTotal(0);
+          }
+        } finally {
+          if (!cancelled) setLoading(false);
         }
-      } catch {
-        if (!cancelled) {
-          setItems([]);
-          setTotal(0);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }, query.trim() ? 200 : 0);
+      },
+      trimmed ? 200 : 0
+    );
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [category, mode, query]);
+  }, [category, mode, query, page]);
 
-  const handleLoadMore = async () => {
-    setLoadingMore(true);
-    try {
-      const sp = new URLSearchParams({
-        category,
-        mode,
-        q: query.trim(),
-        limit: String(PAGE_SIZE),
-        offset: String(items.length)
-      });
-      const res = await fetch(`/api/packages?${sp.toString()}`);
-      if (!res.ok) return;
-      const json = (await res.json()) as { items: PackageSummary[]; total: number };
-      setItems((prev) => [...prev, ...json.items]);
-      setTotal(json.total);
-    } finally {
-      setLoadingMore(false);
-    }
+  const handlePageChange = (nextPage: number) => {
+    setPage(nextPage);
+    topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const pills: Array<{ cat: string; m: string; label: string }> = [
     { cat: 'all', m: 'all', label: locale === 'zh' ? '全部软件' : 'All Apps' },
@@ -110,7 +108,7 @@ export function PackagesCatalogView({
   ];
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
+    <div ref={topRef} className="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
@@ -123,16 +121,28 @@ export function PackagesCatalogView({
           </p>
         </div>
 
-        <div className="w-full sm:w-80">
+        <div
+          className="relative w-full sm:w-80 flex items-center rounded-xl"
+          style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}
+        >
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               locale === 'zh' ? '搜索软件名、ID 或标签 (如 markdown)…' : 'Filter by name, ID, or tag…'
             }
-            className="w-full h-10 px-4 rounded-xl text-[14px] outline-none"
-            style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}
+            className="w-full h-10 pl-4 pr-8 text-[14px] bg-transparent outline-none"
           />
+          {query ? (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              aria-label="Clear search"
+              className="absolute right-3 text-[12px] opacity-60 hover:opacity-100 cursor-pointer"
+            >
+              ✕
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -161,8 +171,8 @@ export function PackagesCatalogView({
       </div>
 
       {/* Grid */}
-      <div className="mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {loading
+      <div className={`mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-4 ${loading && items.length > 0 ? 'opacity-60 transition-opacity' : ''}`}>
+        {loading && items.length === 0
           ? Array.from({ length: 9 }).map((_, idx) => (
               <div key={idx} className="h-40 rounded-3xl skeleton" />
             ))
@@ -262,23 +272,16 @@ export function PackagesCatalogView({
         </div>
       ) : null}
 
-      {!loading && items.length > 0 && items.length < total && !query.trim() ? (
-        <div className="mt-8 text-center">
-          <button
-            type="button"
-            disabled={loadingMore}
-            onClick={handleLoadMore}
-            className="h-10 px-6 rounded-xl text-[13px] font-semibold cursor-pointer"
-            style={{ background: 'var(--s1)', color: 'var(--brand)' }}
-          >
-            {loadingMore
-              ? locale === 'zh'
-                ? '加载中…'
-                : 'Loading…'
-              : locale === 'zh'
-                ? `加载更多 (${items.length} / ${total.toLocaleString('en-US')})`
-                : `Load More (${items.length} / ${total.toLocaleString('en-US')})`}
-          </button>
+      {total > 0 ? (
+        <div className="mt-8 rounded-2xl px-4 sm:px-5 py-3.5" style={{ background: 'var(--s1)' }}>
+          <PaginationBar
+            page={page}
+            totalPages={totalPages}
+            totalItems={total}
+            locale={locale}
+            loading={loading}
+            onPageChange={handlePageChange}
+          />
         </div>
       ) : null}
     </div>

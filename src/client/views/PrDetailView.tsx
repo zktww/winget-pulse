@@ -392,20 +392,38 @@ export function PrDetailView({
         </div>
       </div>
 
-      {/* 5-Step Pipeline Stepper */}
-      <div className="mt-8 grid grid-cols-5 gap-1.5 sm:gap-2 text-center text-[11px] sm:text-[12px]">
+      {/* 5-Step Pipeline Stepper with Connecting Track Lines */}
+      <div className="mt-8 grid grid-cols-5 gap-0 text-center text-[11px] sm:text-[12px]">
         {steps.map((label, i) => {
           const stepNum = i + 1;
           const isBlockedHere = pr.stage === 'blocked' && stepNum === 2;
           const isDone = stepNum < activeStep && !isBlockedHere;
           const isCurrent = stepNum === activeStep && !isBlockedHere;
 
+          // Segment line connecting previous circle center (i - 1) -> this circle center (i)
+          let lineBg = 'var(--line)';
+          if (i > 0) {
+            if (isBlockedHere) {
+              lineBg = 'linear-gradient(90deg, var(--ok), var(--err))';
+            } else if (stepNum < activeStep) {
+              lineBg = 'var(--ok)';
+            } else if (stepNum === activeStep) {
+              lineBg = 'linear-gradient(90deg, var(--ok), var(--brand))';
+            }
+          }
+
           return (
-            <div key={label}>
+            <div key={label} className="relative px-1">
+              {i > 0 ? (
+                <div
+                  aria-hidden="true"
+                  className="absolute top-4 right-1/2 w-full h-[2.5px] -translate-y-1/2 z-0 transition-all"
+                  style={{ background: lineBg }}
+                />
+              ) : null}
+
               <div
-                className={`mx-auto w-8 h-8 rounded-full grid place-items-center font-semibold ${
-                  isCurrent ? 'ring-4' : ''
-                }`}
+                className="relative z-10 mx-auto w-8 h-8 rounded-full grid place-items-center font-semibold"
                 style={{
                   background: isBlockedHere
                     ? 'var(--err)'
@@ -416,14 +434,14 @@ export function PrDetailView({
                         : 'var(--s2)',
                   color: isBlockedHere || isDone || isCurrent ? '#FFFFFF' : 'var(--muted)',
                   boxShadow: isCurrent
-                    ? '0 0 0 4px color-mix(in srgb, var(--brand) 24%, transparent)'
-                    : undefined
+                    ? '0 0 0 4px var(--s0), 0 0 0 8px color-mix(in srgb, var(--brand) 24%, transparent)'
+                    : '0 0 0 4px var(--s0)'
                 }}
               >
                 {isBlockedHere ? '!' : isDone ? '✓' : isCurrent ? '●' : stepNum}
               </div>
               <div
-                className={`mt-2 truncate ${isCurrent || isBlockedHere ? 'font-semibold' : ''}`}
+                className={`mt-2.5 truncate ${isCurrent || isBlockedHere ? 'font-semibold' : ''}`}
                 style={{
                   color: isBlockedHere
                     ? 'var(--err)'
