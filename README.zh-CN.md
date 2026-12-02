@@ -28,15 +28,15 @@
   </p>
 
   <p>
-    <a href="./README.md">English</a> · <strong>简体中文</strong> · <a href="https://winget.zktww.cn">立即体验 ↗</a> · <a href="https://winget.zktww.cn/queue">队列雷达 ↗</a> · <a href="https://winget.zktww.cn/pr/482214">示例 PR (#482214) ↗</a>
+    <a href="./README.md">English</a> · <strong>简体中文</strong> · <a href="https://winget.zktww.cn/?lang=zh">立即体验 ↗</a> · <a href="https://winget.zktww.cn/queue?lang=zh">队列雷达 ↗</a> · <a href="https://winget.zktww.cn/pr/482214?lang=zh">示例 PR (#482214) ↗</a>
   </p>
 </div>
 
 <br />
 
 <p align="center">
-  <a href="https://winget.zktww.cn">
-    <img src="./docs/assets/shot-home.png" alt="WinGet Pulse 2.0 搜索优先首页与生态脉搏折线" width="100%" />
+  <a href="https://winget.zktww.cn/?lang=zh">
+    <img src="./docs/assets/shot-home-zh.png" alt="WinGet Pulse 2.0 搜索优先首页与生态脉搏折线" width="100%" />
   </a>
 </p>
 
@@ -60,13 +60,13 @@
 
 | PR 排队进度与区间预测（`/pr/482214`） | 深色模式队列雷达（`/queue`） |
 | :---: | :---: |
-| ![PR 进度详情页](./docs/assets/shot-pr.png) | ![深色模式队列雷达](./docs/assets/shot-queue-dark.png) |
+| ![PR 进度详情页](./docs/assets/shot-pr-zh.png) | ![深色模式队列雷达](./docs/assets/shot-queue-dark-zh.png) |
 
 <details>
 <summary><b>展开查看：软件详情页与历史版本过审时间线（<code>/p/Obsidian.Obsidian</code>）</b></summary>
 <br />
 <p align="center">
-  <img src="./docs/assets/shot-package.png" alt="Obsidian 软件详情页" width="100%" />
+  <img src="./docs/assets/shot-package-zh.png" alt="Obsidian 软件详情页" width="100%" />
 </p>
 </details>
 

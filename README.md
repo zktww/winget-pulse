@@ -28,15 +28,15 @@
   </p>
 
   <p>
-    <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a> · <a href="https://winget.zktww.cn">Live Site ↗</a> · <a href="https://winget.zktww.cn/queue">Queue Radar ↗</a> · <a href="https://winget.zktww.cn/pr/482214">Sample PR (#482214) ↗</a>
+    <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a> · <a href="https://winget.zktww.cn/?lang=en">Live Site ↗</a> · <a href="https://winget.zktww.cn/queue?lang=en">Queue Radar ↗</a> · <a href="https://winget.zktww.cn/pr/482214?lang=en">Sample PR (#482214) ↗</a>
   </p>
 </div>
 
 <br />
 
 <p align="center">
-  <a href="https://winget.zktww.cn">
-    <img src="./docs/assets/shot-home.png" alt="WinGet Pulse 2.0 Search-First Home & Ecosystem Pulse" width="100%" />
+  <a href="https://winget.zktww.cn/?lang=en">
+    <img src="./docs/assets/shot-home-en.png" alt="WinGet Pulse 2.0 Search-First Home & Ecosystem Pulse" width="100%" />
   </a>
 </p>
 
@@ -60,13 +60,13 @@ Most WinGet web tools only solve half the story: catalog frontends let you copy 
 
 | PR Progress & Range ETA (`/pr/482214`) | Queue Radar in Dark Mode (`/queue`) |
 | :---: | :---: |
-| ![PR Progress View](./docs/assets/shot-pr.png) | ![Queue Radar Dark Mode](./docs/assets/shot-queue-dark.png) |
+| ![PR Progress View](./docs/assets/shot-pr-en.png) | ![Queue Radar Dark Mode](./docs/assets/shot-queue-dark-en.png) |
 
 <details>
 <summary><b>View Software Detail Page & Historical Merge Timeline (<code>/p/Obsidian.Obsidian</code>)</b></summary>
 <br />
 <p align="center">
-  <img src="./docs/assets/shot-package.png" alt="Obsidian Software Detail Page" width="100%" />
+  <img src="./docs/assets/shot-package-en.png" alt="Obsidian Software Detail Page" width="100%" />
 </p>
 </details>
 
