@@ -403,9 +403,9 @@ export function HomeView({
       </section>
 
       {/* ============ 3 LIVE DISCOVERY COLUMNS ============ */}
-      <section className="max-w-6xl mx-auto px-4 sm:px-5 py-9 sm:py-10 grid md:grid-cols-3 gap-6">
+      <section className="max-w-6xl mx-auto px-4 sm:px-5 py-9 sm:py-10 grid grid-cols-1 md:grid-cols-3 gap-6">
         {/* Column 1: Just Published */}
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[14px] font-semibold">
               {locale === 'zh' ? '刚刚上线' : 'Just Merged'}
@@ -443,7 +443,7 @@ export function HomeView({
         </div>
 
         {/* Column 2: Newly Added Packages */}
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[14px] font-semibold">
               {locale === 'zh' ? '新收录软件' : 'Newly Added'}
@@ -491,7 +491,7 @@ export function HomeView({
         </div>
 
         {/* Column 3: Popular Install Packs */}
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[14px] font-semibold">
               {locale === 'zh' ? '热门装机单' : 'Popular Setup Packs'}

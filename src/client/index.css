@@ -53,11 +53,20 @@ html.dark {
   --error: var(--err);
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
 body {
   background-color: var(--s0);
   color: var(--ink);
   font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", sans-serif;
-  overflow-x: hidden;
+}
+
+.grid > * {
+  min-width: 0;
 }
 
 .mono {
