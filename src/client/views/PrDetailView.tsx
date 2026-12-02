@@ -40,7 +40,11 @@ function downloadPrSharePng(diag: PrEstimatorResponse, locale: Locale): void {
   // Brand header
   ctx.fillStyle = '#318EFD';
   ctx.font = '700 28px Inter, -apple-system, sans-serif';
-  ctx.fillText('WinGet Pulse · PR 实时进度', 80, 96);
+  ctx.fillText(
+    locale === 'zh' ? 'WinGet Pulse · PR 实时进度' : 'WinGet Pulse · Live PR Status',
+    80,
+    96
+  );
 
   // PR & Author
   ctx.fillStyle = '#5AA6FF';
@@ -666,7 +670,9 @@ export function PrDetailView({
             </div>
             <div className="rounded-xl overflow-hidden" style={{ background: '#051026', color: '#FFFFFF' }}>
               <div className="p-4">
-                <div className="text-[11px] opacity-60">WinGet Pulse · PR 进度</div>
+                <div className="text-[11px] opacity-60">
+                  {locale === 'zh' ? 'WinGet Pulse · PR 进度' : 'WinGet Pulse · Live PR Status'}
+                </div>
                 <div className="font-bold mt-1 truncate">
                   {pr.packageId} {pr.targetVersion ?? ''}
                 </div>

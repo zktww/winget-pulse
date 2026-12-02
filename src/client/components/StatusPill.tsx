@@ -60,7 +60,11 @@ export function InflightStatusPill({
   }
 
   if (pr.lane === 'newpkg') {
-    const rankStr = pr.queueRank ? `#${pr.queueRank.toLocaleString('en-US')}` : '排队中';
+    const rankStr = pr.queueRank
+      ? `#${pr.queueRank.toLocaleString('en-US')}`
+      : locale === 'zh'
+        ? '排队中'
+        : 'Queued';
     return (
       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 tint-warn mono">
         <span>🌱</span>
