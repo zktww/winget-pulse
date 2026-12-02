@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+import {
+  assignFifoRanksAndEtas,
+  classifyPrLabels,
+  parsePrTitleAndPaths
+} from './classifier';
+import type { InflightPrItem } from '../shared/types';
+
+describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
+  it('parses standard Komac / WingetCreate PR titles accurately', () => {
+    expect(parsePrTitleAndPaths('New version: Obsidian.Obsidian version 1.15.2')).toEqual({
+      packageId: 'Obsidian.Obsidian',
+      targetVersion: '1.15.2',
+      inferredLane: 'update'
+    });
+
+    expect(parsePrTitleAndPaths('New package: JaydenWang.CardReflex version 1.18.30')).toEqual({
+      packageId: 'JaydenWang.CardReflex',
+      targetVersion: '1.18.30',
+      inferredLane: 'newpkg'
+    });
+
+    expect(parsePrTitleAndPaths('Update: Rique.Flashback to 0.9.1')).toEqual({
+      packageId: 'Rique.Flashback',
+      targetVersion: '0.9.1',
+      inferredLane: 'update'
+    });
+  });
+
+  it('falls back to deterministic manifest path extraction when PR title is free-form', () => {
+    const parsed = parsePrTitleAndPaths('Avaraline - Initial basic working.', [
+      'manifests/g/Groeneveld-BEKA/PC-GINA/BreakAlube/1.0.1.5/Groeneveld-BEKA.PC-GINA.BreakAlube.installer.yaml'
+    ]);
+    expect(parsed.packageId).toBe('Groeneveld-BEKA.PC-GINA.BreakAlube');
+    expect(parsed.targetVersion).toBe('1.0.1.5');
+  });
+
+  it('distinguishes New-Manifest (existing pkg update) from New-Package and blocking labels', () => {
+    const fastGreen = classifyPrLabels(
+      ['Azure-Pipeline-Passed', 'Validation-Completed', 'New-Manifest'],
+      'New version: autobrr.mkbrr version 1.30.0',
+      'update',
+      false
+    );
+    expect(fastGreen).toEqual({
+      stage: 'moderator',
+      lane: 'update',
+      blockingReason: null
+    });
+
+    const slowNewPkg = classifyPrLabels(
+      ['Validation-Completed', 'New-Package'],
+      'New package: Foo.Bar version 1.0.0',
+      'newpkg',
+      false
+    );
+    expect(slowNewPkg.stage).toBe('moderator');
+    expect(slowNewPkg.lane).toBe('newpkg');
+
+    const blocked = classifyPrLabels(
+      ['Validation-Completed', 'Error-Hash-Mismatch', 'Needs-Author-Feedback'],
+      'New version: Foo.Bar version 1.0.1',
+      'update',
+      false
+    );
+    expect(blocked.stage).toBe('blocked');
+    expect(blocked.blockingReason).toContain('SHA256');
+  });
+
+  it('assigns separate FIFO queue ranks for update lane vs newpkg lane', () => {
+    const baseItem = (num: number, lane: 'update' | 'newpkg', createdAt: string): InflightPrItem => ({
+      prNumber: num,
+      title: `PR ${num}`,
+      packageId: `Test.App${num}`,
+      packageName: null,
+      publishedVersion: '1.0.0',
+      targetVersion: '1.0.1',
+      author: 'tester',
+      stage: 'moderator',
+      lane,
+      queueRank: null,
+      laneTotal: 0,
+      estimatedWaitMinutes: null,
+      labels: ['Validation-Completed'],
+      blockingReason: null,
+      createdAt,
+      updatedAt: createdAt,
+      mergedAt: null,
+      htmlUrl: `https://github.com/microsoft/winget-pkgs/pull/${num}`
+    });
+
+    const ranked = assignFifoRanksAndEtas(
+      [
+        baseItem(102, 'update', '2026-12-02T02:00:00Z'),
+        baseItem(101, 'update', '2026-12-02T01:00:00Z'),
+        baseItem(201, 'newpkg', '2026-12-01T12:00:00Z')
+      ],
+      12,
+      1
+    );
+
+    const pr101 = ranked.find((r) => r.prNumber === 101)!;
+    const pr102 = ranked.find((r) => r.prNumber === 102)!;
+    const pr201 = ranked.find((r) => r.prNumber === 201)!;
+
+    expect(pr101.queueRank).toBe(1);
+    expect(pr101.laneTotal).toBe(2);
+    expect(pr102.queueRank).toBe(2);
+    expect(pr201.queueRank).toBe(1);
+    expect(pr201.laneTotal).toBe(1);
+    expect(pr201.estimatedWaitMinutes).toBeGreaterThan(pr101.estimatedWaitMinutes!);
+  });
+});

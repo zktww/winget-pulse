@@ -1,0 +1,272 @@
+import type { InflightPrItem, PackageCategory, PrLane, PrStage } from '../shared/types';
+
+export interface ParsedPrTarget {
+  packageId: string;
+  targetVersion: string | null;
+  inferredLane: PrLane;
+}
+
+const TITLE_PATTERNS: Array<{ regex: RegExp; lane?: PrLane }> = [
+  { regex: /^New package:\s*([^\s]+)\s+version\s+(.+)$/i, lane: 'newpkg' },
+  { regex: /^New version:\s*([^\s]+)\s+version\s+(.+)$/i, lane: 'update' },
+  { regex: /^Update version:\s*([^\s]+)\s+version\s+(.+)$/i, lane: 'update' },
+  { regex: /^Update:\s*([^\s]+)\s+(?:version|to)\s+(.+)$/i, lane: 'update' },
+  { regex: /^Add\s+([^\s]+)\s+version\s+(.+)$/i, lane: 'newpkg' },
+  { regex: /^Remove(?:\s+version)?:\s*([^\s]+)(?:\s+version\s+(.+))?$/i, lane: 'removal' },
+  { regex: /^Automatic deletion of\s+([^\s]+)\s+(.+)$/i, lane: 'removal' },
+  { regex: /^([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_+-]+)+)\s+version\s+([^\s]+)$/i },
+  { regex: /^\[?([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_+-]+)+)\]?\s*[:\-–]\s*v?([0-9][^\s]*)$/i }
+];
+
+export function parsePrTitleAndPaths(title: string, filePaths?: string[]): ParsedPrTarget {
+  const trimmed = title.trim();
+
+  for (const { regex, lane } of TITLE_PATTERNS) {
+    const match = trimmed.match(regex);
+    if (match && match[1]?.includes('.')) {
+      return {
+        packageId: match[1].trim(),
+        targetVersion: match[2] ? match[2].trim() : null,
+        inferredLane: lane ?? 'update'
+      };
+    }
+  }
+
+  if (filePaths && filePaths.length > 0) {
+    for (const filePath of filePaths) {
+      if (!filePath.startsWith('manifests/') || !/\.ya?ml$/i.test(filePath)) continue;
+      const parts = filePath.split('/');
+      if (parts.length >= 5) {
+        const fileName = parts[parts.length - 1];
+        const versionSegment = parts[parts.length - 2];
+        const pkgFromFile = fileName
+          .replace(/\.(?:installer|version|locale\.[A-Za-z0-9-]+)\.ya?ml$/i, '')
+          .replace(/\.ya?ml$/i, '');
+        if (pkgFromFile.includes('.')) {
+          return {
+            packageId: pkgFromFile,
+            targetVersion: versionSegment || null,
+            inferredLane: 'update'
+          };
+        }
+        const dirPkg = parts.slice(2, parts.length - 2).join('.');
+        if (dirPkg.includes('.')) {
+          return {
+            packageId: dirPkg,
+            targetVersion: versionSegment || null,
+            inferredLane: 'update'
+          };
+        }
+      }
+    }
+  }
+
+  const tokenMatch = trimmed.match(/\b([A-Za-z0-9][A-Za-z0-9_-]*\.[A-Za-z0-9._-]+)\b/);
+  const verMatch = trimmed.match(/\bv?(\d+\.\d+(?:\.[A-Za-z0-9._-]+)?)\b/);
+
+  return {
+    packageId: tokenMatch ? tokenMatch[1] : 'Unknown.PRTitle',
+    targetVersion: verMatch ? verMatch[1] : null,
+    inferredLane: /^add\b|new\s+package/i.test(trimmed) ? 'newpkg' : 'update'
+  };
+}
+
+export function classifyPrLabels(
+  labels: string[],
+  title: string,
+  inferredLane: PrLane,
+  isMerged: boolean
+): { stage: PrStage; lane: PrLane; blockingReason: string | null } {
+  const set = new Set(labels);
+
+  let lane: PrLane = inferredLane;
+  if (set.has('New-Package') || /^new\s+package:/i.test(title)) {
+    lane = 'newpkg';
+  } else if (
+    set.has('Remove-Package') ||
+    set.has('Highest-Version-Removal') ||
+    /^(?:remove|delete|automatic deletion)/i.test(title)
+  ) {
+    lane = 'removal';
+  } else if (set.has('New-Manifest') && lane !== 'newpkg') {
+    lane = 'update';
+  }
+
+  if (isMerged) {
+    return { stage: 'publishing', lane, blockingReason: null };
+  }
+
+  let blockingReason: string | null = null;
+
+  if (set.has('Error-Hash-Mismatch') || set.has('Installer-Hash-Mismatch')) {
+    blockingReason = '安装包 SHA256 哈希与上游下载文件不一致 (Error-Hash-Mismatch)';
+  } else if (set.has('Validation-404-Error')) {
+    blockingReason = '安装包下载链接返回 404 Not Found (Validation-404-Error)';
+  } else if (set.has('Validation-Defender-Error') || set.has('Validation-SmartScreen-Error')) {
+    blockingReason = '触发 Defender / SmartScreen 安全信誉告警，需人工豁免或申诉';
+  } else if (
+    set.has('Binary-Validation-Error') ||
+    set.has('Validation-Executable-Error') ||
+    set.has('Validation-Unattended-Failed')
+  ) {
+    blockingReason = '沙箱静默安装测试失败 (Binary / Unattended Validation Error)';
+  } else if (set.has('Manifest-Validation-Error') || set.has('Manifest-Version-Deprecated')) {
+    blockingReason = 'YAML 清单格式校验失败或使用了已废弃的 Schema 版本';
+  } else if (set.has('Validation-Domain') && !set.has('Waived-Validation-Domain')) {
+    blockingReason = '下载源域名变更，待核验官方域名归属 (Validation-Domain)';
+  } else if (set.has('Needs-CLA')) {
+    blockingReason = '提交者尚未签署微软贡献者许可协议 (Needs-CLA)';
+  } else if (set.has('Possible-Duplicate')) {
+    blockingReason = '疑似与现有在途 PR 或已收录软件包重复 (Possible-Duplicate)';
+  } else if (set.has('Blocking-Issue') || set.has('Needs-Author-Feedback')) {
+    blockingReason = '存在阻塞项，等待作者补充反馈或修改提交 (Needs-Author-Feedback)';
+  } else {
+    const genericErr = labels.find((l) => /Error$|Failed$/i.test(l));
+    if (genericErr) {
+      blockingReason = `自动化流水线检测异常 (${genericErr})`;
+    }
+  }
+
+  if (blockingReason) {
+    return { stage: 'blocked', lane, blockingReason };
+  }
+
+  if (set.has('Moderator-Approved')) {
+    return { stage: 'publishing', lane, blockingReason: null };
+  }
+
+  if (set.has('Validation-Completed') || set.has('Azure-Pipeline-Passed')) {
+    return { stage: 'moderator', lane, blockingReason: null };
+  }
+
+  return { stage: 'validating', lane, blockingReason: null };
+}
+
+export function inferPackageCategory(id: string, name: string, tags: string[]): PackageCategory {
+  const haystack = `${id} ${name} ${tags.join(' ')}`.toLowerCase();
+
+  if (
+    /\b(git|sdk|cli|ide|code|compiler|python|node|nodejs|rust|golang|java|dotnet|docker|kubernetes|k8s|terminal|shell|vim|neovim|vscode|cursor|jetbrains|adb|postman|database|sql|postgres|redis|api|devtools|developer|programming)\b/.test(
+      haystack
+    )
+  ) {
+    return 'dev';
+  }
+
+  if (
+    /\b(note|notes|markdown|office|pdf|document|obsidian|notion|logseq|todo|calendar|mail|email|chat|slack|discord|teams|zoom|writing|ebook|calibre|productivity|anki|mindmap)\b/.test(
+      haystack
+    )
+  ) {
+    return 'productivity';
+  }
+
+  if (
+    /\b(video|audio|music|media|player|vlc|obs|ffmpeg|spotify|photo|image|blender|gimp|krita|inkscape|davinci|design|font|streaming|recorder|camera)\b/.test(
+      haystack
+    )
+  ) {
+    return 'media';
+  }
+
+  if (
+    /\b(zip|7zip|archive|browser|chrome|firefox|edge|brave|zen|vpn|proxy|network|ssh|ftp|system|powertoys|driver|clean|monitor|cpu|gpu|disk|backup|password|bitwarden|keepass|security|antivirus|utility|utilities|launcher|clipboard|screenshot)\b/.test(
+      haystack
+    )
+  ) {
+    return 'utility';
+  }
+
+  return 'other';
+}
+
+export function computePercentile(values: number[], percentile: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((percentile / 100) * sorted.length)));
+  return Math.round(sorted[idx]);
+}
+
+export function assignFifoRanksAndEtas(
+  items: InflightPrItem[],
+  updateHourlyRate: number,
+  newPkgHourlyRate: number
+): InflightPrItem[] {
+  const safeUpdateRate = Math.max(1.5, updateHourlyRate);
+  const safeNewPkgRate = Math.max(0.25, newPkgHourlyRate);
+
+  const moderatorUpdates = items
+    .filter((i) => i.stage === 'moderator' && i.lane !== 'newpkg')
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  const moderatorNewPkgs = items
+    .filter((i) => i.stage === 'moderator' && i.lane === 'newpkg')
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  const validatingTotal = items.filter((i) => i.stage === 'validating').length;
+  const publishingTotal = items.filter((i) => i.stage === 'publishing').length;
+  const blockedTotal = items.filter((i) => i.stage === 'blocked').length;
+
+  const rankMap = new Map<number, { rank: number | null; total: number; eta: number | null }>();
+
+  moderatorUpdates.forEach((item, idx) => {
+    const rank = idx + 1;
+    const etaMins = Math.max(8, Math.round((rank / safeUpdateRate) * 60));
+    rankMap.set(item.prNumber, {
+      rank,
+      total: moderatorUpdates.length,
+      eta: etaMins
+    });
+  });
+
+  moderatorNewPkgs.forEach((item, idx) => {
+    const rank = idx + 1;
+    const etaMins = Math.max(30, Math.round((rank / safeNewPkgRate) * 60));
+    rankMap.set(item.prNumber, {
+      rank,
+      total: moderatorNewPkgs.length,
+      eta: etaMins
+    });
+  });
+
+  return items.map((item) => {
+    const modInfo = rankMap.get(item.prNumber);
+    if (modInfo) {
+      return {
+        ...item,
+        queueRank: modInfo.rank,
+        laneTotal: modInfo.total,
+        estimatedWaitMinutes: modInfo.eta
+      };
+    }
+    if (item.stage === 'validating') {
+      const elapsedMins = Math.max(0, Math.round((Date.now() - Date.parse(item.createdAt)) / 60000));
+      return {
+        ...item,
+        queueRank: null,
+        laneTotal: validatingTotal,
+        estimatedWaitMinutes: Math.max(3, 12 - Math.min(9, elapsedMins))
+      };
+    }
+    if (item.stage === 'publishing') {
+      return {
+        ...item,
+        queueRank: null,
+        laneTotal: publishingTotal,
+        estimatedWaitMinutes: 15
+      };
+    }
+    return {
+      ...item,
+      queueRank: null,
+      laneTotal: blockedTotal,
+      estimatedWaitMinutes: null
+    };
+  });
+}
+
+export function buildManifestBaseUrl(repo: string, packageId: string, version: string): string {
+  const firstLetter = packageId.charAt(0).toLowerCase();
+  const segments = packageId.split('.').map((s) => encodeURIComponent(s)).join('/');
+  return `https://raw.githubusercontent.com/${repo}/master/manifests/${firstLetter}/${segments}/${encodeURIComponent(version)}`;
+}
