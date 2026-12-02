@@ -9,6 +9,17 @@
       "includeFiles": "data/**"
     }
   },
+  "headers": [
+    {
+      "source": "/",
+      "headers": [
+        {
+          "key": "Link",
+          "value": "</llms.txt>; rel=\"describedby\"; type=\"text/markdown\", </openapi.json>; rel=\"service-desc\"; type=\"application/vnd.oai.openapi+json\""
+        }
+      ]
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/(.*)",
@@ -31,8 +42,36 @@
       "destination": "/api/index?__path=sitemap.xml"
     },
     {
+      "source": "/sitemaps/(.*)",
+      "destination": "/api/index?__path=sitemaps/$1"
+    },
+    {
+      "source": "/llms.txt",
+      "destination": "/api/index?__path=llms.txt"
+    },
+    {
+      "source": "/llms-full.txt",
+      "destination": "/api/index?__path=llms-full.txt"
+    },
+    {
+      "source": "/openapi.json",
+      "destination": "/api/index?__path=openapi.json"
+    },
+    {
+      "source": "/.well-known/api-catalog",
+      "destination": "/api/index?__path=well-known/api-catalog"
+    },
+    {
       "source": "/robots.txt",
       "destination": "/api/index?__path=robots.txt"
+    },
+    {
+      "source": "/index.md",
+      "destination": "/api/index?__path=seo&__route=/index.md"
+    },
+    {
+      "source": "/queue.md",
+      "destination": "/api/index?__path=seo&__route=/queue.md"
     },
     {
       "source": "/p/(.*)",

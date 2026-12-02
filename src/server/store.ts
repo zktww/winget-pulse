@@ -1301,29 +1301,58 @@ export async function getPackagesBatch(ids: string[]): Promise<PackageSummary[]>
   return results;
 }
 
-export async function getSitemapEntries(limit = 5000): Promise<{
-  packageIds: string[];
+export async function getSitemapShardMeta(shardSize = 5000): Promise<{
+  totalPackages: number;
+  shardCount: number;
   prNumbers: number[];
   syncedAt: string;
 }> {
   const cat = await ensureCatalogReady();
-  const rows = cat.db
-    .prepare(
-      `SELECT id FROM packages
-       ORDER BY CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END, id ASC
-       LIMIT ?`
-    )
-    .all(Math.min(10000, Math.max(100, limit))) as Array<{ id: string }>;
-
   const prNumbers = prSnapshotState
-    ? prSnapshotState.inflightPrs.slice(0, 150).map((p) => p.prNumber)
+    ? prSnapshotState.inflightPrs.slice(0, 200).map((p) => p.prNumber)
     : [482214];
-
   return {
-    packageIds: rows.map((r) => r.id),
+    totalPackages: cat.totalPackages,
+    shardCount: Math.max(1, Math.ceil(cat.totalPackages / shardSize)),
     prNumbers,
     syncedAt: prSnapshotState?.syncedAt ?? new Date().toISOString()
   };
+}
+
+export async function getSitemapPackageSlice(
+  offset: number,
+  limit = 5000
+): Promise<{ ids: string[]; syncedAt: string }> {
+  const cat = await ensureCatalogReady();
+  const rows = cat.db
+    .prepare(`SELECT id FROM packages ORDER BY id ASC LIMIT ? OFFSET ?`)
+    .all(Math.min(10000, Math.max(1, limit)), Math.max(0, offset)) as Array<{ id: string }>;
+  return {
+    ids: rows.map((r) => r.id),
+    syncedAt: prSnapshotState?.syncedAt ?? new Date().toISOString()
+  };
+}
+
+export async function getPopularPackagesFast(limit = 16): Promise<PackageSummary[]> {
+  const curatedIds = [
+    'Microsoft.VisualStudioCode',
+    'Git.Git',
+    'Obsidian.Obsidian',
+    'Microsoft.PowerToys',
+    '7zip.7zip',
+    'Microsoft.WindowsTerminal',
+    'Google.Chrome',
+    'Mozilla.Firefox',
+    'VideoLAN.VLC',
+    'voidtools.Everything',
+    'OpenJS.NodeJS.LTS',
+    'Python.Python.3.13',
+    'Docker.DockerDesktop',
+    'BlenderFoundation.Blender',
+    'OBSProject.OBSStudio',
+    'Figma.Figma'
+  ].slice(0, limit);
+  return getPackagesBatch(curatedIds);
 }
 
 export async function getOverviewData(): Promise<OverviewResponse> {

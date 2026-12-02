@@ -8,6 +8,16 @@
       name="description"
       content="WinGet 软件库 + PR 审核进度一站看清：检索 16,600+ 官方软件、导出 .winget 批量装机单、实时查询 microsoft/winget-pkgs 排队位次与上线时间。"
     />
+    <link rel="canonical" href="https://winget.zktww.cn/" />
+    <link rel="alternate" hreflang="zh-CN" href="https://winget.zktww.cn/?lang=zh" />
+    <link rel="alternate" hreflang="en" href="https://winget.zktww.cn/?lang=en" />
+    <link rel="alternate" hreflang="x-default" href="https://winget.zktww.cn/" />
+    <link
+      rel="alternate"
+      type="text/markdown"
+      href="https://winget.zktww.cn/llms.txt"
+      title="LLM Documentation"
+    />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link
       rel="icon"
@@ -27,6 +37,9 @@
     <link rel="manifest" href="/site.webmanifest" />
     <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#051026" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="WinGet Pulse" />
+    <meta property="og:url" content="https://winget.zktww.cn/" />
     <meta property="og:title" content="WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度" />
     <meta
       property="og:description"
@@ -34,6 +47,49 @@
     />
     <meta property="og:image" content="https://winget.zktww.cn/og-banner.png" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://winget.zktww.cn/#website",
+            "url": "https://winget.zktww.cn/",
+            "name": "WinGet Pulse",
+            "description": "Windows Package Manager (winget) full software catalog explorer, .winget DSC script builder, and live microsoft/winget-pkgs PR FIFO queue tracker.",
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": {
+                "@type": "EntryPoint",
+                "urlTemplate": "https://winget.zktww.cn/packages?q={search_term_string}"
+              },
+              "query-input": "required name=search_term_string"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "提交到 microsoft/winget-pkgs 的 PR 一般需要多久合并上线？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "老包版本更新（New-Manifest 快车道）通过 Azure 自动验证后中位耗时约 1～2 小时；首次提交的新软件包（New-Package 慢车道）需人工复核，当前按先进先出（FIFO）排队通常需要约 9～27 天。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "如何批量生成 Windows 软件一键装机脚本（.winget DSC / PowerShell）？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "访问 https://winget.zktww.cn/pack 勾选常用软件，即可一键导出声明式 setup.winget、PowerShell (.ps1) 或 CMD (.bat) 批量安装脚本并生成分享链接。"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
     <script>
       try {
         var t = localStorage.getItem('wp-theme');
@@ -44,7 +100,24 @@
     </script>
   </head>
   <body class="antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <main style="opacity:0;pointer-events:none;position:absolute;width:1px;height:1px;overflow:hidden">
+        <h1>WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度</h1>
+        <p>实时检索 16,600+ 款微软官方 Windows Package Manager (winget) 软件、生成可分享 .winget DSC 批量装机单，并查询 microsoft/winget-pkgs PR 排队位次与预计上线时间。</p>
+        <nav>
+          <a href="/packages">全量软件库</a> ·
+          <a href="/queue">PR 队列雷达</a> ·
+          <a href="/pack">批量装机清单</a> ·
+          <a href="/p/Obsidian.Obsidian">Obsidian</a> ·
+          <a href="/p/Microsoft.VisualStudioCode">Visual Studio Code</a> ·
+          <a href="/p/Git.Git">Git</a> ·
+          <a href="/p/Microsoft.PowerToys">PowerToys</a> ·
+          <a href="/p/7zip.7zip">7-Zip</a> ·
+          <a href="/pr/482214">PR #482214</a> ·
+          <a href="/llms.txt">LLM Documentation</a>
+        </nav>
+      </main>
+    </div>
     <script type="module" src="/src/client/main.tsx"></script>
   </body>
 </html>

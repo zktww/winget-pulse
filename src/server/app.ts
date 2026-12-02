@@ -13,10 +13,24 @@ import {
   searchUnified
 } from './store.js';
 import { renderPackageOgSvg, renderPrBadgeSvg, renderPrOgSvg } from './svg-cards.js';
-import { renderRobotsTxt, renderSeoHtml, renderSitemapXml } from './seo.js';
+import {
+  renderApiCatalogJson,
+  renderCoreSitemapXml,
+  renderLlmsFullTxt,
+  renderLlmsTxt,
+  renderOpenApiJson,
+  renderPackageShardSitemapXml,
+  renderRobotsTxt,
+  renderRouteMarkdown,
+  renderSeoHtml,
+  renderSitemapIndexXml
+} from './seo.js';
 import { resolvePackageIcon } from './icon-service.js';
 
 export const app = new Hono();
+
+const DISCOVERY_LINK_HEADER =
+  '</llms.txt>; rel="describedby"; type="text/markdown", </openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json"';
 
 function safeMetric(name: string, value: number, attrs?: Record<string, string>): void {
   try {
@@ -57,12 +71,24 @@ app.onError((err, c) => {
 });
 
 app.get('/api/health', (c) => {
+  c.header('Link', DISCOVERY_LINK_HEADER);
   return c.json({
     ok: true,
     service: 'winget-pulse',
-    version: '2.0.0',
+    version: '2.1.0',
     runtime: `node-${process.versions.node}`,
     timestamp: new Date().toISOString()
+  });
+});
+
+app.get('/api/config', (c) => {
+  c.header('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+  return c.json({
+    gaMeasurementId: (
+      process.env.GA_MEASUREMENT_ID ||
+      process.env.VITE_GA_MEASUREMENT_ID ||
+      ''
+    ).trim()
   });
 });
 
@@ -71,6 +97,7 @@ app.get('/api/overview', async (c) => {
   const overview = await getOverviewData();
   safeMetric('pulse.api.overview_ms', Math.round(performance.now() - t0), { outcome: 'ok' });
   c.header('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+  c.header('Link', DISCOVERY_LINK_HEADER);
   return c.json(overview);
 });
 
@@ -244,8 +271,10 @@ async function handlePackageIcon(rawParam: string): Promise<Response> {
 app.get('/api/icon/:raw', (c) => handlePackageIcon(c.req.param('raw')));
 app.get('/icon/:raw', (c) => handlePackageIcon(c.req.param('raw')));
 
-async function handleSitemap(): Promise<Response> {
-  const xml = await renderSitemapXml();
+// ============ SITEMAPS, ROBOTS & GEO DISCOVERY ============
+
+async function handleSitemapIndex(): Promise<Response> {
+  const xml = await renderSitemapIndexXml();
   return new Response(xml, {
     status: 200,
     headers: {
@@ -255,8 +284,92 @@ async function handleSitemap(): Promise<Response> {
   });
 }
 
-app.get('/api/sitemap.xml', () => handleSitemap());
-app.get('/sitemap.xml', () => handleSitemap());
+app.get('/api/sitemap.xml', () => handleSitemapIndex());
+app.get('/sitemap.xml', () => handleSitemapIndex());
+
+async function handleSitemapShard(file: string): Promise<Response> {
+  if (file === 'core.xml') {
+    const xml = await renderCoreSitemapXml();
+    return new Response(xml, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/xml; charset=utf-8',
+        'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400'
+      }
+    });
+  }
+
+  const m = file.match(/^packages-(\d+)\.xml$/i);
+  if (m) {
+    const idx = Number(m[1]);
+    const xml = await renderPackageShardSitemapXml(idx);
+    if (xml) {
+      return new Response(xml, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Cache-Control': 'public, s-maxage=7200, stale-while-revalidate=86400'
+        }
+      });
+    }
+  }
+
+  return new Response('Sitemap shard not found', { status: 404 });
+}
+
+app.get('/api/sitemaps/:file', (c) => handleSitemapShard(c.req.param('file')));
+app.get('/sitemaps/:file', (c) => handleSitemapShard(c.req.param('file')));
+
+async function handleLlmsTxt(full: boolean): Promise<Response> {
+  const md = full ? await renderLlmsFullTxt() : await renderLlmsTxt();
+  return new Response(md, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/markdown; charset=utf-8',
+      'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=1800',
+      Link: DISCOVERY_LINK_HEADER
+    }
+  });
+}
+
+app.get('/api/llms.txt', () => handleLlmsTxt(false));
+app.get('/llms.txt', () => handleLlmsTxt(false));
+app.get('/api/llms-full.txt', () => handleLlmsTxt(true));
+app.get('/llms-full.txt', () => handleLlmsTxt(true));
+
+app.get('/api/openapi.json', () =>
+  Response.json(renderOpenApiJson(), {
+    headers: {
+      'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400'
+    }
+  })
+);
+app.get('/openapi.json', () =>
+  Response.json(renderOpenApiJson(), {
+    headers: {
+      'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400'
+    }
+  })
+);
+
+app.get('/api/well-known/api-catalog', () =>
+  new Response(JSON.stringify(renderApiCatalogJson()), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/linkset+json; charset=utf-8',
+      'Cache-Control': 'public, s-maxage=3600'
+    }
+  })
+);
+app.get('/.well-known/api-catalog', () =>
+  new Response(JSON.stringify(renderApiCatalogJson()), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/linkset+json; charset=utf-8',
+      'Cache-Control': 'public, s-maxage=3600'
+    }
+  })
+);
 
 app.get('/api/robots.txt', () =>
   new Response(renderRobotsTxt(), {
@@ -281,13 +394,33 @@ app.get('/api/seo', async (c) => {
   const reqUrl = new URL(c.req.url);
   const route = reqUrl.searchParams.get('__route') ?? '/';
   reqUrl.searchParams.delete('__route');
+
+  const accept = c.req.header('accept') ?? '';
+  const wantsMarkdown = /\.md$/i.test(route) || accept.includes('text/markdown');
+
+  if (wantsMarkdown) {
+    const md = await renderRouteMarkdown(route, reqUrl.searchParams);
+    safeMetric('pulse.geo_markdown', 1, { route_prefix: route.split('/')[1] || 'home' });
+    return new Response(md, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=600',
+        Vary: 'Accept',
+        Link: DISCOVERY_LINK_HEADER
+      }
+    });
+  }
+
   const { html, status } = await renderSeoHtml(route, reqUrl.searchParams);
   safeMetric('pulse.seo_render', 1, { route_prefix: route.split('/')[1] || 'home' });
   return new Response(html, {
     status,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=600'
+      'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=600',
+      Vary: 'Accept',
+      Link: DISCOVERY_LINK_HEADER
     }
   });
 });

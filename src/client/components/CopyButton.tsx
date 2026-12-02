@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Locale } from '../i18n';
+import { trackEvent } from '../lib/analytics';
 
 interface CopyButtonProps {
   text: string;
@@ -42,6 +43,9 @@ export function CopyButton({
       ta.remove();
     }
     setDone(true);
+    trackEvent('copy_text', {
+      snippet_prefix: text.slice(0, 32)
+    });
     onCopied?.(text);
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => setDone(false), 1600);

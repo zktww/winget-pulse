@@ -8,7 +8,8 @@ import {
   formatRelativeAgo,
   type Locale
 } from './i18n';
-import { useRouter } from './lib/router';
+import { trackEvent, trackPageView } from './lib/analytics';
+import { buildHref, useRouter } from './lib/router';
 import { AuthorProfileView } from './views/AuthorProfileView';
 import { HomeView, type WatchedPrEntry } from './views/HomeView';
 import { PackageDetailView } from './views/PackageDetailView';
@@ -165,14 +166,17 @@ export function App() {
       document.title =
         locale === 'zh' ? '批量装机清单 — WinGet Pulse' : 'Install Pack — WinGet Pulse';
     }
-  }, [route.name, locale]);
+    trackPageView(buildHref(route), document.title);
+  }, [route, locale]);
 
   const selectedPackSet = useMemo(() => new Set(selectedPack), [selectedPack]);
 
   const handleTogglePack = useCallback((id: string) => {
-    setSelectedPack((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedPack((prev) => {
+      const removing = prev.includes(id);
+      trackEvent(removing ? 'remove_from_pack' : 'add_to_pack', { package_id: id });
+      return removing ? prev.filter((x) => x !== id) : [...prev, id];
+    });
   }, []);
 
   const handleRemoveFromPack = useCallback((id: string) => {
