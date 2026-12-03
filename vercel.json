@@ -68,6 +68,21 @@
       "destination": "/api/index?__path=seo&__route=/"
     },
     {
+      "source": "/",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/markdown.*"
+        }
+      ],
+      "destination": "/api/index?__path=seo&__route=/"
+    },
+    {
+      "source": "/",
+      "destination": "/app-shell.html"
+    },
+    {
       "source": "/index.md",
       "destination": "/api/index?__path=seo&__route=/index.md"
     },
@@ -101,7 +116,7 @@
     },
     {
       "source": "/((?!api/|assets/).*)",
-      "destination": "/index.html"
+      "destination": "/app-shell.html"
     }
   ]
 }

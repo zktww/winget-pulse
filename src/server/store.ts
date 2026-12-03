@@ -968,7 +968,10 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     metric('pulse.pr_sync', 1, { outcome: 'success' });
     metric('pulse.pr_sync.duration_ms', Math.round(performance.now() - startedAt));
 
-    await cacheSet('pr-snapshot:v4', snapshot, 600);
+    await Promise.all([
+      cacheSet('pr-snapshot:v4', snapshot, 600),
+      cacheSet('pr-snapshot:backup:v4', snapshot, 86400)
+    ]);
     return snapshot;
   } catch (err) {
     metric('pulse.pr_sync', 1, { outcome: 'error' });
@@ -979,6 +982,11 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
       })
     );
     if (prSnapshotState) return prSnapshotState;
+    const backup = await cacheGet<PrSnapshot>('pr-snapshot:backup:v4');
+    if (backup && backup.globalCounts) {
+      prSnapshotState = backup;
+      return backup;
+    }
     throw err;
   }
 }

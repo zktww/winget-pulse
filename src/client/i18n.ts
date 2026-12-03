@@ -89,8 +89,9 @@ export function detectBrowserDefaultLocale(): Locale {
     if (qLang === 'zh' || qLang === 'zh-cn') return 'zh';
     const saved = localStorage.getItem('wp-lang');
     if (saved === 'en' || saved === 'zh') return saved;
-    const nav = (navigator.language || '').toLowerCase();
-    return nav.startsWith('zh') ? 'zh' : 'en';
+    // Keep clean canonical URLs in Chinese by default so en-US search crawlers (Googlebot WRS)
+    // do not overwrite Chinese canonical pages during client hydration.
+    return 'zh';
   } catch {
     return 'zh';
   }

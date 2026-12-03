@@ -31,6 +31,7 @@ function getHtmlShell(): string {
 
   const candidates = [
     path.join(resolveBundledDataDir(), 'index-shell.html'),
+    path.resolve(process.cwd(), 'dist/app-shell.html'),
     path.resolve(process.cwd(), 'dist/index.html')
   ];
 

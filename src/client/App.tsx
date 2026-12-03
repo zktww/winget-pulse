@@ -9,7 +9,7 @@ import {
   type Locale
 } from './i18n';
 import { trackEvent, trackPageView } from './lib/analytics';
-import { buildHref, useRouter } from './lib/router';
+import { buildHref, useRouter, withLocaleParam } from './lib/router';
 import { AuthorProfileView } from './views/AuthorProfileView';
 import { HomeView, type WatchedPrEntry } from './views/HomeView';
 import { PackageDetailView } from './views/PackageDetailView';
@@ -95,8 +95,36 @@ export function App() {
         // Ignore storage error
       }
       document.documentElement.lang = next === 'zh' ? 'zh-CN' : 'en';
+      const synced = withLocaleParam(
+        `${window.location.pathname}${window.location.search}`,
+        next
+      );
+      if (synced !== `${window.location.pathname}${window.location.search}`) {
+        window.history.replaceState(null, '', synced);
+      }
+      trackEvent('switch_locale', { locale: next });
       return next;
     });
+  }, []);
+
+  // Keep URL ?lang=en synchronized with active locale & browser Back/Forward
+  useEffect(() => {
+    document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
+    const current = `${window.location.pathname}${window.location.search}`;
+    const synced = withLocaleParam(current, locale);
+    if (synced !== current) {
+      window.history.replaceState(null, '', synced);
+    }
+  }, [locale]);
+
+  useEffect(() => {
+    const onPopLocale = () => {
+      const qLang = new URLSearchParams(window.location.search).get('lang')?.toLowerCase();
+      const next: Locale = qLang === 'en' ? 'en' : 'zh';
+      setLocale(next);
+    };
+    window.addEventListener('popstate', onPopLocale);
+    return () => window.removeEventListener('popstate', onPopLocale);
   }, []);
 
   const fetchOverview = useCallback(async (isManual = false) => {
@@ -166,7 +194,7 @@ export function App() {
       document.title =
         locale === 'zh' ? '批量装机清单 — WinGet Pulse' : 'Install Pack — WinGet Pulse';
     }
-    trackPageView(buildHref(route), document.title);
+    trackPageView(withLocaleParam(buildHref(route), locale), document.title);
   }, [route, locale]);
 
   const selectedPackSet = useMemo(() => new Set(selectedPack), [selectedPack]);

@@ -82,6 +82,17 @@ export function buildHref(route: RouteState): string {
   }
 }
 
+export function withLocaleParam(href: string, locale: 'zh' | 'en'): string {
+  const u = new URL(href, 'https://winget.zktww.cn');
+  if (locale === 'en') {
+    u.searchParams.set('lang', 'en');
+  } else {
+    u.searchParams.delete('lang');
+  }
+  const qs = u.searchParams.toString();
+  return qs ? `${u.pathname}?${qs}` : u.pathname;
+}
+
 export function useRouter() {
   const [route, setRoute] = useState<RouteState>(() =>
     parseCurrentRoute(window.location.pathname, window.location.search)
@@ -96,7 +107,16 @@ export function useRouter() {
   }, []);
 
   const navigate = useCallback((next: RouteState | string, opts?: { replace?: boolean }) => {
-    const targetUrl = typeof next === 'string' ? next : buildHref(next);
+    const rawTarget = typeof next === 'string' ? next : buildHref(next);
+    const parsedTarget = new URL(rawTarget, window.location.origin);
+    const explicitLang = parsedTarget.searchParams.get('lang')?.toLowerCase();
+    const currentLang =
+      new URLSearchParams(window.location.search).get('lang')?.toLowerCase() === 'en'
+        ? 'en'
+        : 'zh';
+    const effectiveLang: 'zh' | 'en' =
+      explicitLang === 'en' ? 'en' : explicitLang === 'zh' ? 'zh' : currentLang;
+    const targetUrl = withLocaleParam(rawTarget, effectiveLang);
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (targetUrl !== currentUrl) {
       if (opts?.replace) {

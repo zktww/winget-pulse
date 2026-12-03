@@ -1,7 +1,12 @@
 {
   "name": "winget-pulse",
   "version": "0.2.0",
-  "private": true,
+  "license": "MIT",
+  "homepage": "https://winget.zktww.cn",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zktww/winget-pulse.git"
+  },
   "description": "WinGet Pulse — Full-catalog package explorer & real-time microsoft/winget-pkgs PR queue radar (Vercel Fluid Compute)",
   "type": "module",
   "engines": {
@@ -12,7 +17,7 @@
     "dev:api": "tsx watch scripts/dev-api.ts",
     "dev:web": "vite",
     "prepare:catalog": "node scripts/prepare-catalog.mjs",
-    "build": "node scripts/prepare-catalog.mjs && tsc -b && vite build && node --input-type=module -e \"import fs from 'node:fs'; fs.copyFileSync('dist/index.html', 'data/index-shell.html');\"",
+    "build": "node scripts/prepare-catalog.mjs && tsc -b && vite build && node --input-type=module -e \"import fs from 'node:fs'; fs.copyFileSync('dist/index.html', 'data/index-shell.html'); fs.renameSync('dist/index.html', 'dist/app-shell.html');\"",
     "preview": "vite preview",
     "test": "vitest run"
   },

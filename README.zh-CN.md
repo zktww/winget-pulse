@@ -165,4 +165,4 @@ pnpm run build     # 更新软件索引 -> TypeScript 类型检查 -> Vite 生�
 
 ## 📄 许可与版权
 
-Private / All rights reserved © [zktww](https://github.com/zktww) · 线上访问：**[winget.zktww.cn](https://winget.zktww.cn)**
+基于 **[MIT License](./LICENSE)** 开源 © 2026 [zktww](https://github.com/zktww) · 线上访问：**[winget.zktww.cn](https://winget.zktww.cn)**

@@ -207,4 +207,4 @@ winget-pulse/
 
 ## 📄 License
 
-Private / All rights reserved © [zktww](https://github.com/zktww). Live at **[winget.zktww.cn](https://winget.zktww.cn)**.
+Released under the **[MIT License](./LICENSE)** © 2026 [zktww](https://github.com/zktww). Live at **[winget.zktww.cn](https://winget.zktww.cn)**.
