@@ -130,7 +130,7 @@ export function App() {
   const fetchOverview = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
     try {
-      const res = await fetch('/api/overview');
+      const res = await fetch(isManual ? '/api/overview?refresh=1' : '/api/overview');
       if (!res.ok) throw new Error('Overview failed');
       const json = (await res.json()) as OverviewResponse;
       setOverview(json);

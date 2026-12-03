@@ -32,6 +32,14 @@ export const app = new Hono();
 const DISCOVERY_LINK_HEADER =
   '</llms.txt>; rel="describedby"; type="text/markdown", </openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json"';
 
+// 3-Tier Global Edge Caching Profiles
+const CATALOG_CDN_CACHE = 'public, s-maxage=1800, stale-while-revalidate=21600';
+const CATALOG_BROWSER_CACHE = 'public, max-age=60, stale-while-revalidate=300';
+const REALTIME_CDN_CACHE = 'public, s-maxage=60, stale-while-revalidate=300';
+const REALTIME_BROWSER_CACHE = 'public, max-age=15, stale-while-revalidate=60';
+const BADGE_CDN_CACHE = 'public, s-maxage=60, stale-while-revalidate=180';
+const BADGE_BROWSER_CACHE = 'public, max-age=60, must-revalidate';
+
 function safeMetric(name: string, value: number, attrs?: Record<string, string>): void {
   try {
     metric(name, value, attrs);
@@ -95,7 +103,12 @@ app.get('/api/overview', async (c) => {
   const t0 = performance.now();
   const overview = await getOverviewData();
   safeMetric('pulse.api.overview_ms', Math.round(performance.now() - t0), { outcome: 'ok' });
-  c.header('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+  if (c.req.query('refresh') === '1') {
+    c.header('Cache-Control', 'no-store');
+  } else {
+    c.header('CDN-Cache-Control', REALTIME_CDN_CACHE);
+    c.header('Cache-Control', REALTIME_BROWSER_CACHE);
+  }
   c.header('Link', DISCOVERY_LINK_HEADER);
   return c.json(overview);
 });
@@ -105,7 +118,9 @@ app.get('/api/search', async (c) => {
   const limit = Number(c.req.query('limit') ?? '16');
   const result = await searchUnified(q, Number.isFinite(limit) ? limit : 16);
   safeMetric('pulse.api.search', 1, { intent: result.intent });
-  c.header('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+  const isCatalogIntent = result.intent === 'package' && result.prs.length === 0;
+  c.header('CDN-Cache-Control', isCatalogIntent ? CATALOG_CDN_CACHE : REALTIME_CDN_CACHE);
+  c.header('Cache-Control', isCatalogIntent ? CATALOG_BROWSER_CACHE : REALTIME_BROWSER_CACHE);
   return c.json(result);
 });
 
@@ -124,7 +139,8 @@ app.get('/api/queue', async (c) => {
     perPage: Number.isFinite(perPage) ? perPage : 20
   });
   safeMetric('pulse.api.queue', 1, { filter });
-  c.header('Cache-Control', 'public, s-maxage=45, stale-while-revalidate=180');
+  c.header('CDN-Cache-Control', REALTIME_CDN_CACHE);
+  c.header('Cache-Control', REALTIME_BROWSER_CACHE);
   return c.json(result);
 });
 
@@ -135,7 +151,8 @@ app.get('/api/packages/batch', async (c) => {
     .map((s) => s.trim())
     .filter(Boolean);
   const items = await getPackagesBatch(ids);
-  c.header('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=600');
+  c.header('CDN-Cache-Control', CATALOG_CDN_CACHE);
+  c.header('Cache-Control', CATALOG_BROWSER_CACHE);
   return c.json({ items });
 });
 
@@ -153,7 +170,9 @@ app.get('/api/packages', async (c) => {
     limit: Number.isFinite(limit) ? limit : 24,
     offset: Number.isFinite(offset) ? offset : 0
   });
-  c.header('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+  const isRealtimeMode = mode === 'inflight' || mode === 'unlisted';
+  c.header('CDN-Cache-Control', isRealtimeMode ? REALTIME_CDN_CACHE : CATALOG_CDN_CACHE);
+  c.header('Cache-Control', isRealtimeMode ? REALTIME_BROWSER_CACHE : CATALOG_BROWSER_CACHE);
   return c.json(result);
 });
 
@@ -165,7 +184,9 @@ app.get('/api/packages/:id', async (c) => {
     return c.json({ error: 'Package not found' }, 404);
   }
   safeMetric('pulse.api.package_detail', 1, { outcome: 'ok' });
-  c.header('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+  const hasInflight = detail.inflightPrs.length > 0;
+  c.header('CDN-Cache-Control', hasInflight ? REALTIME_CDN_CACHE : CATALOG_CDN_CACHE);
+  c.header('Cache-Control', hasInflight ? REALTIME_BROWSER_CACHE : CATALOG_BROWSER_CACHE);
   return c.json(detail);
 });
 
@@ -181,7 +202,8 @@ app.get('/api/prs/:num', async (c) => {
     return c.json({ error: 'PR not found in active or recent queue' }, 404);
   }
   safeMetric('pulse.api.pr_detail', 1, { outcome: 'ok', lane: diagnosis.pr.lane });
-  c.header('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+  c.header('CDN-Cache-Control', REALTIME_CDN_CACHE);
+  c.header('Cache-Control', REALTIME_BROWSER_CACHE);
   return c.json(diagnosis);
 });
 
@@ -189,7 +211,8 @@ app.get('/api/author/:handle', async (c) => {
   const handle = c.req.param('handle');
   const profile = await getAuthorProfile(handle);
   safeMetric('pulse.api.author_profile', 1, { outcome: 'ok' });
-  c.header('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+  c.header('CDN-Cache-Control', REALTIME_CDN_CACHE);
+  c.header('Cache-Control', REALTIME_BROWSER_CACHE);
   return c.json(profile);
 });
 
@@ -208,7 +231,8 @@ async function handlePrBadge(rawParam: string): Promise<Response> {
     status: 200,
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
-      'Cache-Control': 'public, max-age=120, s-maxage=300, stale-while-revalidate=600'
+      'CDN-Cache-Control': BADGE_CDN_CACHE,
+      'Cache-Control': BADGE_BROWSER_CACHE
     }
   });
 }
@@ -224,7 +248,8 @@ async function handlePrOg(rawParam: string): Promise<Response> {
     status: 200,
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
-      'Cache-Control': 'public, max-age=120, s-maxage=300, stale-while-revalidate=600'
+      'CDN-Cache-Control': BADGE_CDN_CACHE,
+      'Cache-Control': BADGE_BROWSER_CACHE
     }
   });
 }
@@ -239,7 +264,8 @@ async function handlePackageOg(rawParam: string): Promise<Response> {
     status: 200,
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
-      'Cache-Control': 'public, max-age=300, s-maxage=900, stale-while-revalidate=3600'
+      'CDN-Cache-Control': CATALOG_CDN_CACHE,
+      'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600'
     }
   });
 }
@@ -254,7 +280,8 @@ async function handlePackageIcon(rawParam: string): Promise<Response> {
     return new Response(null, {
       status: 404,
       headers: {
-        'Cache-Control': 'public, max-age=1800, s-maxage=3600'
+        'CDN-Cache-Control': 'public, s-maxage=3600',
+        'Cache-Control': 'public, max-age=1800'
       }
     });
   }
@@ -262,7 +289,8 @@ async function handlePackageIcon(rawParam: string): Promise<Response> {
     status: 200,
     headers: {
       'Content-Type': icon.contentType,
-      'Cache-Control': 'public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400'
+      'CDN-Cache-Control': 'public, s-maxage=2592000, stale-while-revalidate=86400',
+      'Cache-Control': 'public, max-age=604800, stale-while-revalidate=86400'
     }
   });
 }
@@ -394,6 +422,11 @@ app.get('/api/seo', async (c) => {
   const route = reqUrl.searchParams.get('__route') ?? '/';
   reqUrl.searchParams.delete('__route');
 
+  const cleanRoute = route.replace(/\.md$/i, '');
+  const isCatalogRoute =
+    cleanRoute.startsWith('/p/') || cleanRoute === '/packages' || cleanRoute === '/pack';
+  const cdnCache = isCatalogRoute ? CATALOG_CDN_CACHE : REALTIME_CDN_CACHE;
+
   const accept = c.req.header('accept') ?? '';
   const wantsMarkdown = /\.md$/i.test(route) || accept.includes('text/markdown');
 
@@ -404,7 +437,8 @@ app.get('/api/seo', async (c) => {
       status: 200,
       headers: {
         'Content-Type': 'text/markdown; charset=utf-8',
-        'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=600',
+        'CDN-Cache-Control': cdnCache,
+        'Cache-Control': 'public, max-age=0, must-revalidate',
         Vary: 'Accept',
         Link: DISCOVERY_LINK_HEADER
       }
@@ -417,7 +451,8 @@ app.get('/api/seo', async (c) => {
     status,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=600',
+      'CDN-Cache-Control': cdnCache,
+      'Cache-Control': 'public, max-age=0, must-revalidate',
       Vary: 'Accept',
       Link: DISCOVERY_LINK_HEADER
     }
