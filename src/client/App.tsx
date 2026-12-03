@@ -487,12 +487,12 @@ export function App() {
         </span>
         <div className="flex items-center gap-4 mono">
           <a
-            href="/sitemap.xml"
+            href="https://github.com/zktww/winget-pulse"
             target="_blank"
             rel="noreferrer"
             className="hover:underline"
           >
-            Sitemap
+            GitHub ↗
           </a>
           <a
             href="https://github.com/microsoft/winget-pkgs/pulls"

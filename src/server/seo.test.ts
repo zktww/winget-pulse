@@ -36,7 +36,7 @@ function parseSeoSignals(html: string) {
 
 describe('renderSeoHtml canonical & hreflang deduplication', () => {
   beforeEach(() => {
-    process.env.GA_MEASUREMENT_ID = 'G-W8HB0516C6';
+    process.env.GA_MEASUREMENT_ID = 'G-TEST000000';
     process.env.GSC_VERIFICATION_CODE = 'test-verification-token';
     resetHtmlShellCacheForTests();
   });

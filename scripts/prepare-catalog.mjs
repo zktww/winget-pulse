@@ -6,7 +6,7 @@ import { unzipSync } from 'fflate';
 
 const CDN_URL =
   process.env.WINGET_CDN_MSIX_URL || 'https://cdn.winget.microsoft.com/cache/source2.msix';
-const SITE_ORIGIN = 'https://winget.zktww.cn';
+const SITE_ORIGIN = (process.env.SITE_ORIGIN || 'https://winget.zktww.cn').replace(/\/+$/, '');
 const SITEMAP_SHARD_SIZE = 5000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const PUBLIC_DIR = path.resolve(process.cwd(), 'public');

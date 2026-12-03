@@ -42,8 +42,7 @@ function safeMetric(name: string, value: number, attrs?: Record<string, string>)
 
 async function verifyAdminKey(provided: string | undefined): Promise<boolean> {
   const expected = (process.env.SYNC_ADMIN_KEY ?? '').trim();
-  if (!expected) return true;
-  if (!provided) return false;
+  if (!expected || !provided) return false;
   const encoder = new TextEncoder();
   const [hashA, hashB] = await Promise.all([
     crypto.subtle.digest('SHA-256', encoder.encode(provided)),

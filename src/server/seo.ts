@@ -12,7 +12,7 @@ import {
 } from './store.js';
 import { formatEtaRangeZh } from './svg-cards.js';
 
-const SITE_ORIGIN = 'https://winget.zktww.cn';
+const SITE_ORIGIN = (process.env.SITE_ORIGIN || 'https://winget.zktww.cn').replace(/\/+$/, '');
 const SITEMAP_SHARD_SIZE = 5000;
 
 function escHtml(raw: string | number | null | undefined): string {
