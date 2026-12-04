@@ -30,7 +30,7 @@ function parseSeoSignals(html: string) {
     ogUrls: extractTagHrefs(html, /<meta\s+property="og:url"\s+content="([^"]+)"\s*\/?>/gi),
     jsonLdCount: (html.match(/<script\s+type="application\/ld\+json">/gi) ?? []).length,
     gtagCount: (html.match(/googletagmanager\.com\/gtag\/js/gi) ?? []).length,
-    h1s: extractTagHrefs(html, /<h1>([\s\S]*?)<\/h1>/gi)
+    h1s: extractTagHrefs(html, /<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)
   };
 }
 
@@ -56,6 +56,10 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     expect(s.gtagCount).toBe(1);
     expect(s.h1s).toHaveLength(1);
     expect(s.h1s[0]).toContain('Git.Git');
+    expect(html).not.toContain('opacity:0');
+    expect(html).not.toContain('width:1px');
+    expect(html).toContain('"applicationCategory":"DeveloperApplication"');
+    expect(html).toContain('/p/');
   });
 
   it('emits self-referencing English canonical on /p/Git.Git?lang=en and consolidates ?lang=zh', async () => {

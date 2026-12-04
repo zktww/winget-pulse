@@ -4,6 +4,7 @@ import { type Locale } from '../i18n';
 import { AppAvatar } from '../components/AppAvatar';
 import { CopyButton } from '../components/CopyButton';
 import { PaginationBar } from '../components/PaginationBar';
+import { SpaLink } from '../components/SpaLink';
 import { InflightStatusPill } from '../components/StatusPill';
 import type { RouteState } from '../lib/router';
 
@@ -187,7 +188,13 @@ export function PackagesCatalogView({
                   style={{ background: 'var(--s1)' }}
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
+                    <SpaLink
+                      to={{ name: 'package', id: pkg.id }}
+                      locale={locale}
+                      onNavigate={onNavigate}
+                      stopPropagation
+                      className="flex items-center gap-3 min-w-0"
+                    >
                       <AppAvatar
                         id={pkg.id}
                         name={pkg.name}
@@ -200,7 +207,7 @@ export function PackagesCatalogView({
                           {pkg.id}
                         </div>
                       </div>
-                    </div>
+                    </SpaLink>
                     {pkg.inflight ? (
                       <InflightStatusPill pr={pkg.inflight} locale={locale} />
                     ) : pkg.latestVersion ? (
@@ -245,18 +252,17 @@ export function PackagesCatalogView({
                         </button>
                       </>
                     ) : pkg.inflight ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onNavigate({ name: 'pr', num: pkg.inflight!.prNumber });
-                        }}
-                        className="w-full h-8 px-3 rounded-xl text-[12px] font-semibold tint-warn cursor-pointer"
+                      <SpaLink
+                        to={{ name: 'pr', num: pkg.inflight.prNumber }}
+                        locale={locale}
+                        onNavigate={onNavigate}
+                        stopPropagation
+                        className="w-full h-8 px-3 rounded-xl text-[12px] font-semibold tint-warn cursor-pointer inline-flex items-center justify-center"
                       >
                         {locale === 'zh'
                           ? `查看新包 PR #${pkg.inflight.prNumber} 排队进度 →`
                           : `View PR #${pkg.inflight.prNumber} Queue Status →`}
-                      </button>
+                      </SpaLink>
                     ) : null}
                   </div>
                 </div>

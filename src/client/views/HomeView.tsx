@@ -8,6 +8,7 @@ import {
 } from '../i18n';
 import { CopyButton } from '../components/CopyButton';
 import { AppAvatar } from '../components/AppAvatar';
+import { SpaLink } from '../components/SpaLink';
 import type { RouteState } from '../lib/router';
 
 export interface WatchedPrEntry {
@@ -201,24 +202,26 @@ export function HomeView({
               {locale === 'zh' ? '热门：' : 'Popular:'}
             </span>
             {HOT_CHIPS.map((chip) => (
-              <button
+              <SpaLink
                 key={chip.label}
-                type="button"
-                onClick={() => onNavigate(chip.route)}
+                to={chip.route}
+                locale={locale}
+                onNavigate={onNavigate}
                 className={`px-2.5 py-1 rounded-full card-hover cursor-pointer ${chip.mono ? 'mono' : ''}`}
                 style={{ background: 'var(--s1)' }}
               >
                 {chip.label}
-              </button>
+              </SpaLink>
             ))}
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: 'packages' })}
+            <SpaLink
+              to={{ name: 'packages' }}
+              locale={locale}
+              onNavigate={onNavigate}
               className="px-2.5 py-1 rounded-full card-hover cursor-pointer font-medium"
               style={{ color: 'var(--brand)', background: 'var(--s1)' }}
             >
               {locale === 'zh' ? '全部软件库 →' : 'All Apps →'}
-            </button>
+            </SpaLink>
           </div>
         </div>
       </section>
@@ -234,10 +237,11 @@ export function HomeView({
               🔔 {locale === 'zh' ? '我关注的 PR：' : 'Watched PRs:'}
             </span>
             {watchedPrs.map((w) => (
-              <button
+              <SpaLink
                 key={w.prNumber}
-                type="button"
-                onClick={() => onNavigate({ name: 'pr', num: w.prNumber })}
+                to={{ name: 'pr', num: w.prNumber }}
+                locale={locale}
+                onNavigate={onNavigate}
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full card-hover cursor-pointer"
                 style={{ background: 'var(--s0)' }}
               >
@@ -250,7 +254,7 @@ export function HomeView({
                     #{w.lastRank.toLocaleString('en-US')}
                   </span>
                 ) : null}
-              </button>
+              </SpaLink>
             ))}
           </div>
         </section>
@@ -268,14 +272,15 @@ export function HomeView({
               <span>{locale === 'zh' ? '生态脉搏' : 'Ecosystem Pulse'}</span>
               <span className="mono text-[11px] px-1.5 py-0.5 rounded tint-ok">LIVE</span>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: 'queue' })}
+            <SpaLink
+              to={{ name: 'queue' }}
+              locale={locale}
+              onNavigate={onNavigate}
               className="text-[12px] font-semibold cursor-pointer hover:underline"
               style={{ color: 'var(--brand)' }}
             >
               {locale === 'zh' ? '查看队列雷达 →' : 'Open Queue Radar →'}
-            </button>
+            </SpaLink>
           </div>
 
           {loading && !overview ? (
@@ -420,10 +425,11 @@ export function HomeView({
             {loading && !overview
               ? [0, 1, 2, 3, 4].map((i) => <div key={i} className="h-10 rounded-xl skeleton" />)
               : (overview?.justPublished ?? []).slice(0, 6).map((item) => (
-                  <button
+                  <SpaLink
                     key={item.prNumber}
-                    type="button"
-                    onClick={() => onNavigate({ name: 'package', id: item.packageId })}
+                    to={{ name: 'package', id: item.packageId }}
+                    locale={locale}
+                    onNavigate={onNavigate}
                     className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl card-hover cursor-pointer text-left"
                     style={{ background: 'var(--s1)' }}
                   >
@@ -445,7 +451,7 @@ export function HomeView({
                     <span className="text-[11px] shrink-0" style={{ color: 'var(--muted)' }}>
                       {formatRelativeAgo(item.mergedAt, locale)}
                     </span>
-                  </button>
+                  </SpaLink>
                 ))}
           </div>
         </div>
@@ -467,10 +473,11 @@ export function HomeView({
             {loading && !overview
               ? [0, 1, 2, 3, 4].map((i) => <div key={i} className="h-10 rounded-xl skeleton" />)
               : (overview?.newlyAdded ?? []).slice(0, 6).map((item) => (
-                  <button
+                  <SpaLink
                     key={item.prNumber}
-                    type="button"
-                    onClick={() => onNavigate({ name: 'package', id: item.packageId })}
+                    to={{ name: 'package', id: item.packageId }}
+                    locale={locale}
+                    onNavigate={onNavigate}
                     className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl card-hover cursor-pointer text-left"
                     style={{ background: 'var(--s1)' }}
                   >
@@ -490,7 +497,7 @@ export function HomeView({
                     <span className="text-[11px] px-1.5 py-0.5 rounded tint-ok font-semibold shrink-0 mono">
                       NEW
                     </span>
-                  </button>
+                  </SpaLink>
                 ))}
             {overview && overview.newlyAdded.length === 0 ? (
               <div
@@ -511,23 +518,25 @@ export function HomeView({
             <h2 className="text-[14px] font-semibold">
               {locale === 'zh' ? '热门装机单' : 'Popular Setup Packs'}
             </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: 'pack', ids: [] })}
+            <SpaLink
+              to={{ name: 'pack', ids: [] }}
+              locale={locale}
+              onNavigate={onNavigate}
               className="text-[11px] cursor-pointer hover:underline"
               style={{ color: 'var(--brand)' }}
             >
               {locale === 'zh' ? '自定义生成 →' : 'Custom builder →'}
-            </button>
+            </SpaLink>
           </div>
 
           <div className="space-y-2.5">
             {PRESET_PACKS.map((preset) => (
-              <button
+              <SpaLink
                 key={preset.key}
-                type="button"
-                onClick={() => onSelectPresetPack(preset.ids)}
-                className="w-full text-left rounded-2xl p-4 card-hover cursor-pointer"
+                to={{ name: 'pack', ids: preset.ids }}
+                locale={locale}
+                onNavigate={() => onSelectPresetPack(preset.ids)}
+                className="block w-full text-left rounded-2xl p-4 card-hover cursor-pointer"
                 style={{ background: 'var(--s1)' }}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -541,7 +550,7 @@ export function HomeView({
                 <div className="mt-2 text-[12px] mono truncate" style={{ color: 'var(--muted)' }}>
                   {preset.summary}
                 </div>
-              </button>
+              </SpaLink>
             ))}
           </div>
         </div>

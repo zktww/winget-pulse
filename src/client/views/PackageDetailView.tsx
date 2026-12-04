@@ -9,6 +9,7 @@ import {
 } from '../i18n';
 import { AppAvatar } from '../components/AppAvatar';
 import { CopyButton } from '../components/CopyButton';
+import { SpaLink } from '../components/SpaLink';
 import { InflightStatusPill } from '../components/StatusPill';
 import type { RouteState } from '../lib/router';
 
@@ -157,25 +158,27 @@ export function PackageDetailView({
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
       {/* Breadcrumb */}
-      <div className="text-[12px] mb-5 flex flex-wrap items-center gap-1.5" style={{ color: 'var(--muted)' }}>
-        <button
-          type="button"
-          onClick={() => onNavigate({ name: 'home' })}
+      <nav aria-label="Breadcrumb" className="text-[12px] mb-5 flex flex-wrap items-center gap-1.5" style={{ color: 'var(--muted)' }}>
+        <SpaLink
+          to={{ name: 'home' }}
+          locale={locale}
+          onNavigate={onNavigate}
           className="cursor-pointer hover:underline"
         >
           {locale === 'zh' ? '首页' : 'Home'}
-        </button>
+        </SpaLink>
         <span>/</span>
-        <button
-          type="button"
-          onClick={() => onNavigate({ name: 'packages', category: pkg.category })}
+        <SpaLink
+          to={{ name: 'packages', category: pkg.category }}
+          locale={locale}
+          onNavigate={onNavigate}
           className="cursor-pointer hover:underline"
         >
           {categoryLabel(pkg.category, locale)}
-        </button>
+        </SpaLink>
         <span>/</span>
         <span className="mono truncate">{pkg.id}</span>
-      </div>
+      </nav>
 
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-start gap-5 sm:gap-6">
@@ -219,16 +222,17 @@ export function PackageDetailView({
             )}
 
             {activePr ? (
-              <button
-                type="button"
-                onClick={() => onNavigate({ name: 'pr', num: activePr.prNumber })}
+              <SpaLink
+                to={{ name: 'pr', num: activePr.prNumber }}
+                locale={locale}
+                onNavigate={onNavigate}
                 className="px-2.5 py-1 rounded-full text-[12px] font-medium tint-brand cursor-pointer hover:opacity-90"
               >
                 ⚡{' '}
                 {locale === 'zh'
                   ? `v${activePr.targetVersion ?? '?'} 审核中 · 预计 ${formatEtaRange(activePr, locale).full} →`
                   : `v${activePr.targetVersion ?? '?'} in review · ${formatEtaRange(activePr, locale).full} →`}
-              </button>
+              </SpaLink>
             ) : null}
 
             {avgWaitMinutes ? (
@@ -506,15 +510,16 @@ export function PackageDetailView({
             </span>
           ))}
           {pkg.tags.map((tag) => (
-            <button
+            <SpaLink
               key={`tag-${tag}`}
-              type="button"
-              onClick={() => onNavigate({ name: 'packages', q: tag })}
+              to={{ name: 'packages', q: tag }}
+              locale={locale}
+              onNavigate={onNavigate}
               className="px-2.5 py-1 rounded-lg text-[11px] mono cursor-pointer card-hover"
               style={{ background: 'var(--s1)', color: 'var(--muted)' }}
             >
               #{tag}
-            </button>
+            </SpaLink>
           ))}
         </div>
       ) : null}
@@ -529,10 +534,11 @@ export function PackageDetailView({
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
             {relatedPackages.map((rel) => (
-              <button
+              <SpaLink
                 key={rel.id}
-                type="button"
-                onClick={() => onNavigate({ name: 'package', id: rel.id })}
+                to={{ name: 'package', id: rel.id }}
+                locale={locale}
+                onNavigate={onNavigate}
                 className="rounded-2xl p-4 text-left card-hover cursor-pointer flex flex-col justify-between gap-2"
                 style={{ background: 'var(--s1)' }}
               >
@@ -550,7 +556,7 @@ export function PackageDetailView({
                     </div>
                   ) : null}
                 </div>
-              </button>
+              </SpaLink>
             ))}
           </div>
         </div>

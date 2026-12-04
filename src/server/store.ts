@@ -1363,6 +1363,71 @@ export async function getPopularPackagesFast(limit = 16): Promise<PackageSummary
   return getPackagesBatch(curatedIds);
 }
 
+export async function getRelatedPackagesFast(
+  pkgId: string,
+  publisher: string,
+  category: string,
+  limit = 8
+): Promise<PackageSummary[]> {
+  const cat = await ensureCatalogReady();
+  const samePubRows = cat.db
+    .prepare(`SELECT * FROM packages WHERE publisher = ? AND id != ? LIMIT ?`)
+    .all(publisher, pkgId, Math.min(4, limit)) as unknown as DbPackageRow[];
+  const seen = new Set<string>([pkgId, ...samePubRows.map((r) => r.id)]);
+  const remaining = Math.max(0, limit - samePubRows.length);
+  const sameCatRows =
+    remaining > 0
+      ? (cat.db
+          .prepare(`SELECT * FROM packages WHERE category = ? AND id != ? LIMIT ?`)
+          .all(category, pkgId, remaining + 6) as unknown as DbPackageRow[])
+      : [];
+
+  const merged: PackageSummary[] = samePubRows.map((r) => mapPackageRow(r, null));
+  for (const r of sameCatRows) {
+    if (merged.length >= limit) break;
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    merged.push(mapPackageRow(r, null));
+  }
+  return merged;
+}
+
+export async function getCatalogHubSliceFast(
+  category?: string | null,
+  limit = 48
+): Promise<{ items: PackageSummary[]; totalPackages: number }> {
+  const cat = await ensureCatalogReady();
+  const safeLimit = Math.min(80, Math.max(12, limit));
+  const validCat =
+    category && ['dev', 'productivity', 'utility', 'media', 'other'].includes(category)
+      ? category
+      : null;
+
+  if (validCat) {
+    const rows = cat.db
+      .prepare(`SELECT * FROM packages WHERE category = ? ORDER BY moniker IS NULL ASC, id ASC LIMIT ?`)
+      .all(validCat, safeLimit) as unknown as DbPackageRow[];
+    return {
+      items: rows.map((r) => mapPackageRow(r, null)),
+      totalPackages: cat.totalPackages
+    };
+  }
+
+  const popular = await getPopularPackagesFast(16);
+  const seen = new Set(popular.map((p) => p.id));
+  const extraRows = cat.db
+    .prepare(`SELECT * FROM packages WHERE moniker IS NOT NULL ORDER BY id ASC LIMIT ?`)
+    .all(safeLimit) as unknown as DbPackageRow[];
+  const combined = [...popular];
+  for (const r of extraRows) {
+    if (combined.length >= safeLimit) break;
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    combined.push(mapPackageRow(r, null));
+  }
+  return { items: combined, totalPackages: cat.totalPackages };
+}
+
 export async function getOverviewData(): Promise<OverviewResponse> {
   const cat = await ensureCatalogReady();
   const snap = await ensurePrSnapshot(cat);

@@ -98,18 +98,22 @@
   </head>
   <body class="antialiased">
     <div id="root"><!-- WP_SSR_ROOT_START -->
-      <main style="opacity:0;pointer-events:none;position:absolute;width:1px;height:1px;overflow:hidden">
-        <h1>WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度</h1>
+      <main class="max-w-5xl mx-auto px-4 py-12 space-y-4">
+        <h1 class="text-2xl font-bold">WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度</h1>
         <p>实时检索 16,600+ 款微软官方 Windows Package Manager (winget) 软件、生成可分享 .winget DSC 批量装机单，并查询 microsoft/winget-pkgs PR 排队位次与预计上线时间。</p>
-        <nav>
-          <a href="/packages">全量软件库</a> ·
-          <a href="/queue">PR 队列雷达</a> ·
-          <a href="/pack">批量装机清单</a> ·
-          <a href="/p/Obsidian.Obsidian">Obsidian</a> ·
-          <a href="/p/Microsoft.VisualStudioCode">Visual Studio Code</a> ·
-          <a href="/p/Git.Git">Git</a> ·
-          <a href="/p/Microsoft.PowerToys">PowerToys</a> ·
-          <a href="/p/7zip.7zip">7-Zip</a> ·
+        <nav class="flex flex-wrap gap-3 text-sm">
+          <a href="/packages">全量软件库</a>
+          <a href="/queue">PR 队列雷达</a>
+          <a href="/pack">批量装机清单</a>
+          <a href="/p/Microsoft.VisualStudioCode">Visual Studio Code</a>
+          <a href="/p/Git.Git">Git</a>
+          <a href="/p/Obsidian.Obsidian">Obsidian</a>
+          <a href="/p/Microsoft.PowerToys">PowerToys</a>
+          <a href="/p/7zip.7zip">7-Zip</a>
+          <a href="/p/Microsoft.WindowsTerminal">Windows Terminal</a>
+          <a href="/p/Google.Chrome">Google Chrome</a>
+          <a href="/p/VideoLAN.VLC">VLC</a>
+          <a href="/p/voidtools.Everything">Everything</a>
           <a href="/pr/482214">PR #482214</a>
         </nav>
       </main>

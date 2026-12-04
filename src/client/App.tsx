@@ -3,6 +3,7 @@ import type { OverviewResponse, PrEstimatorResponse } from '../shared/types';
 import { BrandLockup } from './components/BrandLogo';
 import { CommandPalette } from './components/CommandPalette';
 import { PackDrawer } from './components/PackDrawer';
+import { SpaLink } from './components/SpaLink';
 import {
   detectBrowserDefaultLocale,
   formatRelativeAgo,
@@ -258,31 +259,31 @@ export function App() {
     key: 'home' | 'packages' | 'queue' | 'pack';
     label: string;
     active: boolean;
-    onClick: () => void;
+    to: Parameters<typeof navigate>[0];
   }> = [
     {
       key: 'home',
       label: locale === 'zh' ? '首页' : 'Home',
       active: route.name === 'home',
-      onClick: () => navigate({ name: 'home' })
+      to: { name: 'home' }
     },
     {
       key: 'packages',
       label: locale === 'zh' ? '软件库' : 'Software',
       active: route.name === 'packages' || route.name === 'package',
-      onClick: () => navigate({ name: 'packages' })
+      to: { name: 'packages' }
     },
     {
       key: 'queue',
       label: locale === 'zh' ? '队列雷达' : 'Queue Radar',
       active: route.name === 'queue' || route.name === 'pr' || route.name === 'author',
-      onClick: () => navigate({ name: 'queue' })
+      to: { name: 'queue' }
     },
     {
       key: 'pack',
       label: locale === 'zh' ? '装机清单' : 'Setup Pack',
       active: route.name === 'pack',
-      onClick: () => navigate({ name: 'pack', ids: selectedPack })
+      to: { name: 'pack', ids: selectedPack }
     }
   ];
 
@@ -297,20 +298,22 @@ export function App() {
         }}
       >
         <div className="max-w-6xl mx-auto px-4 sm:px-5 h-14 flex items-center gap-2.5 sm:gap-4">
-          <button
-            type="button"
-            onClick={() => navigate({ name: 'home' })}
+          <SpaLink
+            to={{ name: 'home' }}
+            locale={locale}
+            onNavigate={navigate}
             className="shrink-0 cursor-pointer"
           >
             <BrandLockup dark={dark} />
-          </button>
+          </SpaLink>
 
           <nav className="hidden md:flex items-center gap-1 ml-3 text-[13px]">
             {navItems.map((item) => (
-              <button
+              <SpaLink
                 key={item.key}
-                type="button"
-                onClick={item.onClick}
+                to={item.to}
+                locale={locale}
+                onNavigate={navigate}
                 className="px-3 py-1.5 rounded-lg cursor-pointer transition-colors"
                 style={{
                   background: item.active ? 'var(--s1)' : 'transparent',
@@ -319,7 +322,7 @@ export function App() {
                 }}
               >
                 {item.label}
-              </button>
+              </SpaLink>
             ))}
           </nav>
 
@@ -543,9 +546,10 @@ export function App() {
         }}
       >
         <div className="grid grid-cols-4 h-14 text-[11px]">
-          <button
-            type="button"
-            onClick={() => navigate({ name: 'home' })}
+          <SpaLink
+            to={{ name: 'home' }}
+            locale={locale}
+            onNavigate={navigate}
             className="flex flex-col items-center justify-center gap-0.5 cursor-pointer"
             style={{
               color: route.name === 'home' ? 'var(--brand)' : 'var(--muted)',
@@ -554,11 +558,12 @@ export function App() {
           >
             <span className="text-[15px] leading-none">⌂</span>
             <span>{locale === 'zh' ? '首页' : 'Home'}</span>
-          </button>
+          </SpaLink>
 
-          <button
-            type="button"
-            onClick={() => navigate({ name: 'packages' })}
+          <SpaLink
+            to={{ name: 'packages' }}
+            locale={locale}
+            onNavigate={navigate}
             className="flex flex-col items-center justify-center gap-0.5 cursor-pointer"
             style={{
               color:
@@ -571,11 +576,12 @@ export function App() {
           >
             <span className="text-[15px] leading-none">⊞</span>
             <span>{locale === 'zh' ? '软件库' : 'Apps'}</span>
-          </button>
+          </SpaLink>
 
-          <button
-            type="button"
-            onClick={() => navigate({ name: 'queue' })}
+          <SpaLink
+            to={{ name: 'queue' }}
+            locale={locale}
+            onNavigate={navigate}
             className="flex flex-col items-center justify-center gap-0.5 cursor-pointer"
             style={{
               color:
@@ -590,7 +596,7 @@ export function App() {
           >
             <span className="text-[15px] leading-none">∿</span>
             <span>{locale === 'zh' ? '队列雷达' : 'Queue'}</span>
-          </button>
+          </SpaLink>
 
           <button
             type="button"

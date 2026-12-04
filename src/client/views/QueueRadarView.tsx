@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { OverviewResponse, PaginatedQueueResponse } from '../../shared/types';
 import { formatDuration, formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
 import { PaginationBar } from '../components/PaginationBar';
+import { SpaLink } from '../components/SpaLink';
 import { QueueRowBadge } from '../components/StatusPill';
 import type { RouteState } from '../lib/router';
 
@@ -518,33 +519,42 @@ export function QueueRadarView({
                 >
                   <QueueRowBadge pr={item} locale={locale} />
 
-                  <div className="flex-1 min-w-0">
+                  <SpaLink
+                    to={{ name: 'pr', num: item.prNumber }}
+                    locale={locale}
+                    onNavigate={onNavigate}
+                    stopPropagation
+                    className="flex-1 min-w-0"
+                  >
                     <b className="truncate block text-[14px]">
                       {item.packageName ?? item.packageId}
                     </b>
                     <span className="mono text-[12px] truncate block" style={{ color: 'var(--muted)' }}>
                       {verDiff}
                     </span>
-                  </div>
+                  </SpaLink>
 
-                  <span
+                  <SpaLink
+                    to={{ name: 'pr', num: item.prNumber }}
+                    locale={locale}
+                    onNavigate={onNavigate}
+                    stopPropagation
                     className="hidden sm:block mono text-[12px] shrink-0"
                     style={{ color: 'var(--brand)' }}
                   >
                     #{item.prNumber}
-                  </span>
+                  </SpaLink>
 
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onNavigate({ name: 'author', handle: item.author });
-                    }}
+                  <SpaLink
+                    to={{ name: 'author', handle: item.author }}
+                    locale={locale}
+                    onNavigate={onNavigate}
+                    stopPropagation
                     className="hidden md:block text-[12px] w-28 truncate text-left hover:underline cursor-pointer shrink-0"
                     style={{ color: 'var(--muted)' }}
                   >
                     @{item.author}
-                  </button>
+                  </SpaLink>
 
                   <div className="text-right shrink-0 w-20 sm:w-24">
                     <div className="mono text-[12px] font-medium">{eta.full}</div>

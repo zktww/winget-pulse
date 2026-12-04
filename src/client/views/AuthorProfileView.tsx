@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AuthorProfileResponse } from '../../shared/types';
 import { formatDuration, formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
 import { CopyButton } from '../components/CopyButton';
+import { SpaLink } from '../components/SpaLink';
 import { QueueRowBadge } from '../components/StatusPill';
 import type { RouteState } from '../lib/router';
 
@@ -120,9 +121,11 @@ export function AuthorProfileView({
         ) : (
           <div className="rounded-3xl overflow-hidden" style={{ background: 'var(--s1)' }}>
             {data.openPrs.map((pr) => (
-              <div
+              <SpaLink
                 key={pr.prNumber}
-                onClick={() => onNavigate({ name: 'pr', num: pr.prNumber })}
+                to={{ name: 'pr', num: pr.prNumber }}
+                locale={locale}
+                onNavigate={onNavigate}
                 className="px-5 py-4 flex items-center gap-4 card-hover cursor-pointer"
                 style={{ borderBottom: '1px solid var(--line)' }}
               >
@@ -148,7 +151,7 @@ export function AuthorProfileView({
                     {locale === 'zh' ? '查看详情 →' : 'Details →'}
                   </div>
                 </div>
-              </div>
+              </SpaLink>
             ))}
           </div>
         )}
@@ -178,9 +181,11 @@ export function AuthorProfileView({
         ) : (
           <div className="rounded-3xl overflow-hidden" style={{ background: 'var(--s1)' }}>
             {data.recentMergedPrs.map((m) => (
-              <div
+              <SpaLink
                 key={m.prNumber}
-                onClick={() => onNavigate({ name: 'package', id: m.packageId })}
+                to={{ name: 'package', id: m.packageId }}
+                locale={locale}
+                onNavigate={onNavigate}
                 className="px-5 py-3.5 flex items-center justify-between gap-3 card-hover cursor-pointer"
                 style={{ borderBottom: '1px solid var(--line)' }}
               >
@@ -202,7 +207,7 @@ export function AuthorProfileView({
                   </span>
                   <span>{formatRelativeAgo(m.mergedAt, locale)}</span>
                 </div>
-              </div>
+              </SpaLink>
             ))}
           </div>
         )}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { PrEstimatorResponse } from '../../shared/types';
 import { formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
 import { CopyButton } from '../components/CopyButton';
+import { SpaLink } from '../components/SpaLink';
 import { GitHubLabelChip } from '../components/StatusPill';
 import type { RouteState } from '../lib/router';
 
@@ -262,25 +263,27 @@ export function PrDetailView({
     <div className="max-w-4xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
       {/* Top Breadcrumb + Quick PR Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5 text-[12px]">
-        <div className="flex items-center gap-1.5" style={{ color: 'var(--muted)' }}>
-          <button
-            type="button"
-            onClick={() => onNavigate({ name: 'home' })}
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5" style={{ color: 'var(--muted)' }}>
+          <SpaLink
+            to={{ name: 'home' }}
+            locale={locale}
+            onNavigate={onNavigate}
             className="cursor-pointer hover:underline"
           >
             {locale === 'zh' ? '首页' : 'Home'}
-          </button>
+          </SpaLink>
           <span>/</span>
-          <button
-            type="button"
-            onClick={() => onNavigate({ name: 'queue' })}
+          <SpaLink
+            to={{ name: 'queue' }}
+            locale={locale}
+            onNavigate={onNavigate}
             className="cursor-pointer hover:underline"
           >
             {locale === 'zh' ? '队列雷达' : 'Queue Radar'}
-          </button>
+          </SpaLink>
           <span>/</span>
           <span className="mono">#{pr.prNumber}</span>
-        </div>
+        </nav>
 
         <form onSubmit={handleJump} className="flex items-center gap-1.5">
           <input
@@ -314,14 +317,15 @@ export function PrDetailView({
               #{pr.prNumber} ↗
             </a>
             {pr.packageId !== 'Unknown.PRTitle' ? (
-              <button
-                type="button"
-                onClick={() => onNavigate({ name: 'package', id: pr.packageId })}
+              <SpaLink
+                to={{ name: 'package', id: pr.packageId }}
+                locale={locale}
+                onNavigate={onNavigate}
                 className="text-[12px] hover:underline cursor-pointer"
                 style={{ color: 'var(--muted)' }}
               >
                 {locale === 'zh' ? '查看软件页 →' : 'Package page →'}
-              </button>
+              </SpaLink>
             ) : null}
           </div>
 
@@ -345,14 +349,15 @@ export function PrDetailView({
                   : 'Version update'}
             </span>
             <span>·</span>
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: 'author', handle: pr.author })}
+            <SpaLink
+              to={{ name: 'author', handle: pr.author }}
+              locale={locale}
+              onNavigate={onNavigate}
               className="font-medium hover:underline cursor-pointer"
               style={{ color: 'var(--brand)' }}
             >
               @{pr.author}
-            </button>
+            </SpaLink>
             <span>·</span>
             <span>
               {formatRelativeAgo(pr.createdAt, locale)}

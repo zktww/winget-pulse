@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  getCatalogHubSliceFast,
   getOverviewData,
   getPackageDetail,
   getPackageSummaryFast,
   getPopularPackagesFast,
   getPrDiagnosis,
+  getRelatedPackagesFast,
   getSitemapPackageSlice,
   getSitemapShardMeta,
   resolveBundledDataDir
@@ -14,6 +16,21 @@ import { formatEtaRangeZh } from './svg-cards.js';
 
 const SITE_ORIGIN = (process.env.SITE_ORIGIN || 'https://winget.zktww.cn').replace(/\/+$/, '');
 const SITEMAP_SHARD_SIZE = 5000;
+
+function toSchemaAppCategory(category: string): string {
+  switch (category) {
+    case 'dev':
+      return 'DeveloperApplication';
+    case 'productivity':
+      return 'BusinessApplication';
+    case 'utility':
+      return 'UtilitiesApplication';
+    case 'media':
+      return 'MultimediaApplication';
+    default:
+      return 'DesktopEnhancementApplication';
+  }
+}
 
 function escHtml(raw: string | number | null | undefined): string {
   return String(raw ?? '')
@@ -169,7 +186,7 @@ export async function renderSeoHtml(
     {
       '@type': 'WebSite',
       '@id': `${SITE_ORIGIN}/#website`,
-      url: SITE_ORIGIN,
+      url: `${SITE_ORIGIN}/`,
       name: 'WinGet Pulse',
       inLanguage: isEn ? 'en' : 'zh-CN',
       potentialAction: {
@@ -183,26 +200,31 @@ export async function renderSeoHtml(
     }
   ];
   const status = 200;
+  const langSuffix = isEn ? '?lang=en' : '';
 
   if (cleanPath === '/') {
     const [popular, shardMeta] = await Promise.all([
-      getPopularPackagesFast(12),
+      getPopularPackagesFast(16),
       getSitemapShardMeta()
     ]);
     graphNodes.push(buildFaqSchema(isEn));
     const popLinks = popular
       .map(
         (p) =>
-          `<li><a href="/p/${encodeURIComponent(p.id)}">${escHtml(p.name)} (${escHtml(p.id)})</a> — <code>winget install -e --id ${escHtml(p.id)}</code></li>`
+          `<li><a href="/p/${encodeURIComponent(p.id)}${langSuffix}">${escHtml(p.name)} (${escHtml(p.id)})</a> — <code>winget install -e --id ${escHtml(p.id)}</code></li>`
       )
       .join('');
 
-    ssrBodyHtml = `<main style="opacity:0;pointer-events:none;position:absolute;width:1px;height:1px;overflow:hidden">
-      <h1>${escHtml(title)}</h1>
+    ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-4">
+      <h1 class="text-2xl font-bold">${escHtml(title)}</h1>
       <p>${escHtml(description)}</p>
-      <p>Indexed Windows Packages: ${shardMeta.totalPackages}. Live PR Queue Radar: <a href="/queue">/queue</a>. Full Software Catalog: <a href="/packages">/packages</a>. Batch Setup Builder: <a href="/pack">/pack</a>. AI Documentation: <a href="/llms.txt">/llms.txt</a>.</p>
-      <h2>${isEn ? 'Popular Windows Packages on WinGet' : '热门 Windows 官方收录软件'}</h2>
-      <ul>${popLinks}</ul>
+      <nav class="flex flex-wrap gap-3 text-sm">
+        <a href="/packages${langSuffix}">${isEn ? 'All Windows Packages' : '全量软件库'} (${shardMeta.totalPackages})</a>
+        <a href="/queue${langSuffix}">${isEn ? 'Live PR Queue Radar' : 'PR 队列雷达'}</a>
+        <a href="/pack${langSuffix}">${isEn ? 'DSC Setup Pack Builder' : '批量装机清单'}</a>
+      </nav>
+      <h2 class="text-lg font-semibold">${isEn ? 'Popular Windows Packages on WinGet' : '热门 Windows 官方收录软件'}</h2>
+      <ul class="space-y-1 text-sm">${popLinks}</ul>
     </main>`;
   } else if (cleanPath.startsWith('/p/')) {
     const pkgId = decodeURIComponent(cleanPath.slice(3)).replace(/\/+$/, '');
@@ -211,6 +233,7 @@ export async function renderSeoHtml(
 
     if (pkg) {
       const ver = pkg.latestVersion ? `v${pkg.latestVersion}` : isEn ? 'Unlisted' : '待收录';
+      const related = await getRelatedPackagesFast(pkg.id, pkg.publisher, pkg.category, 8);
       title = isEn
         ? `${pkg.name} (${pkg.id}) ${ver} — WinGet Install Command & Review History | WinGet Pulse`
         : `${pkg.name} (${pkg.id}) ${ver} — WinGet 安装命令与版本进度 | WinGet Pulse`;
@@ -225,7 +248,7 @@ export async function renderSeoHtml(
           identifier: pkg.id,
           operatingSystem: 'Windows 10, Windows 11',
           softwareVersion: pkg.latestVersion ?? undefined,
-          applicationCategory: pkg.category,
+          applicationCategory: toSchemaAppCategory(pkg.category),
           offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
           author: { '@type': 'Organization', name: pkg.publisher },
           url: canonical
@@ -234,24 +257,34 @@ export async function renderSeoHtml(
           '@type': 'BreadcrumbList',
           itemListElement: [
             { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
-            { '@type': 'ListItem', position: 2, name: 'Packages', item: `${SITE_ORIGIN}/packages` },
+            { '@type': 'ListItem', position: 2, name: isEn ? 'Packages' : '软件库', item: `${SITE_ORIGIN}/packages` },
             { '@type': 'ListItem', position: 3, name: `${pkg.name} (${pkg.id})`, item: canonical }
           ]
         }
       );
 
-      ssrBodyHtml = `<main style="opacity:0;pointer-events:none;position:absolute;width:1px;height:1px;overflow:hidden">
-        <nav><a href="/">Home</a> / <a href="/packages">Packages</a> / ${escHtml(pkg.id)}</nav>
-        <h1>${escHtml(pkg.name)} (${escHtml(pkg.id)}) ${escHtml(ver)}</h1>
-        <p>Publisher: ${escHtml(pkg.publisher)} · Category: ${escHtml(pkg.category)}${pkg.moniker ? ` · Moniker: ${escHtml(pkg.moniker)}` : ''}</p>
-        <h2>WinGet Install Command</h2>
+      const relLinks = related
+        .map(
+          (r) =>
+            `<li><a href="/p/${encodeURIComponent(r.id)}${langSuffix}">${escHtml(r.name)} (${escHtml(r.id)})</a></li>`
+        )
+        .join('');
+
+      ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-4">
+        <nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / <a href="/packages${langSuffix}">${isEn ? 'Packages' : '软件库'}</a> / ${escHtml(pkg.id)}</nav>
+        <h1 class="text-2xl font-bold">${escHtml(pkg.name)} (${escHtml(pkg.id)}) ${escHtml(ver)}</h1>
+        <p>${escHtml(description)}</p>
+        <p>Publisher: ${escHtml(pkg.publisher)} · Category: <a href="/packages?category=${encodeURIComponent(pkg.category)}${isEn ? '&amp;lang=en' : ''}">${escHtml(pkg.category)}</a>${pkg.moniker ? ` · Moniker: ${escHtml(pkg.moniker)}` : ''}</p>
+        <h2 class="text-lg font-semibold">WinGet Install Command</h2>
         <pre><code>winget install -e --id ${escHtml(pkg.id)}</code></pre>
         ${pkg.tags.length > 0 ? `<p>Tags: ${escHtml(pkg.tags.join(', '))}</p>` : ''}
         ${pkg.commands.length > 0 ? `<p>CLI Commands: ${escHtml(pkg.commands.join(', '))}</p>` : ''}
+        ${relLinks ? `<section><h2 class="text-lg font-semibold">${isEn ? 'Related Windows Packages' : '相关 Windows 软件推荐'}</h2><ul>${relLinks}</ul></section>` : ''}
       </main>`;
     } else {
       title = `${pkgId} — WinGet Package & PR Status | WinGet Pulse`;
       description = `Check WinGet install command, manifest metadata, and live microsoft/winget-pkgs review status for ${pkgId}.`;
+      ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-3"><h1 class="text-2xl font-bold">${escHtml(pkgId)}</h1><p>${escHtml(description)}</p><p><a href="/packages${langSuffix}">${isEn ? 'Browse All Packages' : '浏览全量软件库'}</a></p></main>`;
     }
   } else if (cleanPath.startsWith('/pr/')) {
     const numStr = cleanPath.slice(4).replace(/[^0-9]/g, '');
@@ -289,14 +322,15 @@ export async function renderSeoHtml(
           '@type': 'BreadcrumbList',
           itemListElement: [
             { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
-            { '@type': 'ListItem', position: 2, name: 'Queue Radar', item: `${SITE_ORIGIN}/queue` },
+            { '@type': 'ListItem', position: 2, name: isEn ? 'Queue Radar' : '队列雷达', item: `${SITE_ORIGIN}/queue` },
             { '@type': 'ListItem', position: 3, name: `PR #${pr.prNumber}`, item: canonical }
           ]
         });
 
-        ssrBodyHtml = `<main style="opacity:0;pointer-events:none;position:absolute;width:1px;height:1px;overflow:hidden">
-          <h1>PR #${pr.prNumber}: ${escHtml(pr.title)}</h1>
-          <p>Package: <a href="/p/${encodeURIComponent(pr.packageId)}">${escHtml(pr.packageId)}</a> · Author: <a href="/@${encodeURIComponent(pr.author)}">@${escHtml(pr.author)}</a></p>
+        ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-4">
+          <nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / <a href="/queue${langSuffix}">${isEn ? 'Queue Radar' : '队列雷达'}</a> / #${pr.prNumber}</nav>
+          <h1 class="text-2xl font-bold">PR #${pr.prNumber}: ${escHtml(pr.title)}</h1>
+          <p>Package: <a href="/p/${encodeURIComponent(pr.packageId)}${langSuffix}">${escHtml(pr.packageId)}</a> · Author: <a href="/@${encodeURIComponent(pr.author)}${langSuffix}">@${escHtml(pr.author)}</a></p>
           <p>Stage: ${escHtml(pr.stage)} · Lane: ${escHtml(pr.lane)} · FIFO Rank: ${escHtml(rankPart)} · Estimated Wait: ${escHtml(eta)}</p>
           <p>GitHub Pull Request: <a href="${escHtml(pr.htmlUrl)}">${escHtml(pr.htmlUrl)}</a></p>
         </main>`;
@@ -307,6 +341,7 @@ export async function renderSeoHtml(
         description = isEn
           ? `Check real-time FIFO lane position, optimistic/conservative merge ETA, and validation diagnostics for microsoft/winget-pkgs PR #${prNum}.`
           : `实时查询 microsoft/winget-pkgs PR #${prNum} 的同轨 FIFO 排名、乐观/保守预计上线区间与自救修复指引。`;
+        ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-3"><h1 class="text-2xl font-bold">${escHtml(title)}</h1><p>${escHtml(description)}</p><p><a href="/queue${langSuffix}">${isEn ? 'Open Queue Radar' : '返回队列雷达'}</a></p></main>`;
       }
     }
   } else if (cleanPath.startsWith('/@')) {
@@ -318,7 +353,14 @@ export async function renderSeoHtml(
     description = isEn
       ? `Track all open in-flight PRs and recently merged Windows packages submitted by @${user} in microsoft/winget-pkgs.`
       : `一页查看 GitHub 贡献者 @${user} 在 microsoft/winget-pkgs 的全部在途 PR 排队进度与已合并版本记录。`;
-    ssrBodyHtml = `<main style="opacity:0;pointer-events:none;position:absolute;width:1px;height:1px;overflow:hidden"><h1>@${escHtml(user)} — WinGet Contributor Portfolio</h1><p>${escHtml(description)}</p></main>`;
+    graphNodes.push({
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
+        { '@type': 'ListItem', position: 2, name: `@${user}`, item: canonical }
+      ]
+    });
+    ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-3"><nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / @${escHtml(user)}</nav><h1 class="text-2xl font-bold">@${escHtml(user)} — WinGet Contributor Portfolio</h1><p>${escHtml(description)}</p></main>`;
   } else if (cleanPath === '/queue') {
     title = isEn
       ? 'Queue Radar — Live microsoft/winget-pkgs PR Pipeline & Backlog Telemetry | WinGet Pulse'
@@ -326,16 +368,52 @@ export async function renderSeoHtml(
     description = isEn
       ? 'Real-time breakdown of 6,400+ open PRs in microsoft/winget-pkgs: fast-lane updates vs. New-Package backlog, 7-day throughput chart, and full-repo FIFO search.'
       : '实时透视全部在审 WinGet PR 的快慢车道分布、近 7 日合并 vs 新提交净积压趋势与全仓搜索分页明细。';
-    graphNodes.push(buildFaqSchema(isEn));
-    ssrBodyHtml = `<main style="opacity:0;pointer-events:none;position:absolute;width:1px;height:1px;overflow:hidden"><h1>${escHtml(title)}</h1><p>${escHtml(description)}</p></main>`;
+    graphNodes.push(
+      buildFaqSchema(isEn),
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
+          { '@type': 'ListItem', position: 2, name: isEn ? 'Queue Radar' : '队列雷达', item: canonical }
+        ]
+      }
+    );
+    ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-3"><nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / ${isEn ? 'Queue Radar' : '队列雷达'}</nav><h1 class="text-2xl font-bold">${escHtml(title)}</h1><p>${escHtml(description)}</p><p><a href="/packages${langSuffix}">${isEn ? 'Browse Software Catalog' : '浏览全量软件库'}</a> · <a href="/pr/482214${langSuffix}">PR #482214</a></p></main>`;
   } else if (cleanPath === '/packages') {
+    const reqCat = searchParams.get('category');
+    const hub = await getCatalogHubSliceFast(reqCat, 48);
     title = isEn
       ? 'Windows Software Catalog (16,600+ Official WinGet Packages) | WinGet Pulse'
       : 'Windows 全量软件库检索 (16,600+ 官方索引包) | WinGet Pulse';
     description = isEn
       ? 'Search all 16,600+ official Windows packages from Microsoft CDN source2.msix. Copy winget install commands or build declarative .winget setup packs.'
       : '极速检索微软官方 source2.msix 全量 Windows 软件包与待收录新包，一键复制 winget install 命令或批量生成装机脚本。';
-    ssrBodyHtml = `<main style="opacity:0;pointer-events:none;position:absolute;width:1px;height:1px;overflow:hidden"><h1>${escHtml(title)}</h1><p>${escHtml(description)}</p></main>`;
+    graphNodes.push({
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
+        { '@type': 'ListItem', position: 2, name: isEn ? 'Packages' : '软件库', item: canonical }
+      ]
+    });
+    const hubLinks = hub.items
+      .map(
+        (p) =>
+          `<li><a href="/p/${encodeURIComponent(p.id)}${langSuffix}">${escHtml(p.name)} (${escHtml(p.id)})</a>${p.latestVersion ? ` v${escHtml(p.latestVersion)}` : ''}</li>`
+      )
+      .join('');
+    ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-4">
+      <nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / ${isEn ? 'Packages' : '软件库'}</nav>
+      <h1 class="text-2xl font-bold">${escHtml(title)}</h1>
+      <p>${escHtml(description)}</p>
+      <nav class="flex flex-wrap gap-3 text-sm">
+        <a href="/packages${langSuffix}">${isEn ? 'All' : '全部'} (${hub.totalPackages})</a>
+        <a href="/packages?category=dev${isEn ? '&amp;lang=en' : ''}">${isEn ? 'Dev &amp; Terminal' : '开发与终端'}</a>
+        <a href="/packages?category=productivity${isEn ? '&amp;lang=en' : ''}">${isEn ? 'Productivity' : '效率与笔记'}</a>
+        <a href="/packages?category=utility${isEn ? '&amp;lang=en' : ''}">${isEn ? 'System &amp; Utilities' : '系统与网络'}</a>
+        <a href="/packages?category=media${isEn ? '&amp;lang=en' : ''}">${isEn ? 'Design &amp; Media' : '设计影音'}</a>
+      </nav>
+      <ul class="space-y-1 text-sm">${hubLinks}</ul>
+    </main>`;
   } else if (cleanPath === '/pack') {
     const rawIds = searchParams.get('ids') ?? '';
     const ids = rawIds
@@ -359,7 +437,17 @@ export async function renderSeoHtml(
         ? 'Combine essential Windows apps into a declarative Microsoft WinGet Configuration (.winget) file or shareable setup URL.'
         : '自由组合 Windows 必备软件，一键导出微软官方声明式 .winget 配置或生成可分享装机链接。';
     }
-    ssrBodyHtml = `<main style="opacity:0;pointer-events:none;position:absolute;width:1px;height:1px;overflow:hidden"><h1>${escHtml(title)}</h1><p>${escHtml(description)}</p></main>`;
+    graphNodes.push({
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
+        { '@type': 'ListItem', position: 2, name: isEn ? 'Install Pack' : '批量装机清单', item: `${SITE_ORIGIN}/pack` }
+      ]
+    });
+    const packItemLinks = ids
+      .map((id) => `<li><a href="/p/${encodeURIComponent(id)}${langSuffix}">${escHtml(id)}</a></li>`)
+      .join('');
+    ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-3"><nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / ${isEn ? 'Install Pack' : '批量装机清单'}</nav><h1 class="text-2xl font-bold">${escHtml(title)}</h1><p>${escHtml(description)}</p>${packItemLinks ? `<ul>${packItemLinks}</ul>` : ''}</main>`;
   }
 
   const shell = getHtmlShell();

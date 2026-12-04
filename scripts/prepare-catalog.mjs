@@ -264,6 +264,25 @@ async function main() {
   console.log(
     `[prepare-catalog] Generated static public/sitemap.txt (${allTxtUrls.length} URLs) and public/sitemap.xml (${shardCount} package shards).`
   );
+
+  // On Vercel production builds, ping IndexNow with core & top seed URLs (non-blocking)
+  if (process.env.VERCEL_ENV === 'production') {
+    const indexNowKey = process.env.INDEXNOW_KEY || 'a4f8b92e1c7d43059e6a8b1f2c3d4e5f';
+    const host = new URL(SITE_ORIGIN).host;
+    const seedUrls = allTxtUrls.slice(0, 200);
+    fetch('https://api.indexnow.org/IndexNow', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({
+        host,
+        key: indexNowKey,
+        keyLocation: `${SITE_ORIGIN}/${indexNowKey}.txt`,
+        urlList: seedUrls
+      })
+    })
+      .then((r) => console.log(`[prepare-catalog] IndexNow seed ping -> HTTP ${r.status}`))
+      .catch(() => {});
+  }
 }
 
 main().catch((err) => {
