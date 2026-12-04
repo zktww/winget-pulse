@@ -7,6 +7,34 @@ const SITE_HOST = new URL(SITE_ORIGIN).host;
 const INDEXNOW_KEY = process.env.INDEXNOW_KEY || 'a4f8b92e1c7d43059e6a8b1f2c3d4e5f';
 const KEY_LOCATION = `${SITE_ORIGIN}/${INDEXNOW_KEY}.txt`;
 const BATCH_SIZE = 9500; // IndexNow max is 10,000 URLs per POST
+const ENDPOINTS = ['https://api.indexnow.org/IndexNow', 'https://yandex.com/indexnow'];
+
+async function postBatch(urlList) {
+  const payload = JSON.stringify({
+    host: SITE_HOST,
+    key: INDEXNOW_KEY,
+    keyLocation: KEY_LOCATION,
+    urlList
+  });
+
+  for (const endpoint of ENDPOINTS) {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'User-Agent': 'WinGet-Pulse-IndexNow/2.1 (+https://winget.zktww.cn)'
+      },
+      body: payload
+    });
+    const text = await res.text().catch(() => '');
+    if (res.status >= 200 && res.status < 300) {
+      return { ok: true, endpoint, status: res.status, text };
+    }
+    if (endpoint === ENDPOINTS[ENDPOINTS.length - 1]) {
+      return { ok: false, endpoint, status: res.status, text };
+    }
+  }
+}
 
 async function main() {
   const candidates = [
@@ -28,25 +56,11 @@ async function main() {
 
   for (let i = 0; i < allUrls.length; i += BATCH_SIZE) {
     const chunk = allUrls.slice(i, i + BATCH_SIZE);
-    const res = await fetch('https://api.indexnow.org/IndexNow', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'User-Agent': 'WinGet-Pulse-IndexNow/2.1 (+https://winget.zktww.cn)'
-      },
-      body: JSON.stringify({
-        host: SITE_HOST,
-        key: INDEXNOW_KEY,
-        keyLocation: KEY_LOCATION,
-        urlList: chunk
-      })
-    });
-
-    const text = await res.text().catch(() => '');
+    const result = await postBatch(chunk);
     console.log(
-      `[indexnow] Batch ${Math.floor(i / BATCH_SIZE) + 1} (${chunk.length} URLs) -> HTTP ${res.status} ${text}`
+      `[indexnow] Batch ${Math.floor(i / BATCH_SIZE) + 1} (${chunk.length} URLs via ${result.endpoint}) -> HTTP ${result.status} ${result.text.trim()}`
     );
-    if (res.status >= 400) {
+    if (!result.ok) {
       process.exitCode = 1;
     }
   }
