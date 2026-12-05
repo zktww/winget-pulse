@@ -82,6 +82,25 @@ export function buildHref(route: RouteState): string {
   }
 }
 
+export function getRoutePattern(route: RouteState): { route: string; path: string } {
+  switch (route.name) {
+    case 'home':
+      return { route: '/', path: '/' };
+    case 'package':
+      return { route: '/p/[id]', path: `/p/${encodeURIComponent(route.id)}` };
+    case 'pr':
+      return { route: '/pr/[num]', path: `/pr/${route.num}` };
+    case 'author':
+      return { route: '/@[handle]', path: `/@${encodeURIComponent(route.handle)}` };
+    case 'queue':
+      return { route: '/queue', path: '/queue' };
+    case 'packages':
+      return { route: '/packages', path: '/packages' };
+    case 'pack':
+      return { route: '/pack', path: '/pack' };
+  }
+}
+
 export function withLocaleParam(href: string, locale: 'zh' | 'en'): string {
   const u = new URL(href, 'https://winget.zktww.cn');
   if (locale === 'en') {

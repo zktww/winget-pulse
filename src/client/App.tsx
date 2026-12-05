@@ -1,3 +1,4 @@
+import { Analytics } from '@vercel/analytics/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OverviewResponse, PrEstimatorResponse } from '../shared/types';
 import { BrandLockup } from './components/BrandLogo';
@@ -10,7 +11,7 @@ import {
   type Locale
 } from './i18n';
 import { trackEvent, trackPageView } from './lib/analytics';
-import { buildHref, useRouter, withLocaleParam } from './lib/router';
+import { buildHref, getRoutePattern, useRouter, withLocaleParam } from './lib/router';
 import { AuthorProfileView } from './views/AuthorProfileView';
 import { HomeView, type WatchedPrEntry } from './views/HomeView';
 import { PackageDetailView } from './views/PackageDetailView';
@@ -199,6 +200,7 @@ export function App() {
   }, [route, locale]);
 
   const selectedPackSet = useMemo(() => new Set(selectedPack), [selectedPack]);
+  const analyticsRoute = useMemo(() => getRoutePattern(route), [route]);
 
   const handleTogglePack = useCallback((id: string) => {
     setSelectedPack((prev) => {
@@ -654,6 +656,12 @@ export function App() {
           {toastMsg}
         </div>
       ) : null}
+
+      <Analytics
+        framework="vite"
+        route={analyticsRoute.route}
+        path={analyticsRoute.path}
+      />
     </div>
   );
 }

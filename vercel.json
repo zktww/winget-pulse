@@ -142,7 +142,7 @@
       "destination": "/api/index?__path=seo&__route=/pack"
     },
     {
-      "source": "/((?!api/|assets/).*)",
+      "source": "/((?!api/|assets/|_vercel/).*)",
       "destination": "/app-shell.html"
     }
   ]
