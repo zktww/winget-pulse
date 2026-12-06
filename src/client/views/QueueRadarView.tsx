@@ -34,6 +34,8 @@ export function QueueRadarView({
   const [keyword, setKeyword] = useState('');
   const [page, setPage] = useState(1);
   const [prJump, setPrJump] = useState('');
+  const [hoveredSeg, setHoveredSeg] = useState<QueueFilter | null>(null);
+  const [activeBarIdx, setActiveBarIdx] = useState<number | null>(null);
 
   const [queueData, setQueueData] = useState<PaginatedQueueResponse | null>(null);
   const [queueLoading, setQueueLoading] = useState(true);
@@ -115,8 +117,9 @@ export function QueueRadarView({
 
   const maxBarValue = useMemo(() => {
     const pts = overview?.dailySeries ?? [];
-    if (pts.length === 0) return 1100;
-    return Math.max(200, ...pts.flatMap((p) => [p.mergedCount, p.openedCount]));
+    if (pts.length === 0) return 1000;
+    const rawMax = Math.max(200, ...pts.flatMap((p) => [p.mergedCount, p.openedCount]));
+    return Math.ceil(rawMax / 200) * 200;
   }, [overview?.dailySeries]);
 
   const handleJump = (e: React.FormEvent) => {
@@ -170,13 +173,110 @@ export function QueueRadarView({
 
       {/* 5-Segment Distribution Bar */}
       <div className="mt-6 rounded-3xl p-5 sm:p-6" style={{ background: 'var(--s1)' }}>
-        <div className="flex h-4 rounded-full overflow-hidden gap-0.5">
-          <div style={{ width: `${segPct.val}%`, background: 'var(--warn)' }} />
-          <div style={{ width: `${segPct.upd}%`, background: 'var(--brand-2)' }} />
-          <div style={{ width: `${segPct.np}%`, background: 'var(--brand)' }} />
-          <div style={{ width: `${segPct.pub}%`, background: 'var(--ok)' }} />
-          <div style={{ width: `${segPct.blk}%`, background: 'var(--err)' }} />
-        </div>
+        {(() => {
+          const segments: Array<{
+            key: QueueFilter;
+            widthPct: number;
+            rawCount: number;
+            color: string;
+            labelZh: string;
+            labelEn: string;
+          }> = [
+            {
+              key: 'validating',
+              widthPct: segPct.val,
+              rawCount: funnel?.validating ?? 0,
+              color: 'var(--warn)',
+              labelZh: '自动验证中',
+              labelEn: 'Validating CI'
+            },
+            {
+              key: 'update',
+              widthPct: segPct.upd,
+              rawCount: funnel?.moderatorUpdate ?? 0,
+              color: 'var(--brand-2)',
+              labelZh: '更新待审 (快车道)',
+              labelEn: 'Update Fast Lane'
+            },
+            {
+              key: 'newpkg',
+              widthPct: segPct.np,
+              rawCount: funnel?.moderatorNewPkg ?? 0,
+              color: 'var(--brand)',
+              labelZh: '新包待审 (慢车道)',
+              labelEn: 'New-Package Queue'
+            },
+            {
+              key: 'publishing',
+              widthPct: segPct.pub,
+              rawCount: funnel?.publishing ?? 0,
+              color: 'var(--ok)',
+              labelZh: '已批待发',
+              labelEn: 'Approved / Pending CDN'
+            },
+            {
+              key: 'blocked',
+              widthPct: segPct.blk,
+              rawCount: funnel?.blocked ?? 0,
+              color: 'var(--err)',
+              labelZh: '需作者修复',
+              labelEn: 'Needs Author Fix'
+            }
+          ];
+          const activeSegObj = segments.find((s) => s.key === hoveredSeg) ?? null;
+
+          return (
+            <div className="relative" onMouseLeave={() => setHoveredSeg(null)}>
+              {activeSegObj && funnel ? (
+                <div
+                  className="pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-xl px-3 py-1.5 text-[11px] backdrop-blur-md z-20 whitespace-nowrap flex items-center gap-2"
+                  style={{
+                    bottom: 'calc(100% + 8px)',
+                    background: 'color-mix(in srgb, var(--s0) 96%, transparent)',
+                    border: '1px solid var(--line)',
+                    boxShadow: '0 10px 24px -8px rgba(5, 16, 38, 0.2)'
+                  }}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full inline-block"
+                    style={{ background: activeSegObj.color }}
+                  />
+                  <span className="font-medium">
+                    {locale === 'zh' ? activeSegObj.labelZh : activeSegObj.labelEn}
+                  </span>
+                  <b className="mono num">{activeSegObj.rawCount.toLocaleString('en-US')}</b>
+                  <span className="mono num" style={{ color: 'var(--muted)' }}>
+                    ({((activeSegObj.rawCount / totalOpen) * 100).toFixed(1)}%)
+                  </span>
+                </div>
+              ) : null}
+
+              <div className="flex h-4 rounded-full overflow-hidden gap-0.5">
+                {segments.map((seg) => {
+                  const dimmed =
+                    (hoveredSeg !== null && hoveredSeg !== seg.key) ||
+                    (hoveredSeg === null && filter !== 'all' && filter !== seg.key);
+                  return (
+                    <button
+                      key={seg.key}
+                      type="button"
+                      aria-label={`${locale === 'zh' ? seg.labelZh : seg.labelEn}: ${seg.rawCount}`}
+                      onMouseEnter={() => setHoveredSeg(seg.key)}
+                      onFocus={() => setHoveredSeg(seg.key)}
+                      onClick={() => setFilter(filter === seg.key ? 'all' : seg.key)}
+                      className="h-full border-0 p-0 cursor-pointer transition-opacity duration-150 outline-none"
+                      style={{
+                        width: `${seg.widthPct}%`,
+                        background: seg.color,
+                        opacity: dimmed ? 0.36 : 1
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="mt-5 grid grid-cols-2 sm:grid-cols-5 gap-4 text-[12px]">
           <button
@@ -291,37 +391,180 @@ export function QueueRadarView({
             </div>
           </div>
 
-          <div className="flex items-end gap-2 sm:gap-3 h-44 pt-2">
-            {(overview?.dailySeries ?? []).map((pt, idx) => {
-              const mPct = Math.max(8, Math.round((pt.mergedCount / maxBarValue) * 100));
-              const oPct = Math.max(8, Math.round((pt.openedCount / maxBarValue) * 100));
-              const isLast = idx === (overview?.dailySeries.length ?? 0) - 1;
-              return (
-                <div key={pt.date} className="flex-1 flex flex-col items-center gap-1.5 min-w-0">
-                  <div className="w-full flex items-end gap-1 h-36">
-                    <div
-                      className="flex-1 rounded-t-md transition-all"
-                      style={{ height: `${mPct}%`, background: 'var(--brand)' }}
-                      title={`Merged: ${pt.mergedCount}`}
-                    />
-                    <div
-                      className="flex-1 rounded-t-md transition-all"
-                      style={{
-                        height: `${oPct}%`,
-                        background: 'color-mix(in srgb, var(--brand) 25%, transparent)'
-                      }}
-                      title={`Opened: ${pt.openedCount}`}
-                    />
+          <div
+            className="mt-2 select-none"
+            onMouseLeave={() => setActiveBarIdx(null)}
+          >
+            <div className="flex items-start gap-2">
+              {/* Quiet Y-Axis Scale Gutter */}
+              <div
+                className="w-8 sm:w-9 shrink-0 h-36 flex flex-col justify-between text-right pr-1 mono num text-[10px] leading-none"
+                style={{ color: 'var(--muted)' }}
+                aria-hidden="true"
+              >
+                <span>{maxBarValue.toLocaleString('en-US')}</span>
+                <span>{Math.round(maxBarValue / 2).toLocaleString('en-US')}</span>
+                <span>0</span>
+              </div>
+
+              {/* Plot Stage with Reference Gridlines & Interactive Columns */}
+              <div className="flex-1 min-w-0">
+                <div className="relative h-36">
+                  {/* Horizontal Reference Lines */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0"
+                    style={{ borderTop: '1px dashed var(--line)' }}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-1/2"
+                    style={{ borderTop: '1px dashed var(--line)' }}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0"
+                    style={{ borderBottom: '1px solid var(--line)' }}
+                  />
+
+                  <div className="relative z-10 flex items-end gap-1.5 sm:gap-2.5 h-full">
+                    {(overview?.dailySeries ?? []).map((pt, idx, arr) => {
+                      const mPct = Math.max(4, Math.round((pt.mergedCount / maxBarValue) * 100));
+                      const oPct = Math.max(4, Math.round((pt.openedCount / maxBarValue) * 100));
+                      const isLast = idx === arr.length - 1;
+                      const isActive = activeBarIdx === idx;
+                      const isDimmed = activeBarIdx !== null && !isActive;
+                      const net = pt.openedCount - pt.mergedCount;
+
+                      return (
+                        <div
+                          key={pt.date}
+                          className="relative flex-1 h-full flex items-end min-w-0"
+                        >
+                          {/* Floating Glass Popover on Hover / Tap */}
+                          {isActive ? (
+                            <div
+                              className="pointer-events-none absolute rounded-xl px-3 py-2 text-[11px] backdrop-blur-md z-30 whitespace-nowrap"
+                              style={{
+                                bottom: 'calc(100% + 6px)',
+                                ...(idx <= 1
+                                  ? { left: '0px' }
+                                  : idx >= arr.length - 2
+                                    ? { right: '0px' }
+                                    : { left: '50%', transform: 'translateX(-50%)' }),
+                                background: 'color-mix(in srgb, var(--s0) 96%, transparent)',
+                                border: '1px solid var(--line)',
+                                boxShadow: '0 12px 28px -8px rgba(5, 16, 38, 0.22)'
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-3 mb-1">
+                                <span className="font-semibold mono">
+                                  {pt.date.slice(5)}
+                                  {isLast ? (locale === 'zh' ? ' · 今天' : ' · Today') : ''}
+                                </span>
+                                <span
+                                  className={`mono num px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+                                    net > 0 ? 'tint-warn' : 'tint-ok'
+                                  }`}
+                                >
+                                  {locale === 'zh' ? '净 ' : 'Net '}
+                                  {net > 0 ? `+${net}` : net}
+                                </span>
+                              </div>
+                              <div className="space-y-0.5 mono num">
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span
+                                      className="w-2 h-2 rounded-xs inline-block"
+                                      style={{ background: 'var(--brand)' }}
+                                    />
+                                    <span style={{ color: 'var(--muted)' }}>
+                                      {locale === 'zh' ? '已合并' : 'Merged'}
+                                    </span>
+                                  </span>
+                                  <span>
+                                    <b>{pt.mergedCount.toLocaleString('en-US')}</b>
+                                    {pt.mergedNewPkgCount > 0 ? (
+                                      <span
+                                        className="text-[10px] ml-1"
+                                        style={{ color: 'var(--muted)' }}
+                                      >
+                                        ({locale === 'zh' ? `新包 ${pt.mergedNewPkgCount}` : `${pt.mergedNewPkgCount} new`})
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span
+                                      className="w-2 h-2 rounded-xs inline-block"
+                                      style={{
+                                        background: 'color-mix(in srgb, var(--brand) 28%, transparent)'
+                                      }}
+                                    />
+                                    <span style={{ color: 'var(--muted)' }}>
+                                      {locale === 'zh' ? '新提交' : 'Opened'}
+                                    </span>
+                                  </span>
+                                  <b>{pt.openedCount.toLocaleString('en-US')}</b>
+                                </div>
+                              </div>
+                            </div>
+                          ) : null}
+
+                          <button
+                            type="button"
+                            aria-label={`${pt.date}: ${pt.mergedCount} merged, ${pt.openedCount} opened`}
+                            onMouseEnter={() => setActiveBarIdx(idx)}
+                            onFocus={() => setActiveBarIdx(idx)}
+                            onClick={() => setActiveBarIdx((prev) => (prev === idx ? null : idx))}
+                            className="w-full h-full flex items-end gap-1 px-1 rounded-t-lg border-0 cursor-pointer transition-all duration-150 outline-none"
+                            style={{
+                              background: isActive
+                                ? 'color-mix(in srgb, var(--brand) 7%, transparent)'
+                                : 'transparent',
+                              opacity: isDimmed ? 0.45 : 1
+                            }}
+                          >
+                            <div
+                              className="flex-1 rounded-t-md transition-all duration-200"
+                              style={{ height: `${mPct}%`, background: 'var(--brand)' }}
+                            />
+                            <div
+                              className="flex-1 rounded-t-md transition-all duration-200"
+                              style={{
+                                height: `${oPct}%`,
+                                background: 'color-mix(in srgb, var(--brand) 28%, transparent)'
+                              }}
+                            />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <span
-                    className="mono text-[10px] truncate"
-                    style={{ color: isLast ? 'var(--ink)' : 'var(--muted)' }}
-                  >
-                    {isLast ? (locale === 'zh' ? '今天' : 'Today') : pt.label}
-                  </span>
                 </div>
-              );
-            })}
+
+                {/* Aligned Date Labels */}
+                <div className="flex items-center gap-1.5 sm:gap-2.5 mt-2">
+                  {(overview?.dailySeries ?? []).map((pt, idx, arr) => {
+                    const isLast = idx === arr.length - 1;
+                    const isActive = activeBarIdx === idx;
+                    return (
+                      <span
+                        key={pt.date}
+                        className="flex-1 text-center mono text-[10px] truncate transition-colors"
+                        style={{
+                          color: isActive ? 'var(--brand)' : isLast ? 'var(--ink)' : 'var(--muted)',
+                          fontWeight: isActive ? 700 : 400
+                        }}
+                      >
+                        {isLast ? (locale === 'zh' ? '今天' : 'Today') : pt.label}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -334,10 +577,19 @@ export function QueueRadarView({
               <li>
                 ⚡{' '}
                 {locale === 'zh' ? (
-                  <>
-                    老包版本更新几乎<b>随到随审</b>，中位耗时{' '}
-                    <b>{formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)}</b>。
-                  </>
+                  (overview?.velocity.p50UpdateMinutes ?? 75) <= 240 ? (
+                    <>
+                      老包版本更新几乎<b>随到随审</b>，中位耗时{' '}
+                      <b>{formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)}</b>。
+                    </>
+                  ) : (
+                    <>
+                      老包版本更新快车道当前仅{' '}
+                      <b className="mono">{(funnel?.moderatorUpdate ?? 20).toLocaleString('en-US')}</b>{' '}
+                      个在排，近期合并中位耗时{' '}
+                      <b>{formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)}</b>。
+                    </>
+                  )
                 ) : (
                   <>
                     Existing package updates merge quickly — median{' '}

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { DailyThroughputPoint, OverviewResponse } from '../../shared/types';
 import {
   formatDuration,
@@ -30,10 +30,20 @@ interface HomeViewProps {
   onToast: (msg: string) => void;
 }
 
+interface PulsePointGeo {
+  x: number;
+  y: number;
+  xPct: number;
+  yPct: number;
+}
+
 function buildPulseSvgGeometry(series: DailyThroughputPoint[] | undefined): {
   linePath: string;
   areaPath: string;
   endY: number;
+  pts: PulsePointGeo[];
+  peakVal: number;
+  avgVal: number;
 } {
   if (!series || series.length < 2) {
     const linePath =
@@ -41,24 +51,33 @@ function buildPulseSvgGeometry(series: DailyThroughputPoint[] | undefined): {
     return {
       linePath,
       areaPath: `${linePath} L 1000 110 L 0 110 Z`,
-      endY: 40
+      endY: 40,
+      pts: [],
+      peakVal: 0,
+      avgVal: 0
     };
   }
 
-  // Plot daily merged throughput as a smooth spline across 0..1000 x 16..92
+  // Plot daily merged throughput across X=32..968 (so edge dots & tooltips never clip) and Y=18..86
   const values = series.map((d) => d.mergedCount);
   const minV = Math.min(...values);
-  const maxV = Math.max(...values, minV + 50);
-  const span = Math.max(50, maxV - minV);
+  const maxV = Math.max(...values);
+  const span = Math.max(40, maxV - minV);
+  const sum = values.reduce((acc, v) => acc + v, 0);
 
-  const pts = values.map((v, i) => {
-    const x = Math.round((i / (values.length - 1)) * 1000);
+  const pts: PulsePointGeo[] = values.map((v, i) => {
+    const x = Math.round(32 + (i / (values.length - 1)) * 936);
     const norm = (v - minV) / span;
-    const y = Math.round(88 - norm * 66);
-    return { x, y };
+    const y = Math.round(86 - norm * 64);
+    return {
+      x,
+      y,
+      xPct: Number((x / 10).toFixed(2)),
+      yPct: Number(((y / 110) * 100).toFixed(2))
+    };
   });
 
-  let d = `M ${pts[0].x} ${pts[0].y}`;
+  let d = `M 0 ${pts[0].y} L ${pts[0].x} ${pts[0].y}`;
   for (let i = 0; i < pts.length - 1; i++) {
     const p0 = pts[i];
     const p1 = pts[i + 1];
@@ -68,10 +87,14 @@ function buildPulseSvgGeometry(series: DailyThroughputPoint[] | undefined): {
   }
 
   const last = pts[pts.length - 1];
+  const fullLine = `${d} L 1000 ${last.y}`;
   return {
-    linePath: d,
-    areaPath: `${d} L 1000 110 L 0 110 Z`,
-    endY: last.y
+    linePath: fullLine,
+    areaPath: `${fullLine} L 1000 110 L 0 110 Z`,
+    endY: last.y,
+    pts,
+    peakVal: maxV,
+    avgVal: Math.round(sum / values.length)
   };
 }
 
@@ -94,10 +117,13 @@ export function HomeView({
   onSelectPresetPack,
   onToast
 }: HomeViewProps) {
-  const pulseGeo = useMemo(
-    () => buildPulseSvgGeometry(overview?.dailySeries),
-    [overview?.dailySeries]
-  );
+  const [activePulseIdx, setActivePulseIdx] = useState<number | null>(null);
+  const pulseSeries = overview?.dailySeries ?? [];
+  const pulseGeo = useMemo(() => buildPulseSvgGeometry(pulseSeries), [pulseSeries]);
+  const activePulseDay =
+    activePulseIdx !== null && pulseSeries[activePulseIdx] ? pulseSeries[activePulseIdx] : null;
+  const activePulseGeoPt =
+    activePulseIdx !== null && pulseGeo.pts[activePulseIdx] ? pulseGeo.pts[activePulseIdx] : null;
 
   const updateHoursStr = useMemo(() => {
     const mins = overview?.velocity.p50UpdateMinutes ?? 72;
@@ -350,60 +376,232 @@ export function HomeView({
             </div>
           )}
 
-          {/* Signature Pulse Line */}
-          <svg
-            viewBox="0 0 1000 110"
-            className="w-full mt-5 sm:mt-6 h-[76px] sm:h-[90px]"
-            preserveAspectRatio="none"
-            aria-hidden="true"
-          >
-            <defs>
-              <linearGradient id="wp-pg" x1="0" x2="1">
-                <stop offset="0" stopColor="#155CE8" stopOpacity="0.28" />
-                <stop offset="1" stopColor="#318EFD" />
-              </linearGradient>
-              <linearGradient id="wp-pf" x1="0" x2="0" y1="0" y2="1">
-                <stop offset="0" stopColor="#318EFD" stopOpacity="0.22" />
-                <stop offset="1" stopColor="#318EFD" stopOpacity="0" />
-              </linearGradient>
-            </defs>
-            <path d={pulseGeo.areaPath} fill="url(#wp-pf)" />
-            <path
-              className="pulse-path"
-              d={pulseGeo.linePath}
-              fill="none"
-              stroke="url(#wp-pg)"
-              strokeWidth="3.2"
-              strokeLinecap="round"
-            />
-            <circle
-              className="pulse-dot"
-              cx="994"
-              cy={pulseGeo.endY}
-              r="4.5"
-              fill="#318EFD"
-            />
-          </svg>
-
+          {/* Interactive Signature Pulse Chart */}
           <div
-            className="flex justify-between text-[11px] mono mt-1"
-            style={{ color: 'var(--muted)' }}
+            className="mt-5 sm:mt-6 pt-4"
+            style={{ borderTop: '1px solid var(--line)' }}
           >
-            {overview?.dailySeries && overview.dailySeries.length >= 7 ? (
-              <>
-                <span>{overview.dailySeries[0].label}</span>
-                <span>{overview.dailySeries[2].label}</span>
-                <span>{overview.dailySeries[4].label}</span>
-                <span>{locale === 'zh' ? '今天' : 'Today'}</span>
-              </>
-            ) : (
-              <>
-                <span>-6d</span>
-                <span>-4d</span>
-                <span>-2d</span>
-                <span>{locale === 'zh' ? '今天' : 'Today'}</span>
-              </>
-            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] mb-1.5">
+              <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--muted)' }}>
+                <span
+                  className="w-2.5 h-0.5 rounded-full inline-block"
+                  style={{ background: '#318EFD' }}
+                />
+                {locale === 'zh' ? '近 7 日每日合并趋势' : '7-Day Daily Merge Trend'}
+              </span>
+              {pulseGeo.peakVal > 0 ? (
+                <span className="mono num" style={{ color: 'var(--muted)' }}>
+                  {locale === 'zh'
+                    ? `峰值 ${pulseGeo.peakVal.toLocaleString('en-US')} · 日均 ${pulseGeo.avgVal.toLocaleString('en-US')}/天`
+                    : `Peak ${pulseGeo.peakVal.toLocaleString('en-US')} · Avg ${pulseGeo.avgVal.toLocaleString('en-US')}/d`}
+                </span>
+              ) : null}
+            </div>
+
+            <div
+              className="relative h-[84px] sm:h-[96px] select-none"
+              onMouseLeave={() => setActivePulseIdx(null)}
+            >
+              {/* Subtle reference lines */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-[20%]"
+                style={{ borderTop: '1px dashed color-mix(in srgb, var(--line) 85%, transparent)' }}
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-[62%]"
+                style={{ borderTop: '1px dashed color-mix(in srgb, var(--line) 85%, transparent)' }}
+              />
+
+              <svg
+                viewBox="0 0 1000 110"
+                className="w-full h-full"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient id="wp-pg" x1="0" x2="1">
+                    <stop offset="0" stopColor="#155CE8" stopOpacity="0.34" />
+                    <stop offset="1" stopColor="#318EFD" />
+                  </linearGradient>
+                  <linearGradient id="wp-pf" x1="0" x2="0" y1="0" y2="1">
+                    <stop offset="0" stopColor="#318EFD" stopOpacity="0.22" />
+                    <stop offset="1" stopColor="#318EFD" stopOpacity="0" />
+                  </linearGradient>
+                </defs>
+                <path d={pulseGeo.areaPath} fill="url(#wp-pf)" />
+                <path
+                  className="pulse-path"
+                  d={pulseGeo.linePath}
+                  fill="none"
+                  stroke="url(#wp-pg)"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                />
+              </svg>
+
+              {/* Crisp HTML nodes, crosshair & floating popover */}
+              <div className="pointer-events-none absolute inset-0">
+                {pulseGeo.pts.map((pt, idx) => {
+                  const isLast = idx === pulseGeo.pts.length - 1;
+                  const isActive = activePulseIdx === idx;
+                  return (
+                    <span
+                      key={idx}
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform duration-150 ${
+                        isLast && activePulseIdx === null ? 'pulse-dot' : ''
+                      }`}
+                      style={{
+                        left: `${pt.xPct}%`,
+                        top: `${pt.yPct}%`,
+                        width: isActive ? '11px' : isLast ? '8px' : '5.5px',
+                        height: isActive ? '11px' : isLast ? '8px' : '5.5px',
+                        background: isActive || isLast ? '#318EFD' : 'var(--s0)',
+                        border: isActive ? '2px solid var(--s0)' : '1.5px solid #318EFD',
+                        boxShadow: isActive
+                          ? '0 0 0 4px color-mix(in srgb, var(--brand) 22%, transparent)'
+                          : 'none',
+                        zIndex: isActive ? 15 : 5
+                      }}
+                    />
+                  );
+                })}
+
+                {activePulseDay && activePulseGeoPt ? (
+                  <>
+                    <div
+                      className="absolute top-0 bottom-0 -translate-x-1/2"
+                      style={{
+                        left: `${activePulseGeoPt.xPct}%`,
+                        borderLeft: '1px dashed color-mix(in srgb, var(--brand) 52%, transparent)'
+                      }}
+                    />
+                    <div
+                      className="absolute rounded-xl px-3 py-2 text-[11px] backdrop-blur-md z-20 whitespace-nowrap"
+                      style={{
+                        bottom: 'calc(100% + 6px)',
+                        ...(activePulseIdx === 0
+                          ? { left: '0px' }
+                          : activePulseIdx === pulseSeries.length - 1
+                            ? { right: '0px' }
+                            : {
+                                left: `${activePulseGeoPt.xPct}%`,
+                                transform: 'translateX(-50%)'
+                              }),
+                        background: 'color-mix(in srgb, var(--s0) 95%, transparent)',
+                        border: '1px solid var(--line)',
+                        boxShadow: '0 12px 28px -8px rgba(5, 16, 38, 0.22)'
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-3 mb-1">
+                        <span className="font-semibold mono">
+                          {activePulseDay.date.slice(5)}
+                          {activePulseIdx === pulseSeries.length - 1
+                            ? locale === 'zh'
+                              ? ' · 今天'
+                              : ' · Today'
+                            : ''}
+                        </span>
+                        {(() => {
+                          const net = activePulseDay.openedCount - activePulseDay.mergedCount;
+                          return (
+                            <span
+                              className={`mono num px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+                                net > 0 ? 'tint-warn' : 'tint-ok'
+                              }`}
+                            >
+                              {locale === 'zh' ? '净 ' : 'Net '}
+                              {net > 0 ? `+${net}` : net}
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      <div className="flex items-center gap-3 mono num">
+                        <span>
+                          <span style={{ color: '#318EFD' }}>●</span>{' '}
+                          <span style={{ color: 'var(--muted)' }}>
+                            {locale === 'zh' ? '合并 ' : 'Merged '}
+                          </span>
+                          <b>{activePulseDay.mergedCount.toLocaleString('en-US')}</b>
+                        </span>
+                        <span>
+                          <span style={{ color: 'var(--muted)' }}>○ </span>
+                          <span style={{ color: 'var(--muted)' }}>
+                            {locale === 'zh' ? '新提 ' : 'Opened '}
+                          </span>
+                          <b>{activePulseDay.openedCount.toLocaleString('en-US')}</b>
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+
+              {/* 7 full-height scrubbing columns (hover + mobile tap) */}
+              {pulseSeries.length >= 2 ? (
+                <div
+                  className="absolute inset-0 grid z-10"
+                  style={{ gridTemplateColumns: `repeat(${pulseSeries.length}, minmax(0, 1fr))` }}
+                >
+                  {pulseSeries.map((pt, idx) => (
+                    <button
+                      key={pt.date}
+                      type="button"
+                      aria-label={`${pt.date}: ${pt.mergedCount} merged, ${pt.openedCount} opened`}
+                      onMouseEnter={() => setActivePulseIdx(idx)}
+                      onFocus={() => setActivePulseIdx(idx)}
+                      onClick={() => setActivePulseIdx((prev) => (prev === idx ? null : idx))}
+                      className="h-full w-full cursor-crosshair bg-transparent border-0 p-0 outline-none"
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            <div
+              className="grid text-[11px] mono mt-1.5"
+              style={{
+                gridTemplateColumns:
+                  pulseSeries.length >= 2
+                    ? `repeat(${pulseSeries.length}, minmax(0, 1fr))`
+                    : 'repeat(4, minmax(0, 1fr))',
+                color: 'var(--muted)'
+              }}
+            >
+              {pulseSeries.length >= 2 ? (
+                pulseSeries.map((pt, idx) => {
+                  const isLast = idx === pulseSeries.length - 1;
+                  const isActive = activePulseIdx === idx;
+                  const hideOnMobile = !isActive && !isLast && idx % 2 === 1;
+                  return (
+                    <span
+                      key={pt.date}
+                      className={`${
+                        idx === 0
+                          ? 'text-left'
+                          : isLast
+                            ? 'text-right'
+                            : 'text-center'
+                      } ${hideOnMobile ? 'hidden sm:inline' : ''}`}
+                      style={{
+                        color: isActive ? 'var(--brand)' : isLast ? 'var(--ink)' : 'var(--muted)',
+                        fontWeight: isActive ? 700 : 400
+                      }}
+                    >
+                      {isLast ? (locale === 'zh' ? '今天' : 'Today') : pt.label}
+                    </span>
+                  );
+                })
+              ) : (
+                <>
+                  <span>-6d</span>
+                  <span className="text-center">-4d</span>
+                  <span className="text-center">-2d</span>
+                  <span className="text-right">{locale === 'zh' ? '今天' : 'Today'}</span>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </section>

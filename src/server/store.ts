@@ -34,8 +34,10 @@ const CDN_MSIX_URL =
 const CATALOG_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const PR_STALE_INTERVAL_MS = 5 * 60 * 1000;
 
-const GREEN_MOD_FILTER =
-  'label:Validation-Completed -label:Needs-Author-Feedback -label:Needs-CLA -label:Blocking-Issue -label:Moderator-Approved -label:Error-Hash-Mismatch -label:Validation-404-Error';
+const NO_BLOCKING_FILTER =
+  '-label:Needs-Author-Feedback -label:Needs-CLA -label:Blocking-Issue -label:Error-Hash-Mismatch -label:Installer-Hash-Mismatch -label:Validation-404-Error -label:Possible-Duplicate -label:Binary-Validation-Error -label:Manifest-Validation-Error';
+
+const GREEN_MOD_FILTER = `label:Validation-Completed -label:Moderator-Approved ${NO_BLOCKING_FILTER}`;
 
 const GENERIC_TAGS = new Set([
   'foss',
@@ -499,8 +501,8 @@ async function fetchGlobalTelemetry(): Promise<{
         totalOpen: search(query: "repo:${WINGET_REPO} is:pr is:open", type: ISSUE) { issueCount }
         modNewPkg: search(query: "repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} label:New-Package", type: ISSUE) { issueCount }
         modUpdate: search(query: "repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} -label:New-Package", type: ISSUE) { issueCount }
-        openApproved: search(query: "repo:${WINGET_REPO} is:pr is:open label:Moderator-Approved", type: ISSUE) { issueCount }
-        validating: search(query: "repo:${WINGET_REPO} is:pr is:open -label:Validation-Completed -label:Azure-Pipeline-Passed -label:Needs-Author-Feedback -label:Needs-CLA -label:Blocking-Issue -label:Moderator-Approved", type: ISSUE) { issueCount }
+        openApproved: search(query: "repo:${WINGET_REPO} is:pr is:open label:Moderator-Approved ${NO_BLOCKING_FILTER}", type: ISSUE) { issueCount }
+        validating: search(query: "repo:${WINGET_REPO} is:pr is:open -label:Validation-Completed -label:Azure-Pipeline-Passed -label:Moderator-Approved ${NO_BLOCKING_FILTER}", type: ISSUE) { issueCount }
         merged24h: search(query: "repo:${WINGET_REPO} is:pr is:merged merged:>=${since24hIso}", type: ISSUE) { issueCount }
         mergedNewPkg24h: search(query: "repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since24hIso}", type: ISSUE) { issueCount }
         mergedNewPkg7d: search(query: "repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since7dIso}", type: ISSUE) { issueCount }
@@ -941,9 +943,21 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
       });
     }
 
-    const updateWaits = recentMergedPrs
-      .filter((r) => r.lane !== 'newpkg')
-      .map((r) => r.waitMinutes);
+    // Deduplicate multi-locale batch bursts (e.g. 60+ Mozilla.Firefox.<locale> PRs merged at once)
+    // and exclude 'removal' PRs so a single stalled batch never skews fast-lane p50 to days.
+    const seenUpdateFamily = new Set<string>();
+    const updateWaits: number[] = [];
+    for (const r of recentMergedPrs) {
+      if (r.lane !== 'update') continue;
+      const parts = r.packageId.split('.');
+      const familyKey =
+        parts.length >= 3
+          ? `${parts[0]}.${parts[1]}@${r.targetVersion ?? ''}`
+          : `${r.packageId}@${r.targetVersion ?? ''}`;
+      if (seenUpdateFamily.has(familyKey)) continue;
+      seenUpdateFamily.add(familyKey);
+      updateWaits.push(r.waitMinutes);
+    }
     const newPkgWaits = [...newlyAddedPrs, ...recentMergedPrs.filter((r) => r.lane === 'newpkg')]
       .map((r) => r.waitMinutes);
 
@@ -969,8 +983,8 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     metric('pulse.pr_sync.duration_ms', Math.round(performance.now() - startedAt));
 
     await Promise.all([
-      cacheSet('pr-snapshot:v4', snapshot, 600),
-      cacheSet('pr-snapshot:backup:v4', snapshot, 86400)
+      cacheSet('pr-snapshot:v5', snapshot, 600),
+      cacheSet('pr-snapshot:backup:v5', snapshot, 86400)
     ]);
     return snapshot;
   } catch (err) {
@@ -982,7 +996,7 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
       })
     );
     if (prSnapshotState) return prSnapshotState;
-    const backup = await cacheGet<PrSnapshot>('pr-snapshot:backup:v4');
+    const backup = await cacheGet<PrSnapshot>('pr-snapshot:backup:v5');
     if (backup && backup.globalCounts) {
       prSnapshotState = backup;
       return backup;
@@ -1011,7 +1025,7 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     return prSnapshotState;
   }
 
-  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v4');
+  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v5');
   if (cached && cached.globalCounts) {
     prSnapshotState = cached;
     return cached;
@@ -2097,7 +2111,7 @@ export async function queryQueuePage(opts: {
     };
   }
 
-  const cacheKey = `queue-page:v1:${filter}:${sort}:${q.toLowerCase()}:${requestedPage}:${perPage}`;
+  const cacheKey = `queue-page:v2:${filter}:${sort}:${q.toLowerCase()}:${requestedPage}:${perPage}`;
   const cached = await cacheGet<PaginatedQueueResponse>(cacheKey);
   if (cached) return cached;
 
@@ -2182,19 +2196,27 @@ export async function queryQueuePage(opts: {
   }
 
   // 4. Filtered or Keyword-Searched Full-Repo Query via GitHub Search API
+  const matchesQueueFilter = (item: InflightPrItem): boolean => {
+    if (filter === 'update') return item.stage === 'moderator' && item.lane !== 'newpkg';
+    if (filter === 'newpkg') return item.stage === 'moderator' && item.lane === 'newpkg';
+    if (filter === 'validating') return item.stage === 'validating';
+    if (filter === 'publishing') return item.stage === 'publishing';
+    if (filter === 'blocked') return item.stage === 'blocked';
+    return true;
+  };
+
   let filterClause = '';
   if (filter === 'update') {
     filterClause = `${GREEN_MOD_FILTER} -label:New-Package`;
   } else if (filter === 'newpkg') {
     filterClause = `${GREEN_MOD_FILTER} label:New-Package`;
   } else if (filter === 'validating') {
-    filterClause =
-      '-label:Validation-Completed -label:Azure-Pipeline-Passed -label:Needs-Author-Feedback -label:Needs-CLA -label:Blocking-Issue -label:Moderator-Approved';
+    filterClause = `-label:Validation-Completed -label:Azure-Pipeline-Passed -label:Moderator-Approved ${NO_BLOCKING_FILTER}`;
   } else if (filter === 'publishing') {
-    filterClause = 'label:Moderator-Approved';
+    filterClause = `label:Moderator-Approved ${NO_BLOCKING_FILTER}`;
   } else if (filter === 'blocked') {
     filterClause =
-      'label:Needs-Author-Feedback,Needs-CLA,Blocking-Issue,Error-Hash-Mismatch,Validation-404-Error,Possible-Duplicate,Binary-Validation-Error,Manifest-Validation-Error';
+      'label:Needs-Author-Feedback,Needs-CLA,Blocking-Issue,Error-Hash-Mismatch,Installer-Hash-Mismatch,Validation-404-Error,Possible-Duplicate,Binary-Validation-Error,Manifest-Validation-Error';
   }
 
   let qClause = '';
@@ -2220,11 +2242,6 @@ export async function queryQueuePage(opts: {
   if (searchJson && Array.isArray(searchJson.items)) {
     const rawTotal =
       typeof searchJson.total_count === 'number' ? searchJson.total_count : searchJson.items.length;
-    // GitHub Search API caps retrievable items at first 1,000
-    const effectiveTotalPages = Math.max(
-      1,
-      Math.min(maxSearchPages, Math.ceil(rawTotal / perPage))
-    );
 
     const mapped: InflightPrItem[] = [];
     let exactRankLookups = 0;
@@ -2233,7 +2250,9 @@ export async function queryQueuePage(opts: {
       const raw = searchJson.items[i];
       const existing = snap.inflightPrs.find((p) => p.prNumber === raw.number);
       if (existing && existing.queueRank) {
-        mapped.push(existing);
+        if (matchesQueueFilter(existing)) {
+          mapped.push(existing);
+        }
         continue;
       }
 
@@ -2290,15 +2309,39 @@ export async function queryQueuePage(opts: {
       if (item.queueRank !== null || item.stage !== 'moderator') {
         await cacheSet(`single-pr:v4:${item.prNumber}`, item, 240);
       }
-      mapped.push(item);
+      if (matchesQueueFilter(item)) {
+        mapped.push(item);
+      }
     }
 
+    // Also include recently merged PRs awaiting Microsoft CDN rebuild in the 'publishing' view
+    let finalItems = mapped;
+    let finalTotal = Math.max(mapped.length, rawTotal - (searchJson.items.length - mapped.length));
+    if (filter === 'publishing' && !q) {
+      const pendingCdnItems = snap.inflightPrs.filter(
+        (p) => p.stage === 'publishing' && Boolean(p.mergedAt)
+      );
+      if (pendingCdnItems.length > 0) {
+        const seenNums = new Set(mapped.map((m) => m.prNumber));
+        const extra = pendingCdnItems.filter((p) => !seenNums.has(p.prNumber));
+        finalTotal += extra.length;
+        if (safePage === 1) {
+          finalItems = [...extra, ...mapped].slice(0, perPage);
+        }
+      }
+    }
+
+    const finalTotalPages = Math.max(
+      1,
+      Math.min(maxSearchPages, Math.ceil(finalTotal / perPage))
+    );
+
     const out: PaginatedQueueResponse = {
-      items: mapped,
-      total: rawTotal,
+      items: finalItems,
+      total: finalTotal,
       page: safePage,
       perPage,
-      totalPages: effectiveTotalPages
+      totalPages: finalTotalPages
     };
     await cacheSet(cacheKey, out, 90);
     return out;

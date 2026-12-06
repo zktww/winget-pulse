@@ -66,6 +66,15 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
     );
     expect(blocked.stage).toBe('blocked');
     expect(blocked.blockingReason).toContain('SHA256');
+
+    const approvedThenHeld = classifyPrLabels(
+      ['Azure-Pipeline-Passed', 'Validation-Completed', 'Moderator-Approved', 'Needs-Author-Feedback', 'New-Package'],
+      'MichalKubilus.AutoOrtho version 0.7.2',
+      'newpkg',
+      false
+    );
+    expect(approvedThenHeld.stage).toBe('blocked');
+    expect(approvedThenHeld.blockingReason).toContain('Needs-Author-Feedback');
   });
 
   it('assigns separate FIFO queue ranks for update lane vs newpkg lane', () => {
