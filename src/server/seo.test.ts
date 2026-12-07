@@ -110,5 +110,11 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
       'https://winget.zktww.cn/pack?ids=Git.Git%2CObsidian.Obsidian&amp;lang=en'
     ]);
     expect(pack.jsonLdCount).toBe(1);
+
+    const queueRes = await renderSeoHtml('/queue', new URLSearchParams());
+    const queueSignals = parseSeoSignals(queueRes.html);
+    expect(queueSignals.h1s).toEqual(['队列雷达']);
+    expect(queueRes.html).toContain('<header class="sticky top-0 z-30 backdrop-blur-md"');
+    expect(queueRes.html).toContain('skeleton');
   });
 });

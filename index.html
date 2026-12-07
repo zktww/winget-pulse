@@ -98,25 +98,94 @@
   </head>
   <body class="antialiased">
     <div id="root"><!-- WP_SSR_ROOT_START -->
-      <main class="max-w-5xl mx-auto px-4 py-12 space-y-4">
-        <h1 class="text-2xl font-bold">WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度</h1>
-        <p>实时检索 16,600+ 款微软官方 Windows Package Manager (winget) 软件、生成可分享 .winget DSC 批量装机单，并查询 microsoft/winget-pkgs PR 排队位次与预计上线时间。</p>
-        <nav class="flex flex-wrap gap-3 text-sm">
-          <a href="/packages">全量软件库</a>
-          <a href="/queue">PR 队列雷达</a>
-          <a href="/pack">批量装机清单</a>
-          <a href="/p/Microsoft.VisualStudioCode">Visual Studio Code</a>
-          <a href="/p/Git.Git">Git</a>
-          <a href="/p/Obsidian.Obsidian">Obsidian</a>
-          <a href="/p/Microsoft.PowerToys">PowerToys</a>
-          <a href="/p/7zip.7zip">7-Zip</a>
-          <a href="/p/Microsoft.WindowsTerminal">Windows Terminal</a>
-          <a href="/p/Google.Chrome">Google Chrome</a>
-          <a href="/p/VideoLAN.VLC">VLC</a>
-          <a href="/p/voidtools.Everything">Everything</a>
-          <a href="/pr/482214">PR #482214</a>
-        </nav>
-      </main>
+      <div class="min-h-screen flex flex-col text-[14px] antialiased pb-20 md:pb-0">
+        <header
+          class="sticky top-0 z-30 backdrop-blur-md"
+          style="background: color-mix(in srgb, var(--s0) 86%, transparent); border-bottom: 1px solid var(--line)"
+        >
+          <div class="max-w-6xl mx-auto px-4 sm:px-5 h-14 flex items-center gap-2.5 sm:gap-4">
+            <a href="/" class="shrink-0">
+              <span class="inline-flex items-center gap-2 sm:gap-2.5 select-none">
+                <svg viewBox="2 8 216 202" fill="none" class="w-7 h-7 sm:w-8 sm:h-8 shrink-0" aria-hidden="true">
+                  <path d="M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z" fill="var(--body)" />
+                  <path d="M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z" fill="var(--body)" />
+                  <path d="M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z" fill="#318EFD" />
+                </svg>
+                <span class="text-[15px] sm:text-[17px] tracking-[-0.02em] leading-none whitespace-nowrap">
+                  <strong class="font-bold">WinGet</strong> <span class="font-normal">Pulse</span>
+                </span>
+              </span>
+            </a>
+            <nav class="hidden md:flex items-center gap-1 ml-3 text-[13px]">
+              <a href="/" class="px-3 py-1.5 rounded-lg font-semibold" style="background: var(--s1); color: var(--ink)">首页</a>
+              <a href="/packages" class="px-3 py-1.5 rounded-lg font-medium" style="color: var(--muted)">软件库</a>
+              <a href="/queue" class="px-3 py-1.5 rounded-lg font-medium" style="color: var(--muted)">队列雷达</a>
+              <a href="/pack" class="px-3 py-1.5 rounded-lg font-medium" style="color: var(--muted)">装机清单</a>
+            </nav>
+            <div class="flex-1"></div>
+            <div class="hidden sm:flex items-center gap-2 h-8 pl-3 pr-1.5 rounded-lg text-[12px]" style="background: var(--s1); color: var(--muted); border: 1px solid var(--line)">
+              <span>搜索…</span>
+              <kbd class="mono px-1.5 py-0.5 rounded text-[11px]" style="background: var(--s0); border: 1px solid var(--line)">⌘K</kbd>
+            </div>
+            <a href="/?lang=en" class="h-8 px-2 rounded-lg text-[12px] font-semibold mono inline-flex items-center" style="border: 1px solid var(--line); color: var(--muted)">EN</a>
+            <a href="/pack" class="hidden sm:inline-flex items-center h-8 px-3 rounded-lg text-[12px] font-semibold text-white" style="background: var(--brand)">装机单</a>
+          </div>
+        </header>
+
+        <main class="flex-1">
+          <section class="hero-glow">
+            <div class="max-w-3xl mx-auto px-4 sm:px-5 pt-12 sm:pt-16 pb-9 sm:pb-11 text-center">
+              <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[12px] mb-5 sm:mb-6 tint-brand">
+                <span class="w-1.5 h-1.5 rounded-full" style="background: var(--brand)"></span>
+                <span>实时追踪 16,600+ 款官方软件与 WinGet 审核流</span>
+              </div>
+              <h1 class="text-[32px] sm:text-[46px] font-bold leading-[1.14] tracking-[-0.03em]">
+                找 Windows 软件，<br class="sm:hidden" />看 <span style="color: var(--brand)">WinGet</span> 审核进度。
+              </h1>
+              <p class="mt-3.5 sm:mt-4 text-[14px] sm:text-[15px] max-w-xl mx-auto" style="color: var(--muted)">
+                一键复制安装命令、生成可分享批量装机单，或输入 PR 号查看还要等多久。
+              </p>
+              <div
+                class="mt-7 sm:mt-8 w-full flex items-center gap-3 h-13 sm:h-14 px-4 sm:px-5 rounded-2xl text-left text-[14px] sm:text-[15px]"
+                style="background: var(--s0); border: 1.5px solid var(--line); box-shadow: 0 16px 40px -20px color-mix(in srgb, var(--brand) 55%, transparent)"
+              >
+                <span class="text-[18px] shrink-0" style="color: var(--brand)">⌕</span>
+                <span class="flex-1 truncate" style="color: var(--muted)">搜软件名、包 ID、PR 号 (#482214) 或 @用户名</span>
+                <kbd class="hidden sm:inline-block mono px-2 py-1 rounded-md text-[12px] shrink-0" style="background: var(--s1); color: var(--muted)">⌘K</kbd>
+              </div>
+              <nav aria-label="热门软件" class="mt-4 flex flex-wrap items-center justify-center gap-2 text-[12px]">
+                <span style="color: var(--muted)">热门：</span>
+                <a href="/p/Obsidian.Obsidian" class="px-2.5 py-1 rounded-full" style="background: var(--s1)">Obsidian</a>
+                <a href="/p/Microsoft.VisualStudioCode" class="px-2.5 py-1 rounded-full" style="background: var(--s1)">VS Code</a>
+                <a href="/p/Microsoft.PowerToys" class="px-2.5 py-1 rounded-full" style="background: var(--s1)">PowerToys</a>
+                <a href="/p/7zip.7zip" class="px-2.5 py-1 rounded-full" style="background: var(--s1)">7-Zip</a>
+                <a href="/p/Git.Git" class="px-2.5 py-1 rounded-full" style="background: var(--s1)">Git</a>
+                <a href="/pr/482214" class="px-2.5 py-1 rounded-full mono" style="background: var(--s1)">#482214</a>
+                <a href="/packages" class="px-2.5 py-1 rounded-full font-medium" style="color: var(--brand); background: var(--s1)">全部软件库 →</a>
+              </nav>
+            </div>
+          </section>
+
+          <section class="max-w-6xl mx-auto px-4 sm:px-5">
+            <div class="rounded-3xl p-5 sm:p-8" style="background: var(--s1)">
+              <div class="flex items-center justify-between gap-2 mb-5">
+                <div class="flex items-center gap-2 text-[13px] font-semibold">
+                  <span class="w-2 h-2 rounded-full" style="background: var(--ok)"></span>
+                  <span>生态脉搏</span>
+                  <span class="mono text-[11px] px-1.5 py-0.5 rounded tint-ok">LIVE</span>
+                </div>
+                <a href="/queue" class="text-[12px] font-semibold" style="color: var(--brand)">查看队列雷达 →</a>
+              </div>
+              <div class="grid sm:grid-cols-3 gap-6">
+                <div class="space-y-2"><div class="h-3.5 w-28 rounded skeleton"></div><div class="h-9 w-36 rounded-lg skeleton"></div><div class="h-3.5 w-32 rounded skeleton"></div></div>
+                <div class="space-y-2"><div class="h-3.5 w-28 rounded skeleton"></div><div class="h-9 w-36 rounded-lg skeleton"></div><div class="h-3.5 w-32 rounded skeleton"></div></div>
+                <div class="space-y-2"><div class="h-3.5 w-28 rounded skeleton"></div><div class="h-9 w-36 rounded-lg skeleton"></div><div class="h-3.5 w-32 rounded skeleton"></div></div>
+              </div>
+              <div class="h-20 w-full rounded-2xl skeleton mt-6"></div>
+            </div>
+          </section>
+        </main>
+      </div>
     <!-- WP_SSR_ROOT_END --></div>
     <script type="module" src="/src/client/main.tsx"></script>
   </body>

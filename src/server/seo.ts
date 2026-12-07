@@ -17,6 +17,71 @@ import { formatEtaRangeZh } from './svg-cards.js';
 const SITE_ORIGIN = (process.env.SITE_ORIGIN || 'https://winget.zktww.cn').replace(/\/+$/, '');
 const SITEMAP_SHARD_SIZE = 5000;
 
+const LOGO_UPPER_PATH =
+  'M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z';
+const LOGO_LOWER_PATH =
+  'M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z';
+const LOGO_FIN_PATH =
+  'M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z';
+
+function renderIsomorphicShell(opts: {
+  activeNav: 'home' | 'packages' | 'queue' | 'pack';
+  isEn: boolean;
+  altLangHref: string;
+  mainHtml: string;
+}): string {
+  const { activeNav, isEn, altLangHref, mainHtml } = opts;
+  const langSuffix = isEn ? '?lang=en' : '';
+  const navDefs: Array<{ key: 'home' | 'packages' | 'queue' | 'pack'; href: string; label: string }> = [
+    { key: 'home', href: `/${langSuffix}`, label: isEn ? 'Home' : '首页' },
+    { key: 'packages', href: `/packages${langSuffix}`, label: isEn ? 'Software' : '软件库' },
+    { key: 'queue', href: `/queue${langSuffix}`, label: isEn ? 'Queue Radar' : '队列雷达' },
+    { key: 'pack', href: `/pack${langSuffix}`, label: isEn ? 'Setup Pack' : '装机清单' }
+  ];
+
+  const desktopNavHtml = navDefs
+    .map((n) => {
+      const active = n.key === activeNav;
+      return `<a href="${n.href}" class="px-3 py-1.5 rounded-lg" style="background:${active ? 'var(--s1)' : 'transparent'};color:${active ? 'var(--ink)' : 'var(--muted)'};font-weight:${active ? 600 : 500}">${n.label}</a>`;
+    })
+    .join('');
+
+  return `<div class="min-h-screen flex flex-col text-[14px] antialiased pb-20 md:pb-0">
+    <header class="sticky top-0 z-30 backdrop-blur-md" style="background:color-mix(in srgb, var(--s0) 86%, transparent);border-bottom:1px solid var(--line)">
+      <div class="max-w-6xl mx-auto px-4 sm:px-5 h-14 flex items-center gap-2.5 sm:gap-4">
+        <a href="/${langSuffix}" class="shrink-0">
+          <span class="inline-flex items-center gap-2 sm:gap-2.5 select-none">
+            <svg viewBox="2 8 216 202" fill="none" class="w-7 h-7 sm:w-8 sm:h-8 shrink-0" aria-hidden="true">
+              <path d="${LOGO_UPPER_PATH}" fill="var(--body)" />
+              <path d="${LOGO_LOWER_PATH}" fill="var(--body)" />
+              <path d="${LOGO_FIN_PATH}" fill="#318EFD" />
+            </svg>
+            <span class="text-[15px] sm:text-[17px] tracking-[-0.02em] leading-none whitespace-nowrap">
+              <strong class="font-bold">WinGet</strong> <span class="font-normal">Pulse</span>
+            </span>
+          </span>
+        </a>
+        <nav class="hidden md:flex items-center gap-1 ml-3 text-[13px]">${desktopNavHtml}</nav>
+        <div class="flex-1"></div>
+        <div class="hidden sm:flex items-center gap-2 h-8 pl-3 pr-1.5 rounded-lg text-[12px]" style="background:var(--s1);color:var(--muted);border:1px solid var(--line)">
+          <span>${isEn ? 'Search…' : '搜索…'}</span>
+          <kbd class="mono px-1.5 py-0.5 rounded text-[11px]" style="background:var(--s0);border:1px solid var(--line)">⌘K</kbd>
+        </div>
+        <a href="${escHtml(altLangHref)}" class="h-8 px-2 rounded-lg text-[12px] font-semibold mono inline-flex items-center" style="border:1px solid var(--line);color:var(--muted)">${isEn ? '中' : 'EN'}</a>
+        <a href="/pack${langSuffix}" class="hidden sm:inline-flex items-center h-8 px-3 rounded-lg text-[12px] font-semibold text-white" style="background:var(--brand)">${isEn ? 'Pack' : '装机单'}</a>
+      </div>
+    </header>
+    <main class="flex-1">${mainHtml}</main>
+    <footer class="max-w-6xl w-full mx-auto px-4 sm:px-5 py-8 flex flex-wrap items-center justify-between gap-3 text-[12px]" style="color:var(--muted);border-top:1px solid var(--line)">
+      <span><b style="color:var(--ink)">WinGet</b> Pulse · ${isEn ? 'Real-time Windows Package Manager Catalog &amp; PR Pipeline' : '实时追踪 Windows Package Manager 软件库与审核队列'}</span>
+      <div class="flex items-center gap-4 mono">
+        <a href="https://github.com/zktww/winget-pulse" target="_blank" rel="noreferrer">GitHub ↗</a>
+        <a href="https://github.com/microsoft/winget-pkgs/pulls" target="_blank" rel="noreferrer">winget-pkgs ↗</a>
+      </div>
+    </footer>
+  </div>`;
+}
+
 function toSchemaAppCategory(category: string): string {
   switch (category) {
     case 'dev':
@@ -201,32 +266,65 @@ export async function renderSeoHtml(
   ];
   const status = 200;
   const langSuffix = isEn ? '?lang=en' : '';
+  let activeNav: 'home' | 'packages' | 'queue' | 'pack' = 'home';
 
   if (cleanPath === '/') {
+    activeNav = 'home';
     const [popular, shardMeta] = await Promise.all([
       getPopularPackagesFast(16),
       getSitemapShardMeta()
     ]);
     graphNodes.push(buildFaqSchema(isEn));
-    const popLinks = popular
+    const popCards = popular
       .map(
         (p) =>
-          `<li><a href="/p/${encodeURIComponent(p.id)}${langSuffix}">${escHtml(p.name)} (${escHtml(p.id)})</a> — <code>winget install -e --id ${escHtml(p.id)}</code></li>`
+          `<a href="/p/${encodeURIComponent(p.id)}${langSuffix}" class="rounded-2xl p-3.5 block" style="background:var(--s1)">
+            <div class="font-semibold truncate">${escHtml(p.name)}</div>
+            <div class="mono text-[12px] truncate mt-0.5" style="color:var(--muted)">${escHtml(p.id)}${p.latestVersion ? ` · v${escHtml(p.latestVersion)}` : ''}</div>
+          </a>`
       )
       .join('');
 
-    ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-4">
-      <h1 class="text-2xl font-bold">${escHtml(title)}</h1>
-      <p>${escHtml(description)}</p>
-      <nav class="flex flex-wrap gap-3 text-sm">
-        <a href="/packages${langSuffix}">${isEn ? 'All Windows Packages' : '全量软件库'} (${shardMeta.totalPackages})</a>
-        <a href="/queue${langSuffix}">${isEn ? 'Live PR Queue Radar' : 'PR 队列雷达'}</a>
-        <a href="/pack${langSuffix}">${isEn ? 'DSC Setup Pack Builder' : '批量装机清单'}</a>
-      </nav>
-      <h2 class="text-lg font-semibold">${isEn ? 'Popular Windows Packages on WinGet' : '热门 Windows 官方收录软件'}</h2>
-      <ul class="space-y-1 text-sm">${popLinks}</ul>
-    </main>`;
+    ssrBodyHtml = `<section class="hero-glow">
+        <div class="max-w-3xl mx-auto px-4 sm:px-5 pt-12 sm:pt-16 pb-9 sm:pb-11 text-center">
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[12px] mb-5 sm:mb-6 tint-brand">
+            <span class="w-1.5 h-1.5 rounded-full" style="background:var(--brand)"></span>
+            <span>${isEn ? `Tracking ${shardMeta.totalPackages.toLocaleString('en-US')} Windows apps` : `正在追踪 ${shardMeta.totalPackages.toLocaleString('en-US')} 个官方软件`}</span>
+          </div>
+          <h1 class="text-[32px] sm:text-[46px] font-bold leading-[1.14] tracking-[-0.03em]">${
+            isEn
+              ? `Find Windows Apps. Track <span style="color:var(--brand)">WinGet</span> Reviews.`
+              : `找 Windows 软件，看 <span style="color:var(--brand)">WinGet</span> 审核进度。`
+          }</h1>
+          <p class="mt-3.5 sm:mt-4 text-[14px] sm:text-[15px] max-w-xl mx-auto" style="color:var(--muted)">${escHtml(description)}</p>
+          <div class="mt-7 sm:mt-8 w-full flex items-center gap-3 h-13 sm:h-14 px-4 sm:px-5 rounded-2xl text-left text-[14px] sm:text-[15px]" style="background:var(--s0);border:1.5px solid var(--line)">
+            <span class="text-[18px] shrink-0" style="color:var(--brand)">⌕</span>
+            <span class="flex-1 truncate" style="color:var(--muted)">${isEn ? 'Search software, package ID, PR (#482214), or @author' : '搜软件名、包 ID、PR 号 (#482214) 或 @用户名'}</span>
+          </div>
+          <nav class="mt-4 flex flex-wrap items-center justify-center gap-2 text-[12px]">
+            <a href="/packages${langSuffix}" class="px-2.5 py-1 rounded-full font-medium" style="color:var(--brand);background:var(--s1)">${isEn ? 'All Apps →' : '全部软件库 →'}</a>
+            <a href="/queue${langSuffix}" class="px-2.5 py-1 rounded-full" style="background:var(--s1)">${isEn ? 'Queue Radar' : 'PR 队列雷达'}</a>
+            <a href="/pack${langSuffix}" class="px-2.5 py-1 rounded-full" style="background:var(--s1)">${isEn ? 'Setup Pack' : '批量装机清单'}</a>
+            <a href="/pr/482214${langSuffix}" class="px-2.5 py-1 rounded-full mono" style="background:var(--s1)">#482214</a>
+          </nav>
+        </div>
+      </section>
+      <section class="max-w-6xl mx-auto px-4 sm:px-5">
+        <div class="rounded-3xl p-5 sm:p-8" style="background:var(--s1)">
+          <div class="grid sm:grid-cols-3 gap-6">
+            <div class="space-y-2"><div class="h-3.5 w-28 rounded skeleton"></div><div class="h-9 w-36 rounded-lg skeleton"></div><div class="h-3.5 w-32 rounded skeleton"></div></div>
+            <div class="space-y-2"><div class="h-3.5 w-28 rounded skeleton"></div><div class="h-9 w-36 rounded-lg skeleton"></div><div class="h-3.5 w-32 rounded skeleton"></div></div>
+            <div class="space-y-2"><div class="h-3.5 w-28 rounded skeleton"></div><div class="h-9 w-36 rounded-lg skeleton"></div><div class="h-3.5 w-32 rounded skeleton"></div></div>
+          </div>
+          <div class="h-20 w-full rounded-2xl skeleton mt-6"></div>
+        </div>
+      </section>
+      <section class="max-w-6xl mx-auto px-4 sm:px-5 py-9 sm:py-10">
+        <h2 class="text-[15px] font-bold mb-3">${isEn ? 'Popular Windows Packages on WinGet' : '热门 Windows 官方收录软件'}</h2>
+        <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">${popCards}</div>
+      </section>`;
   } else if (cleanPath.startsWith('/p/')) {
+    activeNav = 'packages';
     const pkgId = decodeURIComponent(cleanPath.slice(3)).replace(/\/+$/, '');
     const pkg = await getPackageSummaryFast(pkgId);
     canonical = `${SITE_ORIGIN}/p/${encodeURIComponent(pkg?.id ?? pkgId)}`;
@@ -263,30 +361,50 @@ export async function renderSeoHtml(
         }
       );
 
-      const relLinks = related
+      const relCards = related
         .map(
           (r) =>
-            `<li><a href="/p/${encodeURIComponent(r.id)}${langSuffix}">${escHtml(r.name)} (${escHtml(r.id)})</a></li>`
+            `<a href="/p/${encodeURIComponent(r.id)}${langSuffix}" class="rounded-2xl p-3.5 block" style="background:var(--s1)">
+              <div class="font-semibold truncate">${escHtml(r.name)}</div>
+              <div class="mono text-[12px] truncate mt-0.5" style="color:var(--muted)">${escHtml(r.id)}</div>
+            </a>`
         )
         .join('');
 
-      ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-4">
-        <nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / <a href="/packages${langSuffix}">${isEn ? 'Packages' : '软件库'}</a> / ${escHtml(pkg.id)}</nav>
-        <h1 class="text-2xl font-bold">${escHtml(pkg.name)} (${escHtml(pkg.id)}) ${escHtml(ver)}</h1>
-        <p>${escHtml(description)}</p>
-        <p>Publisher: ${escHtml(pkg.publisher)} · Category: <a href="/packages?category=${encodeURIComponent(pkg.category)}${isEn ? '&amp;lang=en' : ''}">${escHtml(pkg.category)}</a>${pkg.moniker ? ` · Moniker: ${escHtml(pkg.moniker)}` : ''}</p>
-        <h2 class="text-lg font-semibold">WinGet Install Command</h2>
-        <pre><code>winget install -e --id ${escHtml(pkg.id)}</code></pre>
-        ${pkg.tags.length > 0 ? `<p>Tags: ${escHtml(pkg.tags.join(', '))}</p>` : ''}
-        ${pkg.commands.length > 0 ? `<p>CLI Commands: ${escHtml(pkg.commands.join(', '))}</p>` : ''}
-        ${relLinks ? `<section><h2 class="text-lg font-semibold">${isEn ? 'Related Windows Packages' : '相关 Windows 软件推荐'}</h2><ul>${relLinks}</ul></section>` : ''}
-      </main>`;
+      ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-6">
+        <nav aria-label="Breadcrumb" class="text-[12px] flex flex-wrap items-center gap-1.5" style="color:var(--muted)">
+          <a href="/${langSuffix}">${isEn ? 'Home' : '首页'}</a> <span>/</span>
+          <a href="/packages?category=${encodeURIComponent(pkg.category)}${isEn ? '&amp;lang=en' : ''}">${isEn ? 'Packages' : '软件库'}</a> <span>/</span>
+          <span class="mono truncate">${escHtml(pkg.id)}</span>
+        </nav>
+        <div>
+          <h1 class="text-[26px] sm:text-[32px] font-bold tracking-[-0.02em] leading-tight">${escHtml(pkg.name)} <span class="text-[15px] font-normal mono" style="color:var(--muted)">(${escHtml(pkg.id)})</span></h1>
+          <p class="mt-2 text-[13px]" style="color:var(--muted)">${escHtml(pkg.publisher)} · ${escHtml(ver)}${pkg.moniker ? ` · moniker: ${escHtml(pkg.moniker)}` : ''}</p>
+          <p class="mt-3 text-[14px] max-w-2xl leading-relaxed">${escHtml(description)}</p>
+        </div>
+        <div class="rounded-2xl px-4 py-3.5 mono text-[13px]" style="background:var(--s1);border:1px solid var(--line)">
+          <code>winget install -e --id ${escHtml(pkg.id)}</code>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div class="h-20 rounded-2xl skeleton"></div>
+          <div class="h-20 rounded-2xl skeleton"></div>
+          <div class="h-20 rounded-2xl skeleton"></div>
+          <div class="h-20 rounded-2xl skeleton"></div>
+        </div>
+        ${relCards ? `<section class="pt-2"><h2 class="text-[15px] font-bold mb-3">${isEn ? 'Related Windows Packages' : '相关 Windows 软件推荐'}</h2><div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">${relCards}</div></section>` : ''}
+      </div>`;
     } else {
       title = `${pkgId} — WinGet Package & PR Status | WinGet Pulse`;
       description = `Check WinGet install command, manifest metadata, and live microsoft/winget-pkgs review status for ${pkgId}.`;
-      ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-3"><h1 class="text-2xl font-bold">${escHtml(pkgId)}</h1><p>${escHtml(description)}</p><p><a href="/packages${langSuffix}">${isEn ? 'Browse All Packages' : '浏览全量软件库'}</a></p></main>`;
+      ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-4">
+        <h1 class="text-[26px] sm:text-[30px] font-bold mono">${escHtml(pkgId)}</h1>
+        <p class="text-[14px]" style="color:var(--muted)">${escHtml(description)}</p>
+        <div class="h-14 w-full rounded-2xl skeleton"></div>
+        <p><a href="/packages${langSuffix}" style="color:var(--brand)">${isEn ? 'Browse All Packages →' : '浏览全量软件库 →'}</a></p>
+      </div>`;
     }
   } else if (cleanPath.startsWith('/pr/')) {
+    activeNav = 'queue';
     const numStr = cleanPath.slice(4).replace(/[^0-9]/g, '');
     const prNum = Number(numStr);
     canonical = `${SITE_ORIGIN}/pr/${numStr}`;
@@ -327,13 +445,30 @@ export async function renderSeoHtml(
           ]
         });
 
-        ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-4">
-          <nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / <a href="/queue${langSuffix}">${isEn ? 'Queue Radar' : '队列雷达'}</a> / #${pr.prNumber}</nav>
-          <h1 class="text-2xl font-bold">PR #${pr.prNumber}: ${escHtml(pr.title)}</h1>
-          <p>Package: <a href="/p/${encodeURIComponent(pr.packageId)}${langSuffix}">${escHtml(pr.packageId)}</a> · Author: <a href="/@${encodeURIComponent(pr.author)}${langSuffix}">@${escHtml(pr.author)}</a></p>
-          <p>Stage: ${escHtml(pr.stage)} · Lane: ${escHtml(pr.lane)} · FIFO Rank: ${escHtml(rankPart)} · Estimated Wait: ${escHtml(eta)}</p>
-          <p>GitHub Pull Request: <a href="${escHtml(pr.htmlUrl)}">${escHtml(pr.htmlUrl)}</a></p>
-        </main>`;
+        ssrBodyHtml = `<div class="max-w-4xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-5">
+          <nav aria-label="Breadcrumb" class="text-[12px] flex items-center gap-1.5" style="color:var(--muted)">
+            <a href="/${langSuffix}">${isEn ? 'Home' : '首页'}</a> <span>/</span>
+            <a href="/queue${langSuffix}">${isEn ? 'Queue Radar' : '队列雷达'}</a> <span>/</span>
+            <span class="mono">#${pr.prNumber}</span>
+          </nav>
+          <div>
+            <h1 class="text-[24px] sm:text-[28px] font-bold tracking-[-0.02em]">PR #${pr.prNumber} · ${escHtml(pr.packageId)}${pr.targetVersion ? ` v${escHtml(pr.targetVersion)}` : ''}</h1>
+            <p class="mt-2 text-[13px]" style="color:var(--muted)">
+              <a href="/p/${encodeURIComponent(pr.packageId)}${langSuffix}" style="color:var(--brand)">${escHtml(pr.packageId)}</a> · <a href="/@${encodeURIComponent(pr.author)}${langSuffix}">@${escHtml(pr.author)}</a> · <a href="${escHtml(pr.htmlUrl)}" target="_blank" rel="noreferrer">GitHub PR ↗</a>
+            </p>
+          </div>
+          <div class="grid sm:grid-cols-2 gap-4">
+            <div class="rounded-3xl p-5 sm:p-6" style="background:var(--s1)">
+              <div class="text-[12px]" style="color:var(--muted)">${isEn ? 'Queue Position (FIFO)' : '同轨排队位次 (FIFO)'}</div>
+              <div class="text-[28px] font-bold mono num mt-1">${escHtml(rankPart)}</div>
+            </div>
+            <div class="rounded-3xl p-5 sm:p-6" style="background:var(--s1)">
+              <div class="text-[12px]" style="color:var(--muted)">${isEn ? 'Estimated Merge Window' : '预计合并上线窗口'}</div>
+              <div class="text-[24px] font-bold mono num mt-1">${escHtml(eta)}</div>
+            </div>
+          </div>
+          <div class="h-28 w-full rounded-3xl skeleton"></div>
+        </div>`;
       } else {
         title = isEn
           ? `PR #${prNum} Queue Position & Merge ETA | WinGet Pulse`
@@ -341,10 +476,23 @@ export async function renderSeoHtml(
         description = isEn
           ? `Check real-time FIFO lane position, optimistic/conservative merge ETA, and validation diagnostics for microsoft/winget-pkgs PR #${prNum}.`
           : `实时查询 microsoft/winget-pkgs PR #${prNum} 的同轨 FIFO 排名、乐观/保守预计上线区间与自救修复指引。`;
-        ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-3"><h1 class="text-2xl font-bold">${escHtml(title)}</h1><p>${escHtml(description)}</p><p><a href="/queue${langSuffix}">${isEn ? 'Open Queue Radar' : '返回队列雷达'}</a></p></main>`;
+        ssrBodyHtml = `<div class="max-w-4xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-5">
+          <nav aria-label="Breadcrumb" class="text-[12px] flex items-center gap-1.5" style="color:var(--muted)">
+            <a href="/${langSuffix}">${isEn ? 'Home' : '首页'}</a> <span>/</span>
+            <a href="/queue${langSuffix}">${isEn ? 'Queue Radar' : '队列雷达'}</a> <span>/</span>
+            <span class="mono">#${prNum}</span>
+          </nav>
+          <h1 class="text-[24px] sm:text-[28px] font-bold mono">PR #${prNum}</h1>
+          <div class="grid sm:grid-cols-2 gap-4">
+            <div class="h-28 rounded-3xl skeleton"></div>
+            <div class="h-28 rounded-3xl skeleton"></div>
+          </div>
+          <div class="h-32 w-full rounded-3xl skeleton"></div>
+        </div>`;
       }
     }
   } else if (cleanPath.startsWith('/@')) {
+    activeNav = 'queue';
     const user = decodeURIComponent(cleanPath.slice(2)).replace(/[^A-Za-z0-9-]/g, '');
     canonical = `${SITE_ORIGIN}/@${user}`;
     title = isEn
@@ -360,8 +508,19 @@ export async function renderSeoHtml(
         { '@type': 'ListItem', position: 2, name: `@${user}`, item: canonical }
       ]
     });
-    ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-3"><nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / @${escHtml(user)}</nav><h1 class="text-2xl font-bold">@${escHtml(user)} — WinGet Contributor Portfolio</h1><p>${escHtml(description)}</p></main>`;
+    ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-5">
+      <nav aria-label="Breadcrumb" class="text-[12px] flex items-center gap-1.5" style="color:var(--muted)">
+        <a href="/${langSuffix}">${isEn ? 'Home' : '首页'}</a> <span>/</span>
+        <span class="mono">@${escHtml(user)}</span>
+      </nav>
+      <div>
+        <h1 class="text-[26px] sm:text-[30px] font-bold mono">@${escHtml(user)}</h1>
+        <p class="text-[13px] mt-1" style="color:var(--muted)">${escHtml(description)}</p>
+      </div>
+      <div class="h-36 w-full rounded-3xl skeleton"></div>
+    </div>`;
   } else if (cleanPath === '/queue') {
+    activeNav = 'queue';
     title = isEn
       ? 'Queue Radar — Live microsoft/winget-pkgs PR Pipeline & Backlog Telemetry | WinGet Pulse'
       : '队列雷达 — microsoft/winget-pkgs 实时审核分布与吞吐趋势 | WinGet Pulse';
@@ -378,8 +537,42 @@ export async function renderSeoHtml(
         ]
       }
     );
-    ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-3"><nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / ${isEn ? 'Queue Radar' : '队列雷达'}</nav><h1 class="text-2xl font-bold">${escHtml(title)}</h1><p>${escHtml(description)}</p><p><a href="/packages${langSuffix}">${isEn ? 'Browse Software Catalog' : '浏览全量软件库'}</a> · <a href="/pr/482214${langSuffix}">PR #482214</a></p></main>`;
+    ssrBodyHtml = `<div class="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 class="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">${isEn ? 'Queue Radar' : '队列雷达'}</h1>
+          <p class="text-[13px] mt-1" style="color:var(--muted)">${escHtml(description)}</p>
+        </div>
+        <div class="h-9 w-56 rounded-xl skeleton"></div>
+      </div>
+      <div class="mt-6 rounded-3xl p-5 sm:p-6 space-y-5" style="background:var(--s1)">
+        <div class="h-4 w-full rounded-full skeleton"></div>
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-4">
+          <div class="h-12 rounded-xl skeleton"></div>
+          <div class="h-12 rounded-xl skeleton"></div>
+          <div class="h-12 rounded-xl skeleton"></div>
+          <div class="h-12 rounded-xl skeleton"></div>
+          <div class="h-12 rounded-xl skeleton"></div>
+        </div>
+      </div>
+      <div class="mt-6 grid md:grid-cols-3 gap-4">
+        <div class="md:col-span-2 rounded-3xl p-5 sm:p-6 h-56 skeleton"></div>
+        <div class="rounded-3xl p-5 sm:p-6 flex flex-col justify-between" style="background:var(--s1)">
+          <div class="space-y-3">
+            <div class="h-4 w-28 rounded skeleton"></div>
+            <div class="h-16 w-full rounded-xl skeleton"></div>
+          </div>
+          <p class="text-[12px] mt-4">
+            <a href="/pr/482214${langSuffix}" class="font-semibold" style="color:var(--brand)">${isEn ? 'Example: Inspect PR #482214 →' : '示例：查看 #482214 新包排队详情 →'}</a>
+            <span style="color:var(--muted)"> · </span>
+            <a href="/packages${langSuffix}" style="color:var(--muted)">${isEn ? 'Software Catalog' : '软件库'}</a>
+          </p>
+        </div>
+      </div>
+      <div class="mt-6 rounded-3xl p-5 sm:p-6 h-72 skeleton"></div>
+    </div>`;
   } else if (cleanPath === '/packages') {
+    activeNav = 'packages';
     const reqCat = searchParams.get('category');
     const hub = await getCatalogHubSliceFast(reqCat, 48);
     title = isEn
@@ -395,26 +588,29 @@ export async function renderSeoHtml(
         { '@type': 'ListItem', position: 2, name: isEn ? 'Packages' : '软件库', item: canonical }
       ]
     });
-    const hubLinks = hub.items
+    const hubCards = hub.items
       .map(
         (p) =>
-          `<li><a href="/p/${encodeURIComponent(p.id)}${langSuffix}">${escHtml(p.name)} (${escHtml(p.id)})</a>${p.latestVersion ? ` v${escHtml(p.latestVersion)}` : ''}</li>`
+          `<a href="/p/${encodeURIComponent(p.id)}${langSuffix}" class="rounded-2xl p-4 block" style="background:var(--s1)">
+            <div class="font-semibold truncate">${escHtml(p.name)}</div>
+            <div class="mono text-[12px] truncate mt-0.5" style="color:var(--muted)">${escHtml(p.id)}${p.latestVersion ? ` · v${escHtml(p.latestVersion)}` : ''}</div>
+          </a>`
       )
       .join('');
-    ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-4">
-      <nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / ${isEn ? 'Packages' : '软件库'}</nav>
-      <h1 class="text-2xl font-bold">${escHtml(title)}</h1>
-      <p>${escHtml(description)}</p>
-      <nav class="flex flex-wrap gap-3 text-sm">
-        <a href="/packages${langSuffix}">${isEn ? 'All' : '全部'} (${hub.totalPackages})</a>
-        <a href="/packages?category=dev${isEn ? '&amp;lang=en' : ''}">${isEn ? 'Dev &amp; Terminal' : '开发与终端'}</a>
-        <a href="/packages?category=productivity${isEn ? '&amp;lang=en' : ''}">${isEn ? 'Productivity' : '效率与笔记'}</a>
-        <a href="/packages?category=utility${isEn ? '&amp;lang=en' : ''}">${isEn ? 'System &amp; Utilities' : '系统与网络'}</a>
-        <a href="/packages?category=media${isEn ? '&amp;lang=en' : ''}">${isEn ? 'Design &amp; Media' : '设计影音'}</a>
+    ssrBodyHtml = `<div class="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
+      <h1 class="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">${isEn ? 'Software Catalog' : '软件库'}</h1>
+      <p class="text-[13px] mt-1" style="color:var(--muted)">${escHtml(description)}</p>
+      <nav class="mt-5 flex flex-wrap gap-2 text-[12px]">
+        <a href="/packages${langSuffix}" class="px-3 py-1.5 rounded-full font-medium" style="background:var(--s1)">${isEn ? 'All' : '全部'} (${hub.totalPackages.toLocaleString('en-US')})</a>
+        <a href="/packages?category=dev${isEn ? '&amp;lang=en' : ''}" class="px-3 py-1.5 rounded-full" style="background:var(--s1)">${isEn ? 'Dev &amp; Terminal' : '开发与终端'}</a>
+        <a href="/packages?category=productivity${isEn ? '&amp;lang=en' : ''}" class="px-3 py-1.5 rounded-full" style="background:var(--s1)">${isEn ? 'Productivity' : '效率与笔记'}</a>
+        <a href="/packages?category=utility${isEn ? '&amp;lang=en' : ''}" class="px-3 py-1.5 rounded-full" style="background:var(--s1)">${isEn ? 'System &amp; Utilities' : '系统与网络'}</a>
+        <a href="/packages?category=media${isEn ? '&amp;lang=en' : ''}" class="px-3 py-1.5 rounded-full" style="background:var(--s1)">${isEn ? 'Design &amp; Media' : '设计影音'}</a>
       </nav>
-      <ul class="space-y-1 text-sm">${hubLinks}</ul>
-    </main>`;
+      <div class="mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-3">${hubCards}</div>
+    </div>`;
   } else if (cleanPath === '/pack') {
+    activeNav = 'pack';
     const rawIds = searchParams.get('ids') ?? '';
     const ids = rawIds
       .split(',')
@@ -444,10 +640,19 @@ export async function renderSeoHtml(
         { '@type': 'ListItem', position: 2, name: isEn ? 'Install Pack' : '批量装机清单', item: `${SITE_ORIGIN}/pack` }
       ]
     });
-    const packItemLinks = ids
-      .map((id) => `<li><a href="/p/${encodeURIComponent(id)}${langSuffix}">${escHtml(id)}</a></li>`)
+    const packItemCards = ids
+      .map(
+        (id) =>
+          `<a href="/p/${encodeURIComponent(id)}${langSuffix}" class="rounded-2xl p-3.5 block mono text-[13px]" style="background:var(--s1)">${escHtml(id)}</a>`
+      )
       .join('');
-    ssrBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-12 space-y-3"><nav class="text-sm"><a href="/${langSuffix}">WinGet Pulse</a> / ${isEn ? 'Install Pack' : '批量装机清单'}</nav><h1 class="text-2xl font-bold">${escHtml(title)}</h1><p>${escHtml(description)}</p>${packItemLinks ? `<ul>${packItemLinks}</ul>` : ''}</main>`;
+    ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-5">
+      <div>
+        <h1 class="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">${isEn ? 'Shareable Install Pack' : '批量装机清单'}</h1>
+        <p class="text-[13px] mt-1" style="color:var(--muted)">${escHtml(description)}</p>
+      </div>
+      ${packItemCards ? `<div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">${packItemCards}</div>` : `<div class="h-48 w-full rounded-3xl skeleton"></div>`}
+    </div>`;
   }
 
   const shell = getHtmlShell();
@@ -525,13 +730,20 @@ export async function renderSeoHtml(
   }
 
   if (ssrBodyHtml) {
+    const altLangHref = (isEn ? zhUrl : enUrl).replace(SITE_ORIGIN, '') || '/';
+    const wrappedShellHtml = renderIsomorphicShell({
+      activeNav,
+      isEn,
+      altLangHref,
+      mainHtml: ssrBodyHtml
+    });
     if (/<!--\s*WP_SSR_ROOT_START\s*-->[\s\S]*?<!--\s*WP_SSR_ROOT_END\s*-->/i.test(html)) {
       html = html.replace(
         /<!--\s*WP_SSR_ROOT_START\s*-->[\s\S]*?<!--\s*WP_SSR_ROOT_END\s*-->/i,
-        `<!-- WP_SSR_ROOT_START -->${ssrBodyHtml}<!-- WP_SSR_ROOT_END -->`
+        `<!-- WP_SSR_ROOT_START -->${wrappedShellHtml}<!-- WP_SSR_ROOT_END -->`
       );
     } else {
-      html = html.replace('<div id="root"></div>', `<div id="root">${ssrBodyHtml}</div>`);
+      html = html.replace('<div id="root"></div>', `<div id="root">${wrappedShellHtml}</div>`);
     }
   }
   return { html, status };
