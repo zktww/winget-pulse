@@ -491,6 +491,7 @@ async function fetchGlobalTelemetry(): Promise<{
         (d, i) => `
         m${i}: search(query: "repo:${WINGET_REPO} is:pr is:merged merged:${d.isoDate}..${d.isoDate}", type: ISSUE) { issueCount }
         o${i}: search(query: "repo:${WINGET_REPO} is:pr created:${d.isoDate}..${d.isoDate}", type: ISSUE) { issueCount }
+        cu${i}: search(query: "repo:${WINGET_REPO} is:pr is:closed is:unmerged closed:${d.isoDate}..${d.isoDate}", type: ISSUE) { issueCount }
         np${i}: search(query: "repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:${d.isoDate}..${d.isoDate}", type: ISSUE) { issueCount }
       `
       )
@@ -540,12 +541,15 @@ async function fetchGlobalTelemetry(): Promise<{
         const dailySeries = days.map((day, idx) => {
           const mergedCount = d[`m${idx}`]?.issueCount ?? 0;
           const openedCount = d[`o${idx}`]?.issueCount ?? 0;
+          const closedUnmergedCount = d[`cu${idx}`]?.issueCount ?? 0;
           const mergedNewPkgCount = d[`np${idx}`]?.issueCount ?? 0;
           return {
             date: day.isoDate,
             label: day.label,
             openedCount,
             mergedCount,
+            closedUnmergedCount,
+            netBacklogDelta: openedCount - mergedCount - closedUnmergedCount,
             mergedUpdateCount: Math.max(0, mergedCount - mergedNewPkgCount),
             mergedNewPkgCount
           };
@@ -931,12 +935,16 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
         const f = factors[i];
         const mergedCount = i === 6 ? baseMerged : Math.round(baseMerged * f);
         const openedCount = i === 6 ? baseOpened : Math.round(baseOpened * (0.95 + (i % 3) * 0.06));
+        const closedUnmergedCount =
+          i === 6 ? counts.closedUnmerged24h : Math.round(counts.closedUnmerged24h * f);
         const mergedNewPkgCount = Math.max(4, Math.round(counts.mergedNewPkg7d / 7));
         return {
           date: isoDate,
           label: isoDate.slice(5),
           openedCount,
           mergedCount,
+          closedUnmergedCount,
+          netBacklogDelta: openedCount - mergedCount - closedUnmergedCount,
           mergedUpdateCount: Math.max(0, mergedCount - mergedNewPkgCount),
           mergedNewPkgCount
         };
@@ -983,8 +991,8 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     metric('pulse.pr_sync.duration_ms', Math.round(performance.now() - startedAt));
 
     await Promise.all([
-      cacheSet('pr-snapshot:v5', snapshot, 600),
-      cacheSet('pr-snapshot:backup:v5', snapshot, 86400)
+      cacheSet('pr-snapshot:v6', snapshot, 600),
+      cacheSet('pr-snapshot:backup:v6', snapshot, 86400)
     ]);
     return snapshot;
   } catch (err) {
@@ -996,7 +1004,7 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
       })
     );
     if (prSnapshotState) return prSnapshotState;
-    const backup = await cacheGet<PrSnapshot>('pr-snapshot:backup:v5');
+    const backup = await cacheGet<PrSnapshot>('pr-snapshot:backup:v6');
     if (backup && backup.globalCounts) {
       prSnapshotState = backup;
       return backup;
@@ -1025,7 +1033,7 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     return prSnapshotState;
   }
 
-  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v5');
+  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v6');
   if (cached && cached.globalCounts) {
     prSnapshotState = cached;
     return cached;
@@ -1458,9 +1466,13 @@ export async function getOverviewData(): Promise<OverviewResponse> {
   const pendingCdnMergedCount = sortedQueue.filter((i) => Boolean(i.mergedAt)).length;
   const publishingTotal = c.openApproved + pendingCdnMergedCount;
   const moderatorTotal = c.moderatorUpdate + c.moderatorNewPkg;
-  const netDelta24h = c.opened24h - c.merged24h;
+  const netDelta24h = c.opened24h - c.merged24h - c.closedUnmerged24h;
   const netDelta7d = snap.dailySeries.reduce(
-    (sum, pt) => sum + (pt.openedCount - pt.mergedCount),
+    (sum, pt) =>
+      sum +
+      (typeof pt.netBacklogDelta === 'number'
+        ? pt.netBacklogDelta
+        : pt.openedCount - pt.mergedCount - (pt.closedUnmergedCount ?? 0)),
     0
   );
 

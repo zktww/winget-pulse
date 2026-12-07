@@ -139,7 +139,7 @@ export function HomeView({
   }, [overview?.velocity.newPkgEtaMinDays, overview?.velocity.newPkgEtaMaxDays]);
 
   const netDelta24h = overview?.velocity.netDelta24h ?? 0;
-  const netDeltaText = netDelta24h >= 0 ? `+${netDelta24h}` : `${netDelta24h}`;
+  const netDeltaText = netDelta24h > 0 ? `+${netDelta24h}` : `${netDelta24h}`;
 
   const badgeMarkdown = `[![WinGet](https://winget.zktww.cn/badge/pr/482214.svg)](https://winget.zktww.cn/pr/482214)`;
 
@@ -367,10 +367,18 @@ export function HomeView({
                     {locale === 'zh' ? '个' : 'PRs'}
                   </span>
                 </div>
-                <div className="text-[12px] mt-0.5" style={{ color: 'var(--muted)' }}>
-                  {locale === 'zh'
-                    ? `同期新提交 ${(overview?.velocity.opened24h ?? 0).toLocaleString('en-US')} · 净变化 ${netDeltaText}`
-                    : `Opened ${(overview?.velocity.opened24h ?? 0).toLocaleString('en-US')} · Net ${netDeltaText}`}
+                <div className="text-[12px] mt-0.5 flex flex-wrap items-center gap-x-1.5" style={{ color: 'var(--muted)' }}>
+                  <span>
+                    {locale === 'zh'
+                      ? `新提 ${(overview?.velocity.opened24h ?? 0).toLocaleString('en-US')} · 关闭 ${(overview?.velocity.closedUnmerged24h ?? 0).toLocaleString('en-US')} ·`
+                      : `Opened ${(overview?.velocity.opened24h ?? 0).toLocaleString('en-US')} · Closed ${(overview?.velocity.closedUnmerged24h ?? 0).toLocaleString('en-US')} ·`}
+                  </span>
+                  <span
+                    className="mono num font-medium"
+                    style={{ color: netDelta24h > 0 ? 'var(--warn)' : 'var(--ok)' }}
+                  >
+                    {locale === 'zh' ? `积压 ${netDeltaText}` : `Backlog ${netDeltaText}`}
+                  </span>
                 </div>
               </div>
             </div>
@@ -504,20 +512,24 @@ export function HomeView({
                             : ''}
                         </span>
                         {(() => {
-                          const net = activePulseDay.openedCount - activePulseDay.mergedCount;
+                          const closedCnt = activePulseDay.closedUnmergedCount ?? 0;
+                          const net =
+                            typeof activePulseDay.netBacklogDelta === 'number'
+                              ? activePulseDay.netBacklogDelta
+                              : activePulseDay.openedCount - activePulseDay.mergedCount - closedCnt;
                           return (
                             <span
                               className={`mono num px-1.5 py-0.2 rounded text-[10px] font-semibold ${
                                 net > 0 ? 'tint-warn' : 'tint-ok'
                               }`}
                             >
-                              {locale === 'zh' ? '净 ' : 'Net '}
+                              {locale === 'zh' ? '积压 ' : 'Backlog '}
                               {net > 0 ? `+${net}` : net}
                             </span>
                           );
                         })()}
                       </div>
-                      <div className="flex items-center gap-3 mono num">
+                      <div className="flex items-center gap-2.5 mono num">
                         <span>
                           <span style={{ color: '#318EFD' }}>●</span>{' '}
                           <span style={{ color: 'var(--muted)' }}>
@@ -531,6 +543,13 @@ export function HomeView({
                             {locale === 'zh' ? '新提 ' : 'Opened '}
                           </span>
                           <b>{activePulseDay.openedCount.toLocaleString('en-US')}</b>
+                        </span>
+                        <span>
+                          <span style={{ color: 'var(--muted)' }}>× </span>
+                          <span style={{ color: 'var(--muted)' }}>
+                            {locale === 'zh' ? '关闭 ' : 'Closed '}
+                          </span>
+                          <b>{(activePulseDay.closedUnmergedCount ?? 0).toLocaleString('en-US')}</b>
                         </span>
                       </div>
                     </div>

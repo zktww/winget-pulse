@@ -434,7 +434,11 @@ export function QueueRadarView({
                       const isLast = idx === arr.length - 1;
                       const isActive = activeBarIdx === idx;
                       const isDimmed = activeBarIdx !== null && !isActive;
-                      const net = pt.openedCount - pt.mergedCount;
+                      const closedCnt = pt.closedUnmergedCount ?? 0;
+                      const net =
+                        typeof pt.netBacklogDelta === 'number'
+                          ? pt.netBacklogDelta
+                          : pt.openedCount - pt.mergedCount - closedCnt;
 
                       return (
                         <div
@@ -467,7 +471,7 @@ export function QueueRadarView({
                                     net > 0 ? 'tint-warn' : 'tint-ok'
                                   }`}
                                 >
-                                  {locale === 'zh' ? '净 ' : 'Net '}
+                                  {locale === 'zh' ? '积压 ' : 'Backlog '}
                                   {net > 0 ? `+${net}` : net}
                                 </span>
                               </div>
@@ -507,6 +511,20 @@ export function QueueRadarView({
                                     </span>
                                   </span>
                                   <b>{pt.openedCount.toLocaleString('en-US')}</b>
+                                </div>
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span
+                                      className="w-2 text-center inline-block leading-none"
+                                      style={{ color: 'var(--muted)' }}
+                                    >
+                                      ×
+                                    </span>
+                                    <span style={{ color: 'var(--muted)' }}>
+                                      {locale === 'zh' ? '未合关闭' : 'Closed'}
+                                    </span>
+                                  </span>
+                                  <b>{closedCnt.toLocaleString('en-US')}</b>
                                 </div>
                               </div>
                             </div>
@@ -621,14 +639,14 @@ export function QueueRadarView({
                 📈{' '}
                 {locale === 'zh' ? (
                   <>
-                    近 7 日净变化{' '}
+                    近 7 日积压净变化{' '}
                     <b
                       className="mono"
                       style={{ color: net7d > 0 ? 'var(--warn)' : 'var(--ok)' }}
                     >
                       {net7d > 0 ? `+${net7d}` : net7d}
                     </b>
-                    ，{net7d > 0 ? '总队列仍在小幅增长。' : '队列正在净消化。'}
+                    ，{net7d > 0 ? '总队列仍在小幅增长。' : '总队列正在净消化。'}
                   </>
                 ) : (
                   <>

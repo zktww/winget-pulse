@@ -81,6 +81,8 @@ export interface DailyThroughputPoint {
   label: string;
   openedCount: number;
   mergedCount: number;
+  closedUnmergedCount: number;
+  netBacklogDelta: number;
   mergedUpdateCount: number;
   mergedNewPkgCount: number;
 }
