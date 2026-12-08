@@ -461,10 +461,14 @@ async function fetchJsonSafe<T>(url: string, init?: RequestInit): Promise<T | nu
   return null;
 }
 
-async function fetchSearchCountRest(q: string): Promise<number | null> {
+async function fetchSearchCountRest(q: string, timeoutMs?: number): Promise<number | null> {
+  const init: RequestInit = { headers: buildGitHubHeaders() };
+  if (timeoutMs && timeoutMs > 0) {
+    init.signal = AbortSignal.timeout(timeoutMs);
+  }
   const json = await fetchJsonSafe<GitHubSearchResponse>(
     `https://api.github.com/search/issues?q=${encodeURIComponent(q)}&per_page=1`,
-    { headers: buildGitHubHeaders() }
+    init
   );
   return typeof json?.total_count === 'number' ? json.total_count : null;
 }
@@ -992,7 +996,7 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
 
     await Promise.all([
       cacheSet('pr-snapshot:v6', snapshot, 600),
-      cacheSet('pr-snapshot:backup:v6', snapshot, 86400)
+      cacheSet('pr-snapshot:backup:v6', snapshot, 7 * 86400)
     ]);
     return snapshot;
   } catch (err) {
@@ -1013,22 +1017,33 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
   }
 }
 
-async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
+function triggerBackgroundPrRefresh(cat?: CatalogState): void {
+  if (prRefreshPromise) return;
+  const task = (cat ? Promise.resolve(cat) : ensureCatalogReady())
+    .then((readyCat) => fetchLivePrSnapshot(readyCat))
+    .then((fresh) => {
+      prSnapshotState = fresh;
+      return fresh;
+    })
+    .catch(() => {
+      // Errors already logged inside fetchLivePrSnapshot
+      return prSnapshotState as PrSnapshot;
+    })
+    .finally(() => {
+      prRefreshPromise = null;
+    });
+  prRefreshPromise = task;
+  try {
+    waitUntil(task);
+  } catch {
+    // Ignore outside Vercel runtime
+  }
+}
+
+async function peekPrSnapshotNonBlocking(cat?: CatalogState): Promise<PrSnapshot | null> {
   if (prSnapshotState) {
-    if (Date.now() - prSnapshotState.fetchedAtMs > PR_STALE_INTERVAL_MS && !prRefreshPromise) {
-      prRefreshPromise = fetchLivePrSnapshot(cat)
-        .then((fresh) => {
-          prSnapshotState = fresh;
-          return fresh;
-        })
-        .finally(() => {
-          prRefreshPromise = null;
-        });
-      try {
-        waitUntil(prRefreshPromise);
-      } catch {
-        // Ignore outside Vercel runtime
-      }
+    if (Date.now() - prSnapshotState.fetchedAtMs > PR_STALE_INTERVAL_MS) {
+      triggerBackgroundPrRefresh(cat);
     }
     return prSnapshotState;
   }
@@ -1037,6 +1052,37 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
   if (cached && cached.globalCounts) {
     prSnapshotState = cached;
     return cached;
+  }
+
+  const backup = await cacheGet<PrSnapshot>('pr-snapshot:backup:v6');
+  triggerBackgroundPrRefresh(cat);
+  if (backup && backup.globalCounts) {
+    prSnapshotState = backup;
+    return backup;
+  }
+  return null;
+}
+
+async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
+  if (prSnapshotState) {
+    if (Date.now() - prSnapshotState.fetchedAtMs > PR_STALE_INTERVAL_MS) {
+      triggerBackgroundPrRefresh(cat);
+    }
+    return prSnapshotState;
+  }
+
+  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v6');
+  if (cached && cached.globalCounts) {
+    prSnapshotState = cached;
+    return cached;
+  }
+
+  // Serve warm 7-day backup immediately (SWR) while refreshing fresh telemetry in background
+  const backup = await cacheGet<PrSnapshot>('pr-snapshot:backup:v6');
+  if (backup && backup.globalCounts) {
+    prSnapshotState = backup;
+    triggerBackgroundPrRefresh(cat);
+    return backup;
   }
 
   if (!prRefreshPromise) {
@@ -1287,6 +1333,154 @@ export async function getPackageSummaryFast(packageId: string): Promise<PackageS
   return mapPackageRow(row, cachedInflight ?? null);
 }
 
+function scheduleDetached(promise: Promise<unknown>): void {
+  try {
+    waitUntil(promise);
+  } catch {
+    // Ignore outside Vercel runtime
+  }
+}
+
+/**
+ * Ultra-fast dedicated lookup for `/badge/pr/:num.svg` designed to stay well under
+ * GitHub Camo's strict 4.0-second upstream timeout even on cold starts.
+ * Never blocks on full 39-alias GraphQL snapshot syncs or unnecessary SQLite loads.
+ */
+export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem | null> {
+  const freshKey = `single-pr:v4:${prNumber}`;
+  const backupKey = `single-pr:backup:v4:${prNumber}`;
+
+  const cached = await cacheGet<InflightPrItem>(freshKey);
+  if (cached) return cached;
+
+  const [prRes, snap, backupPr] = await Promise.all([
+    fetch(`https://api.github.com/repos/${WINGET_REPO}/pulls/${prNumber}`, {
+      headers: buildGitHubHeaders(),
+      signal: AbortSignal.timeout(1800)
+    }).catch(() => null),
+    peekPrSnapshotNonBlocking(),
+    cacheGet<InflightPrItem>(backupKey)
+  ]);
+
+  if (!prRes) return backupPr;
+  if (prRes.status === 404) return null;
+  if (!prRes.ok) return backupPr;
+
+  const raw = (await prRes.json().catch(() => null)) as (GitHubRestPr & { merged?: boolean }) | null;
+  if (!raw) return backupPr;
+
+  const isMerged = Boolean(raw.merged || raw.merged_at);
+  let lookupPublished: (pkgId: string) => { name: string; latest_version: string } | null =
+    () => null;
+
+  if (isMerged || catalogState) {
+    const cat = catalogState ?? (await ensureCatalogReady().catch(() => null));
+    if (cat) {
+      const stmt = cat.db.prepare(`SELECT name, latest_version FROM packages WHERE id = ?`);
+      lookupPublished = (pkgId: string) => {
+        const row = stmt.get(pkgId) as { name: string; latest_version: string } | undefined;
+        return row ?? null;
+      };
+    }
+  }
+
+  if (raw.state === 'closed' && !isMerged) {
+    const closedItem = mapRawRestPrToItem(raw, lookupPublished, false);
+    closedItem.stage = 'blocked';
+    closedItem.blockingReason = '该 PR 已关闭且未合并 (Closed without merge)';
+    closedItem.etaConfidence = 'low';
+    scheduleDetached(
+      Promise.all([cacheSet(freshKey, closedItem, 300), cacheSet(backupKey, closedItem, 7 * 86400)])
+    );
+    return closedItem;
+  }
+
+  const item = mapRawRestPrToItem(raw, lookupPublished, isMerged);
+  if (isMerged) {
+    const alreadySynced =
+      Boolean(item.publishedVersion) &&
+      Boolean(item.targetVersion) &&
+      item.publishedVersion === item.targetVersion;
+    item.labels = alreadySynced ? ['Merged', 'CDN-Synced'] : ['Merged', 'Pending-CDN-Refresh'];
+    scheduleDetached(
+      Promise.all([cacheSet(freshKey, item, 300), cacheSet(backupKey, item, 7 * 86400)])
+    );
+    return item;
+  }
+
+  if (item.stage === 'moderator') {
+    const snapMatch = snap?.inflightPrs.find((p) => p.prNumber === prNumber);
+    const snapLaneTotal =
+      item.lane === 'newpkg'
+        ? (snap?.globalCounts.moderatorNewPkg ?? 0)
+        : (snap?.globalCounts.moderatorUpdate ?? 0);
+
+    if (snapMatch && snapMatch.queueRank !== null) {
+      item.queueRank = snapMatch.queueRank;
+      item.laneTotal = Math.max(snapMatch.queueRank, snapLaneTotal || snapMatch.laneTotal);
+    } else {
+      const laneFilter = item.lane === 'newpkg' ? 'label:New-Package' : '-label:New-Package';
+      const [aheadCount, liveLaneTotal] = await Promise.all([
+        fetchSearchCountRest(
+          `repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} ${laneFilter} created:<${raw.created_at}`,
+          1200
+        ),
+        snapLaneTotal > 0
+          ? Promise.resolve(snapLaneTotal)
+          : fetchSearchCountRest(
+              `repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} ${laneFilter}`,
+              1200
+            )
+      ]);
+
+      if (aheadCount !== null) {
+        item.queueRank = aheadCount + 1;
+        item.laneTotal = Math.max(
+          item.queueRank,
+          liveLaneTotal ?? backupPr?.laneTotal ?? item.queueRank
+        );
+      } else if (backupPr && backupPr.stage === 'moderator' && backupPr.queueRank !== null) {
+        item.queueRank = backupPr.queueRank;
+        item.laneTotal = Math.max(
+          backupPr.queueRank,
+          liveLaneTotal ?? backupPr.laneTotal ?? backupPr.queueRank
+        );
+      } else {
+        item.queueRank = null;
+        item.laneTotal = liveLaneTotal ?? backupPr?.laneTotal ?? 0;
+      }
+    }
+  } else if (snap) {
+    item.laneTotal =
+      item.stage === 'validating'
+        ? snap.globalCounts.validating
+        : item.stage === 'publishing'
+          ? snap.globalCounts.openApproved
+          : snap.globalCounts.blocked;
+  }
+
+  if (snap && (item.queueRank !== null || item.stage !== 'moderator')) {
+    const eta = computeEtaRange({
+      stage: item.stage,
+      lane: item.lane,
+      rank: item.queueRank,
+      updateHourlyRate: snap.updateHourlyRate,
+      newPkg7dDailyRate: snap.newPkg7dDailyRate,
+      newPkg30dDailyRate: snap.newPkg30dDailyRate
+    });
+    item.estimatedWaitMinutes = eta.estimatedWaitMinutes;
+    item.etaMinMinutes = eta.etaMinMinutes;
+    item.etaMaxMinutes = eta.etaMaxMinutes;
+    item.etaConfidence = eta.etaConfidence;
+  }
+
+  const freshTtl = item.stage === 'moderator' && item.queueRank === null ? 60 : 240;
+  scheduleDetached(
+    Promise.all([cacheSet(freshKey, item, freshTtl), cacheSet(backupKey, item, 7 * 86400)])
+  );
+  return item;
+}
+
 export async function getPackageBadgeTarget(packageId: string): Promise<{
   pkg: PackageSummary | null;
   inflightPr: InflightPrItem | null;
@@ -1296,28 +1490,59 @@ export async function getPackageBadgeTarget(packageId: string): Promise<{
     return { pkg: fastPkg, inflightPr: fastPkg.inflight ?? null };
   }
 
-  const cat = await ensureCatalogReady();
-  const snap = await ensurePrSnapshot(cat);
   const lowerId = packageId.toLowerCase();
+  const freshBadgeKey = `pkg-badge-pr:v1:${lowerId}`;
+  const backupBadgeKey = `pkg-badge-pr:backup:v1:${lowerId}`;
 
-  let found = snap.inflightPrs.filter((p) => p.packageId.toLowerCase() === lowerId);
+  const cachedBadgePr = await cacheGet<{ pr: InflightPrItem | null }>(freshBadgeKey);
+  if (cachedBadgePr) {
+    return { pkg: fastPkg, inflightPr: cachedBadgePr.pr };
+  }
+
+  const cat = await ensureCatalogReady();
+  const [snap, backupBadgePr] = await Promise.all([
+    peekPrSnapshotNonBlocking(cat),
+    cacheGet<{ pr: InflightPrItem | null }>(backupBadgeKey)
+  ]);
+
+  let found = snap ? snap.inflightPrs.filter((p) => p.packageId.toLowerCase() === lowerId) : [];
   if (found.length === 0 && packageId.includes('.')) {
     const cacheKey = `pkg-prs:v4:${lowerId}`;
     const cached = await cacheGet<InflightPrItem[]>(cacheKey);
     if (cached) {
       found = cached;
     } else {
-      const remote = await searchRemoteOpenPrs(`"${packageId}" in:title`, cat, snap, 3);
-      found = remote.items.filter((p) => p.packageId.toLowerCase() === lowerId);
-      await cacheSet(cacheKey, found, 240);
+      const searchQ = `repo:${WINGET_REPO} is:pr is:open "${packageId}" in:title`;
+      const searchRes = await fetchJsonSafe<GitHubSearchResponse>(
+        `https://api.github.com/search/issues?q=${encodeURIComponent(searchQ)}&per_page=3`,
+        {
+          headers: buildGitHubHeaders(),
+          signal: AbortSignal.timeout(1400)
+        }
+      );
+      if (!searchRes && backupBadgePr) {
+        return { pkg: fastPkg, inflightPr: backupBadgePr.pr };
+      }
+      const rawItems = searchRes?.items ?? [];
+      found = rawItems
+        .map((raw) => mapRawRestPrToItem(raw, () => null, false))
+        .filter((p) => p.packageId.toLowerCase() === lowerId);
+      scheduleDetached(cacheSet(cacheKey, found, 240));
     }
   }
 
   let primaryPr = found[0] ?? null;
   if (primaryPr && primaryPr.stage === 'moderator' && primaryPr.queueRank === null) {
-    const exact = await fetchSinglePrWithExactRank(primaryPr.prNumber, cat, snap);
+    const exact = await getPrBadgeTarget(primaryPr.prNumber);
     if (exact) primaryPr = exact;
   }
+
+  scheduleDetached(
+    Promise.all([
+      cacheSet(freshBadgeKey, { pr: primaryPr }, 240),
+      cacheSet(backupBadgeKey, { pr: primaryPr }, 7 * 86400)
+    ])
+  );
 
   return { pkg: fastPkg, inflightPr: primaryPr };
 }

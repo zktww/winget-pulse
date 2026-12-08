@@ -6,6 +6,8 @@ import {
   parsePrTitleAndPaths
 } from './classifier';
 import { classifyBadgeEmbedRequest } from './badge-telemetry';
+import { renderPrBadgeSvg } from './svg-cards';
+import { app } from './app';
 import type { InflightPrItem } from '../shared/types';
 
 describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
@@ -178,5 +180,47 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
         secFetchSite: null
       }).shouldTrack
     ).toBe(false);
+  });
+
+  it('renders truthful fallback badge text when exact rank is deferred and emits Camo-resilient SWR/ETag headers', async () => {
+    const unrankedNewPkg: InflightPrItem = {
+      prNumber: 482214,
+      title: 'New package: zktww.ChatGPTInstaller version 1.5.1',
+      packageId: 'zktww.ChatGPTInstaller',
+      packageName: null,
+      publishedVersion: null,
+      targetVersion: '1.5.1',
+      author: 'zktww',
+      stage: 'moderator',
+      lane: 'newpkg',
+      queueRank: null,
+      laneTotal: 5100,
+      estimatedWaitMinutes: null,
+      labels: ['Validation-Completed', 'New-Package'],
+      blockingReason: null,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+      mergedAt: null,
+      htmlUrl: 'https://github.com/microsoft/winget-pkgs/pull/482214'
+    };
+
+    const svgNoRank = renderPrBadgeSvg(unrankedNewPkg, 482214);
+    expect(svgNoRank).toContain('in queue v1.5.1');
+    expect(svgNoRank).not.toContain('#1/');
+
+    const res = await app.request('https://winget.zktww.cn/badge/pkg/Git.Git.svg');
+    expect(res.status).toBe(200);
+    const cacheCtrl = res.headers.get('cache-control') ?? '';
+    const cdnCacheCtrl = res.headers.get('cdn-cache-control') ?? '';
+    const etag = res.headers.get('etag');
+    expect(cacheCtrl).not.toContain('must-revalidate');
+    expect(cacheCtrl).toContain('stale-if-error=86400');
+    expect(cdnCacheCtrl).toContain('stale-while-revalidate=86400');
+    expect(etag).toMatch(/^W\/"/);
+
+    const res304 = await app.request('https://winget.zktww.cn/badge/pkg/Git.Git.svg', {
+      headers: { 'If-None-Match': etag! }
+    });
+    expect(res304.status).toBe(304);
   });
 });

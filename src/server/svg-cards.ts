@@ -106,12 +106,19 @@ export function renderPrBadgeSvg(pr: InflightPrItem | null, prNumber: number): s
       rightText = pr.mergedAt ? `syncing CDN${ver}` : `approved${ver}`;
       color = '#0E9F6E';
     } else if (pr.stage === 'moderator' && pr.lane !== 'newpkg') {
-      rightText = `update #${pr.queueRank ?? 1}/${pr.laneTotal || '?'}`;
+      rightText =
+        pr.queueRank !== null
+          ? `update #${pr.queueRank}/${pr.laneTotal || '?'}`
+          : `update queued${ver}`;
       color = '#155CE8';
     } else if (pr.stage === 'moderator' && pr.lane === 'newpkg') {
-      const rStr = (pr.queueRank ?? 1).toLocaleString('en-US');
-      const tStr = (pr.laneTotal || 4940).toLocaleString('en-US');
-      rightText = `queued #${rStr}/${tStr}`;
+      if (pr.queueRank !== null) {
+        const rStr = pr.queueRank.toLocaleString('en-US');
+        const tStr = (pr.laneTotal || 5000).toLocaleString('en-US');
+        rightText = `queued #${rStr}/${tStr}`;
+      } else {
+        rightText = `in queue${ver}`;
+      }
       color = '#D97706';
     } else if (pr.stage === 'validating') {
       rightText = 'validating CI';

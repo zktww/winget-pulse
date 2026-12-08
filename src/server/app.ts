@@ -8,6 +8,7 @@ import {
   getPackageDetail,
   getPackageSummaryFast,
   getPackagesBatch,
+  getPrBadgeTarget,
   getPrDiagnosis,
   listCatalogPackages,
   queryQueuePage,
@@ -45,8 +46,54 @@ const CATALOG_CDN_CACHE = 'public, s-maxage=1800, stale-while-revalidate=21600';
 const CATALOG_BROWSER_CACHE = 'public, max-age=60, stale-while-revalidate=300';
 const REALTIME_CDN_CACHE = 'public, s-maxage=60, stale-while-revalidate=300';
 const REALTIME_BROWSER_CACHE = 'public, max-age=15, stale-while-revalidate=60';
-const BADGE_CDN_CACHE = 'public, s-maxage=60, stale-while-revalidate=180';
-const BADGE_BROWSER_CACHE = 'public, max-age=60, must-revalidate';
+const BADGE_CDN_CACHE =
+  'public, s-maxage=60, stale-while-revalidate=86400, stale-if-error=86400';
+const BADGE_BROWSER_CACHE =
+  'public, max-age=60, stale-while-revalidate=3600, stale-if-error=86400';
+const BADGE_DEGRADED_CDN_CACHE = 'public, s-maxage=15, stale-while-revalidate=60';
+const BADGE_DEGRADED_BROWSER_CACHE = 'public, max-age=15, stale-while-revalidate=60';
+// Hard ceiling well below GitHub Camo's 4.0-second upstream socket timeout
+const BADGE_ORIGIN_DEADLINE_MS = 2500;
+
+function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        resolve(fallback);
+      });
+  });
+}
+
+function computeWeakEtag(body: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < body.length; i++) {
+    hash ^= body.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `W/"${(hash >>> 0).toString(16)}-${body.length.toString(16)}"`;
+}
+
+function buildBadgeSvgResponse(svg: string, reqHeaders: Headers, isHealthy: boolean): Response {
+  const etag = computeWeakEtag(svg);
+  const headers: Record<string, string> = {
+    'Content-Type': 'image/svg+xml; charset=utf-8',
+    'CDN-Cache-Control': isHealthy ? BADGE_CDN_CACHE : BADGE_DEGRADED_CDN_CACHE,
+    'Cache-Control': isHealthy ? BADGE_BROWSER_CACHE : BADGE_DEGRADED_BROWSER_CACHE,
+    ETag: etag,
+    'Access-Control-Allow-Origin': '*',
+    'Cross-Origin-Resource-Policy': 'cross-origin'
+  };
+  if (isHealthy && reqHeaders.get('if-none-match') === etag) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(svg, { status: 200, headers });
+}
 
 function safeMetric(name: string, value: number, attrs?: Record<string, string>): void {
   try {
@@ -233,25 +280,24 @@ async function handlePrBadge(rawParam: string, reqHeaders: Headers): Promise<Res
       headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' }
     });
   }
-  const diag = await getPrDiagnosis(prNum);
-  const pr = diag?.pr ?? null;
-  safeMetric('pulse.badge.pr', 1, { found: diag ? 'true' : 'false' });
+  const startedAt = performance.now();
+  const pr = await withDeadline(getPrBadgeTarget(prNum), BADGE_ORIGIN_DEADLINE_MS, null);
+  const isHealthy = Boolean(pr && (pr.stage !== 'moderator' || pr.queueRank !== null));
+  safeMetric('pulse.badge.pr', 1, {
+    found: pr ? 'true' : 'false',
+    healthy: isHealthy ? 'true' : 'false'
+  });
+  safeMetric('pulse.badge.pr.duration_ms', Math.round(performance.now() - startedAt));
   trackBadgeImpression({
     kind: 'pr',
-    target: pr?.packageId && pr.packageId !== 'Unknown.PRTitle'
-      ? `${pr.packageId} (#${prNum})`
-      : `#${prNum}`,
+    target:
+      pr?.packageId && pr.packageId !== 'Unknown.PRTitle'
+        ? `${pr.packageId} (#${prNum})`
+        : `#${prNum}`,
     state: pr ? pr.stage : 'not_found',
     requestHeaders: reqHeaders
   });
-  return new Response(renderPrBadgeSvg(pr, prNum), {
-    status: 200,
-    headers: {
-      'Content-Type': 'image/svg+xml; charset=utf-8',
-      'CDN-Cache-Control': BADGE_CDN_CACHE,
-      'Cache-Control': BADGE_BROWSER_CACHE
-    }
-  });
+  return buildBadgeSvgResponse(renderPrBadgeSvg(pr, prNum), reqHeaders, isHealthy);
 }
 
 app.get('/api/badge/pr/:raw', (c) => handlePrBadge(c.req.param('raw'), c.req.raw.headers));
@@ -265,23 +311,26 @@ async function handlePackageBadge(rawParam: string, reqHeaders: Headers): Promis
       headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' }
     });
   }
-  const { pkg, inflightPr } = await getPackageBadgeTarget(pkgId);
+  const startedAt = performance.now();
+  const { pkg, inflightPr } = await withDeadline(
+    getPackageBadgeTarget(pkgId),
+    BADGE_ORIGIN_DEADLINE_MS,
+    { pkg: null, inflightPr: null }
+  );
   const state = pkg?.latestVersion ? 'published' : inflightPr ? 'inflight' : 'missing';
-  safeMetric('pulse.badge.pkg', 1, { state });
+  const isHealthy = Boolean(
+    pkg?.latestVersion ||
+      (inflightPr && (inflightPr.stage !== 'moderator' || inflightPr.queueRank !== null))
+  );
+  safeMetric('pulse.badge.pkg', 1, { state, healthy: isHealthy ? 'true' : 'false' });
+  safeMetric('pulse.badge.pkg.duration_ms', Math.round(performance.now() - startedAt));
   trackBadgeImpression({
     kind: 'pkg',
     target: pkg?.id ?? inflightPr?.packageId ?? pkgId,
     state,
     requestHeaders: reqHeaders
   });
-  return new Response(renderPackageBadgeSvg(pkg, inflightPr, pkgId), {
-    status: 200,
-    headers: {
-      'Content-Type': 'image/svg+xml; charset=utf-8',
-      'CDN-Cache-Control': BADGE_CDN_CACHE,
-      'Cache-Control': BADGE_BROWSER_CACHE
-    }
-  });
+  return buildBadgeSvgResponse(renderPackageBadgeSvg(pkg, inflightPr, pkgId), reqHeaders, isHealthy);
 }
 
 app.get('/api/badge/pkg/:raw', (c) => handlePackageBadge(c.req.param('raw'), c.req.raw.headers));
