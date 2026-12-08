@@ -4,12 +4,15 @@ import { formatDuration, formatEtaRange, formatRelativeAgo, type Locale } from '
 import { PaginationBar } from '../components/PaginationBar';
 import { SpaLink } from '../components/SpaLink';
 import { QueueRowBadge } from '../components/StatusPill';
-import type { RouteState } from '../lib/router';
+import { buildHref, withLocaleParam, type RouteState } from '../lib/router';
 
 interface QueueRadarViewProps {
   overview: OverviewResponse | null;
   loading: boolean;
   initialFilter?: string;
+  initialSort?: string;
+  initialQuery?: string;
+  initialPage?: number;
   locale: Locale;
   onNavigate: (route: RouteState) => void;
 }
@@ -17,22 +20,28 @@ interface QueueRadarViewProps {
 type QueueFilter = 'all' | 'update' | 'newpkg' | 'validating' | 'publishing' | 'blocked';
 type QueueSort = 'rank' | 'wait_desc' | 'newest';
 
+const VALID_FILTERS: QueueFilter[] = ['all', 'update', 'newpkg', 'validating', 'publishing', 'blocked'];
+const VALID_SORTS: QueueSort[] = ['rank', 'wait_desc', 'newest'];
 const PER_PAGE = 20;
 
 export function QueueRadarView({
   overview,
   loading,
   initialFilter,
+  initialSort,
+  initialQuery = '',
+  initialPage = 1,
   locale,
   onNavigate
 }: QueueRadarViewProps) {
-  const [filter, setFilter] = useState<QueueFilter>(() => {
-    const valid: QueueFilter[] = ['all', 'update', 'newpkg', 'validating', 'publishing', 'blocked'];
-    return valid.includes(initialFilter as QueueFilter) ? (initialFilter as QueueFilter) : 'all';
-  });
-  const [sortBy, setSortBy] = useState<QueueSort>('rank');
-  const [keyword, setKeyword] = useState('');
-  const [page, setPage] = useState(1);
+  const [filter, setFilter] = useState<QueueFilter>(() =>
+    VALID_FILTERS.includes(initialFilter as QueueFilter) ? (initialFilter as QueueFilter) : 'all'
+  );
+  const [sortBy, setSortBy] = useState<QueueSort>(() =>
+    VALID_SORTS.includes(initialSort as QueueSort) ? (initialSort as QueueSort) : 'rank'
+  );
+  const [keyword, setKeyword] = useState(initialQuery);
+  const [page, setPage] = useState(initialPage > 0 ? initialPage : 1);
   const [prJump, setPrJump] = useState('');
   const [hoveredSeg, setHoveredSeg] = useState<QueueFilter | null>(null);
   const [activeBarIdx, setActiveBarIdx] = useState<number | null>(null);
@@ -41,10 +50,40 @@ export function QueueRadarView({
   const [queueLoading, setQueueLoading] = useState(true);
   const tableTopRef = useRef<HTMLDivElement | null>(null);
 
-  // Reset to page 1 when filter, sort, or search keyword changes
-  useEffect(() => {
+  const applyFilter = (next: QueueFilter) => {
+    setFilter(next);
     setPage(1);
-  }, [filter, sortBy, keyword]);
+  };
+
+  // Sync state when browser Back/Forward restores /queue?...
+  useEffect(() => {
+    setFilter(
+      VALID_FILTERS.includes(initialFilter as QueueFilter) ? (initialFilter as QueueFilter) : 'all'
+    );
+    setSortBy(
+      VALID_SORTS.includes(initialSort as QueueSort) ? (initialSort as QueueSort) : 'rank'
+    );
+    setKeyword(initialQuery);
+    setPage(initialPage > 0 ? initialPage : 1);
+  }, [initialFilter, initialSort, initialQuery, initialPage]);
+
+  // Mirror active filter, sort, search keyword & page to URL so refresh/share/Back preserve state
+  useEffect(() => {
+    const targetHref = withLocaleParam(
+      buildHref({
+        name: 'queue',
+        filter: filter !== 'all' ? filter : undefined,
+        sort: sortBy !== 'rank' ? sortBy : undefined,
+        q: keyword.trim() || undefined,
+        page: page > 1 ? page : undefined
+      }),
+      locale
+    );
+    const currentHref = `${window.location.pathname}${window.location.search}`;
+    if (targetHref !== currentHref) {
+      window.history.replaceState(null, '', targetHref);
+    }
+  }, [filter, sortBy, keyword, page, locale]);
 
   // Fetch server-backed paginated & full-repo searchable queue slice
   useEffect(() => {
@@ -263,7 +302,7 @@ export function QueueRadarView({
                       aria-label={`${locale === 'zh' ? seg.labelZh : seg.labelEn}: ${seg.rawCount}`}
                       onMouseEnter={() => setHoveredSeg(seg.key)}
                       onFocus={() => setHoveredSeg(seg.key)}
-                      onClick={() => setFilter(filter === seg.key ? 'all' : seg.key)}
+                      onClick={() => applyFilter(filter === seg.key ? 'all' : seg.key)}
                       className="h-full border-0 p-0 cursor-pointer transition-opacity duration-150 outline-none"
                       style={{
                         width: `${seg.widthPct}%`,
@@ -281,7 +320,7 @@ export function QueueRadarView({
         <div className="mt-5 grid grid-cols-2 sm:grid-cols-5 gap-4 text-[12px]">
           <button
             type="button"
-            onClick={() => setFilter(filter === 'validating' ? 'all' : 'validating')}
+            onClick={() => applyFilter(filter === 'validating' ? 'all' : 'validating')}
             className="text-left rounded-2xl p-2.5 -m-2.5 card-hover cursor-pointer"
           >
             <span
@@ -298,7 +337,7 @@ export function QueueRadarView({
 
           <button
             type="button"
-            onClick={() => setFilter(filter === 'update' ? 'all' : 'update')}
+            onClick={() => applyFilter(filter === 'update' ? 'all' : 'update')}
             className="text-left rounded-2xl p-2.5 -m-2.5 card-hover cursor-pointer"
           >
             <span
@@ -315,7 +354,7 @@ export function QueueRadarView({
 
           <button
             type="button"
-            onClick={() => setFilter(filter === 'newpkg' ? 'all' : 'newpkg')}
+            onClick={() => applyFilter(filter === 'newpkg' ? 'all' : 'newpkg')}
             className="text-left rounded-2xl p-2.5 -m-2.5 card-hover cursor-pointer"
           >
             <span
@@ -332,7 +371,7 @@ export function QueueRadarView({
 
           <button
             type="button"
-            onClick={() => setFilter(filter === 'publishing' ? 'all' : 'publishing')}
+            onClick={() => applyFilter(filter === 'publishing' ? 'all' : 'publishing')}
             className="text-left rounded-2xl p-2.5 -m-2.5 card-hover cursor-pointer"
           >
             <span
@@ -349,7 +388,7 @@ export function QueueRadarView({
 
           <button
             type="button"
-            onClick={() => setFilter(filter === 'blocked' ? 'all' : 'blocked')}
+            onClick={() => applyFilter(filter === 'blocked' ? 'all' : 'blocked')}
             className="text-left rounded-2xl p-2.5 -m-2.5 card-hover cursor-pointer"
           >
             <span
@@ -373,7 +412,7 @@ export function QueueRadarView({
             <b className="text-[14px]">
               {locale === 'zh' ? '近 7 日：合并 vs 新提交' : 'Last 7 Days: Merged vs Opened'}
             </b>
-            <div className="flex items-center gap-3 text-[12px]" style={{ color: 'var(--muted)' }}>
+            <div className="flex flex-wrap items-center gap-3 text-[12px]" style={{ color: 'var(--muted)' }}>
               <span className="inline-flex items-center gap-1.5">
                 <span
                   className="w-2.5 h-2.5 rounded-xs inline-block"
@@ -387,6 +426,16 @@ export function QueueRadarView({
                   style={{ background: 'color-mix(in srgb, var(--brand) 26%, transparent)' }}
                 />
                 {locale === 'zh' ? '新提交' : 'Opened'}
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[11px]">
+                <span
+                  className="w-2.5 h-2.5 rounded-xs inline-block"
+                  style={{
+                    border: '1.5px dashed var(--brand)',
+                    background: 'color-mix(in srgb, var(--brand) 16%, transparent)'
+                  }}
+                />
+                {locale === 'zh' ? '今日统计中' : 'Today (live)'}
               </span>
             </div>
           </div>
@@ -527,6 +576,22 @@ export function QueueRadarView({
                                   <b>{closedCnt.toLocaleString('en-US')}</b>
                                 </div>
                               </div>
+                              {isLast ? (
+                                <div
+                                  className="mt-1.5 pt-1 text-[10px]"
+                                  style={{ color: 'var(--muted)', borderTop: '1px dashed var(--line)' }}
+                                >
+                                  {(() => {
+                                    const utcHrs = Math.max(
+                                      0.5,
+                                      Math.round(((Date.now() % 86400_000) / 3600_000) * 10) / 10
+                                    );
+                                    return locale === 'zh'
+                                      ? `⏳ 今日进行中 · UTC 已过 ${utcHrs}h / 24h`
+                                      : `⏳ In progress · ${utcHrs}h / 24h UTC`;
+                                  })()}
+                                </div>
+                              ) : null}
                             </div>
                           ) : null}
 
@@ -545,15 +610,33 @@ export function QueueRadarView({
                             }}
                           >
                             <div
-                              className="flex-1 rounded-t-md transition-all duration-200"
-                              style={{ height: `${mPct}%`, background: 'var(--brand)' }}
+                              className="flex-1 rounded-t-md transition-all duration-200 box-border"
+                              style={
+                                isLast
+                                  ? {
+                                      height: `${mPct}%`,
+                                      background: 'color-mix(in srgb, var(--brand) 28%, transparent)',
+                                      border: '1.5px dashed var(--brand)',
+                                      borderBottom: 'none'
+                                    }
+                                  : { height: `${mPct}%`, background: 'var(--brand)' }
+                              }
                             />
                             <div
-                              className="flex-1 rounded-t-md transition-all duration-200"
-                              style={{
-                                height: `${oPct}%`,
-                                background: 'color-mix(in srgb, var(--brand) 28%, transparent)'
-                              }}
+                              className="flex-1 rounded-t-md transition-all duration-200 box-border"
+                              style={
+                                isLast
+                                  ? {
+                                      height: `${oPct}%`,
+                                      background: 'color-mix(in srgb, var(--brand) 10%, transparent)',
+                                      border: '1.5px dashed color-mix(in srgb, var(--brand) 52%, transparent)',
+                                      borderBottom: 'none'
+                                    }
+                                  : {
+                                      height: `${oPct}%`,
+                                      background: 'color-mix(in srgb, var(--brand) 28%, transparent)'
+                                    }
+                              }
                             />
                           </button>
                         </div>
@@ -576,7 +659,7 @@ export function QueueRadarView({
                           fontWeight: isActive ? 700 : 400
                         }}
                       >
-                        {isLast ? (locale === 'zh' ? '今天' : 'Today') : pt.label}
+                        {isLast ? (locale === 'zh' ? '今天*' : 'Today*') : pt.label}
                       </span>
                     );
                   })}
@@ -703,7 +786,7 @@ export function QueueRadarView({
                 <button
                   key={key}
                   type="button"
-                  onClick={() => setFilter(key)}
+                  onClick={() => applyFilter(key)}
                   className="px-3 py-1 rounded-full whitespace-nowrap font-medium cursor-pointer transition-colors"
                   style={{
                     background: active ? 'var(--brand)' : 'var(--s0)',
@@ -723,7 +806,10 @@ export function QueueRadarView({
             >
               <input
                 value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
+                onChange={(e) => {
+                  setKeyword(e.target.value);
+                  setPage(1);
+                }}
                 placeholder={
                   locale === 'zh'
                     ? '搜全量 PR：包名 / #PR / @作者…'
@@ -734,7 +820,10 @@ export function QueueRadarView({
               {keyword ? (
                 <button
                   type="button"
-                  onClick={() => setKeyword('')}
+                  onClick={() => {
+                    setKeyword('');
+                    setPage(1);
+                  }}
                   aria-label="Clear search"
                   className="absolute right-2 text-[11px] opacity-60 hover:opacity-100 cursor-pointer"
                 >
@@ -745,7 +834,10 @@ export function QueueRadarView({
 
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as QueueSort)}
+              onChange={(e) => {
+                setSortBy(e.target.value as QueueSort);
+                setPage(1);
+              }}
               aria-label="Sort queue"
               className="h-8 px-2.5 rounded-lg text-[12px] outline-none cursor-pointer shrink-0"
               style={{ background: 'var(--s0)', border: '1px solid var(--line)', color: 'var(--ink)' }}

@@ -265,6 +265,20 @@ async function main() {
     `[prepare-catalog] Generated static public/sitemap.txt (${allTxtUrls.length} URLs) and public/sitemap.xml (${shardCount} package shards).`
   );
 
+  // Copy WASM & WOFF font assets into data/ so Vercel Serverless Function includeFiles ("data/**") always bundles them
+  const runtimeAssets = [
+    ['node_modules/@resvg/resvg-wasm/index_bg.wasm', 'resvg.wasm'],
+    ['node_modules/@fontsource/inter/files/inter-latin-400-normal.woff', 'inter-400.woff'],
+    ['node_modules/@fontsource/inter/files/inter-latin-700-normal.woff', 'inter-700.woff'],
+    ['node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-600-normal.woff', 'mono-600.woff']
+  ];
+  for (const [srcRel, destName] of runtimeAssets) {
+    const srcPath = path.resolve(process.cwd(), srcRel);
+    if (fs.existsSync(srcPath)) {
+      fs.copyFileSync(srcPath, path.join(DATA_DIR, destName));
+    }
+  }
+
   // On Vercel production builds, ping IndexNow with core & top seed URLs (non-blocking)
   if (process.env.VERCEL_ENV === 'production') {
     const indexNowKey = process.env.INDEXNOW_KEY || 'a4f8b92e1c7d43059e6a8b1f2c3d4e5f';

@@ -38,7 +38,8 @@ interface PulsePointGeo {
 }
 
 function buildPulseSvgGeometry(series: DailyThroughputPoint[] | undefined): {
-  linePath: string;
+  solidLinePath: string;
+  partialLinePath: string;
   areaPath: string;
   endY: number;
   pts: PulsePointGeo[];
@@ -49,7 +50,8 @@ function buildPulseSvgGeometry(series: DailyThroughputPoint[] | undefined): {
     const linePath =
       'M0 70 C 60 68, 110 40, 166 46 S 270 88, 333 84 S 430 30, 500 58 S 610 96, 666 72 S 780 18, 833 34 S 950 52, 1000 40';
     return {
-      linePath,
+      solidLinePath: linePath,
+      partialLinePath: '',
       areaPath: `${linePath} L 1000 110 L 0 110 Z`,
       endY: 40,
       pts: [],
@@ -58,12 +60,13 @@ function buildPulseSvgGeometry(series: DailyThroughputPoint[] | undefined): {
     };
   }
 
-  // Plot daily merged throughput across X=32..968 (so edge dots & tooltips never clip) and Y=18..86
+  // Compute daily average over completed 24h days so partial "Today" never skews daily average downward
   const values = series.map((d) => d.mergedCount);
+  const completedValues = values.length > 1 ? values.slice(0, -1) : values;
   const minV = Math.min(...values);
   const maxV = Math.max(...values);
   const span = Math.max(40, maxV - minV);
-  const sum = values.reduce((acc, v) => acc + v, 0);
+  const completedSum = completedValues.reduce((acc, v) => acc + v, 0);
 
   const pts: PulsePointGeo[] = values.map((v, i) => {
     const x = Math.round(32 + (i / (values.length - 1)) * 936);
@@ -77,24 +80,31 @@ function buildPulseSvgGeometry(series: DailyThroughputPoint[] | undefined): {
     };
   });
 
-  let d = `M 0 ${pts[0].y} L ${pts[0].x} ${pts[0].y}`;
-  for (let i = 0; i < pts.length - 1; i++) {
+  let solidD = `M 0 ${pts[0].y} L ${pts[0].x} ${pts[0].y}`;
+  for (let i = 0; i < pts.length - 2; i++) {
     const p0 = pts[i];
     const p1 = pts[i + 1];
     const cx1 = Math.round(p0.x + (p1.x - p0.x) * 0.45);
     const cx2 = Math.round(p0.x + (p1.x - p0.x) * 0.55);
-    d += ` C ${cx1} ${p0.y}, ${cx2} ${p1.y}, ${p1.x} ${p1.y}`;
+    solidD += ` C ${cx1} ${p0.y}, ${cx2} ${p1.y}, ${p1.x} ${p1.y}`;
   }
 
+  const prev = pts[pts.length - 2];
   const last = pts[pts.length - 1];
-  const fullLine = `${d} L 1000 ${last.y}`;
+  const lastCx1 = Math.round(prev.x + (last.x - prev.x) * 0.45);
+  const lastCx2 = Math.round(prev.x + (last.x - prev.x) * 0.55);
+  const partialSeg = ` C ${lastCx1} ${prev.y}, ${lastCx2} ${last.y}, ${last.x} ${last.y} L 1000 ${last.y}`;
+  const partialLinePath = `M ${prev.x} ${prev.y}${partialSeg}`;
+  const fullLine = `${solidD}${partialSeg}`;
+
   return {
-    linePath: fullLine,
+    solidLinePath: solidD,
+    partialLinePath,
     areaPath: `${fullLine} L 1000 110 L 0 110 Z`,
     endY: last.y,
     pts,
     peakVal: maxV,
-    avgVal: Math.round(sum / values.length)
+    avgVal: Math.round(completedSum / completedValues.length)
   };
 }
 
@@ -400,8 +410,8 @@ export function HomeView({
               {pulseGeo.peakVal > 0 ? (
                 <span className="mono num" style={{ color: 'var(--muted)' }}>
                   {locale === 'zh'
-                    ? `峰值 ${pulseGeo.peakVal.toLocaleString('en-US')} · 日均 ${pulseGeo.avgVal.toLocaleString('en-US')}/天`
-                    : `Peak ${pulseGeo.peakVal.toLocaleString('en-US')} · Avg ${pulseGeo.avgVal.toLocaleString('en-US')}/d`}
+                    ? `峰值 ${pulseGeo.peakVal.toLocaleString('en-US')} · 满日均 ${pulseGeo.avgVal.toLocaleString('en-US')}/天 · 虚线=今日进行中`
+                    : `Peak ${pulseGeo.peakVal.toLocaleString('en-US')} · Avg ${pulseGeo.avgVal.toLocaleString('en-US')}/d · Dashed = Today`}
                 </span>
               ) : null}
             </div>
@@ -441,12 +451,23 @@ export function HomeView({
                 <path d={pulseGeo.areaPath} fill="url(#wp-pf)" />
                 <path
                   className="pulse-path"
-                  d={pulseGeo.linePath}
+                  d={pulseGeo.solidLinePath}
                   fill="none"
                   stroke="url(#wp-pg)"
                   strokeWidth="3"
                   strokeLinecap="round"
                 />
+                {pulseGeo.partialLinePath ? (
+                  <path
+                    d={pulseGeo.partialLinePath}
+                    fill="none"
+                    stroke="#318EFD"
+                    strokeWidth="2.8"
+                    strokeDasharray="7 5"
+                    strokeLinecap="round"
+                    opacity="0.82"
+                  />
+                ) : null}
               </svg>
 
               {/* Crisp HTML nodes, crosshair & floating popover */}
@@ -552,6 +573,16 @@ export function HomeView({
                           <b>{(activePulseDay.closedUnmergedCount ?? 0).toLocaleString('en-US')}</b>
                         </span>
                       </div>
+                      {activePulseIdx === pulseSeries.length - 1 ? (
+                        <div className="mt-1 pt-1 text-[10px]" style={{ color: 'var(--muted)', borderTop: '1px dashed var(--line)' }}>
+                          {(() => {
+                            const utcHrs = Math.max(0.5, Math.round(((Date.now() % 86400_000) / 3600_000) * 10) / 10);
+                            return locale === 'zh'
+                              ? `⏳ 今日进行中 · UTC 00:00 起已统计 ${utcHrs}h / 24h`
+                              : `⏳ In progress · ${utcHrs}h / 24h UTC elapsed`;
+                          })()}
+                        </div>
+                      ) : null}
                     </div>
                   </>
                 ) : null}
@@ -608,7 +639,7 @@ export function HomeView({
                         fontWeight: isActive ? 700 : 400
                       }}
                     >
-                      {isLast ? (locale === 'zh' ? '今天' : 'Today') : pt.label}
+                      {isLast ? (locale === 'zh' ? '今天 (实时)' : 'Today*') : pt.label}
                     </span>
                   );
                 })

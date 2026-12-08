@@ -61,6 +61,10 @@
       "destination": "/api/index?__path=og/$1"
     },
     {
+      "source": "/pack.ps1",
+      "destination": "/api/index?__path=pack.ps1"
+    },
+    {
       "source": "/icon/(.*)",
       "destination": "/api/index?__path=icon/$1"
     },

@@ -246,6 +246,7 @@ export async function renderSeoHtml(
     ? 'Explore 16,600+ official Windows Package Manager (winget) apps, generate shareable .winget DSC setup scripts, and track live microsoft/winget-pkgs PR queue ranks & ETAs.'
     : 'WinGet 软件库 + PR 审核进度一站看清：检索 16,600+ 官方软件、导出 .winget 批量装机单、实时查询 microsoft/winget-pkgs 排队位次与上线时间。';
   let canonical = `${SITE_ORIGIN}${cleanPath}`;
+  let ogImage = `${SITE_ORIGIN}/og-banner.png`;
   let ssrBodyHtml = '';
   const graphNodes: Record<string, unknown>[] = [
     {
@@ -327,7 +328,9 @@ export async function renderSeoHtml(
     activeNav = 'packages';
     const pkgId = decodeURIComponent(cleanPath.slice(3)).replace(/\/+$/, '');
     const pkg = await getPackageSummaryFast(pkgId);
-    canonical = `${SITE_ORIGIN}/p/${encodeURIComponent(pkg?.id ?? pkgId)}`;
+    const resolvedId = pkg?.id ?? pkgId;
+    canonical = `${SITE_ORIGIN}/p/${encodeURIComponent(resolvedId)}`;
+    ogImage = `${SITE_ORIGIN}/og/pkg/${encodeURIComponent(resolvedId)}.png`;
 
     if (pkg) {
       const ver = pkg.latestVersion ? `v${pkg.latestVersion}` : isEn ? 'Unlisted' : '待收录';
@@ -408,6 +411,9 @@ export async function renderSeoHtml(
     const numStr = cleanPath.slice(4).replace(/[^0-9]/g, '');
     const prNum = Number(numStr);
     canonical = `${SITE_ORIGIN}/pr/${numStr}`;
+    if (Number.isInteger(prNum) && prNum > 0) {
+      ogImage = `${SITE_ORIGIN}/og/pr/${prNum}.png`;
+    }
 
     if (Number.isInteger(prNum) && prNum > 0) {
       const diag = await withTimeout(getPrDiagnosis(prNum), 2200, null);
@@ -668,6 +674,7 @@ export async function renderSeoHtml(
   const safeZhHref = escHtml(zhUrl);
   const safeEnHref = escHtml(enUrl);
   const safeXDefaultHref = escHtml(zhUrl);
+  const safeOgImage = escHtml(ogImage);
 
   const gaId = (
     process.env.GA_MEASUREMENT_ID ||
@@ -701,8 +708,11 @@ export async function renderSeoHtml(
     `<meta property="og:url" content="${safeCanonical}" />`,
     `<meta property="og:title" content="${safeTitle}" />`,
     `<meta property="og:description" content="${safeDesc}" />`,
-    `<meta property="og:image" content="${SITE_ORIGIN}/og-banner.png" />`,
+    `<meta property="og:image" content="${safeOgImage}" />`,
+    `<meta property="og:image:width" content="1200" />`,
+    `<meta property="og:image:height" content="630" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:image" content="${safeOgImage}" />`,
     gscCode ? `<meta name="google-site-verification" content="${escHtml(gscCode)}" />` : '',
     `<script type="application/ld+json">${JSON.stringify(jsonLdPayload)}</script>`,
     gaSnippet,

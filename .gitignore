@@ -3,6 +3,8 @@ dist
 data/*.sqlite
 data/*.json
 data/*.html
+data/*.wasm
+data/*.woff
 public/sitemap.txt
 public/sitemap.xml
 public/sitemaps/

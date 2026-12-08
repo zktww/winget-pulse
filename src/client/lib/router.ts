@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 
 export type RouteState =
   | { name: 'home' }
-  | { name: 'packages'; q?: string; category?: string; mode?: string }
+  | { name: 'packages'; q?: string; category?: string; mode?: string; page?: number }
   | { name: 'package'; id: string }
   | { name: 'pr'; num: number }
-  | { name: 'queue'; filter?: string }
+  | { name: 'queue'; filter?: string; sort?: string; q?: string; page?: number }
   | { name: 'author'; handle: string }
   | { name: 'pack'; ids: string[] };
 
@@ -29,15 +29,24 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
   }
 
   if (clean === '/queue') {
-    return { name: 'queue', filter: params.get('filter') ?? undefined };
+    const rawPage = Number(params.get('page') ?? '1');
+    return {
+      name: 'queue',
+      filter: params.get('filter') ?? undefined,
+      sort: params.get('sort') ?? undefined,
+      q: params.get('q') ?? undefined,
+      page: Number.isInteger(rawPage) && rawPage > 1 ? rawPage : undefined
+    };
   }
 
   if (clean === '/packages') {
+    const rawPage = Number(params.get('page') ?? '1');
     return {
       name: 'packages',
       q: params.get('q') ?? undefined,
       category: params.get('category') ?? undefined,
-      mode: params.get('mode') ?? undefined
+      mode: params.get('mode') ?? undefined,
+      page: Number.isInteger(rawPage) && rawPage > 1 ? rawPage : undefined
     };
   }
 
@@ -63,15 +72,21 @@ export function buildHref(route: RouteState): string {
       return `/pr/${route.num}`;
     case 'author':
       return `/@${encodeURIComponent(route.handle)}`;
-    case 'queue':
-      return route.filter && route.filter !== 'all'
-        ? `/queue?filter=${encodeURIComponent(route.filter)}`
-        : '/queue';
+    case 'queue': {
+      const sp = new URLSearchParams();
+      if (route.filter && route.filter !== 'all') sp.set('filter', route.filter);
+      if (route.sort && route.sort !== 'rank') sp.set('sort', route.sort);
+      if (route.q) sp.set('q', route.q);
+      if (route.page && route.page > 1) sp.set('page', String(route.page));
+      const qs = sp.toString();
+      return qs ? `/queue?${qs}` : '/queue';
+    }
     case 'packages': {
       const sp = new URLSearchParams();
       if (route.q) sp.set('q', route.q);
       if (route.category && route.category !== 'all') sp.set('category', route.category);
       if (route.mode && route.mode !== 'all') sp.set('mode', route.mode);
+      if (route.page && route.page > 1) sp.set('page', String(route.page));
       const qs = sp.toString();
       return qs ? `/packages?${qs}` : '/packages';
     }

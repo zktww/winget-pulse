@@ -471,6 +471,9 @@ export function App() {
             overview={overview}
             loading={overviewLoading}
             initialFilter={route.filter}
+            initialSort={route.sort}
+            initialQuery={route.q}
+            initialPage={route.page}
             locale={locale}
             onNavigate={navigate}
           />
@@ -479,6 +482,7 @@ export function App() {
             initialQuery={route.q}
             initialCategory={route.category}
             initialMode={route.mode}
+            initialPage={route.page}
             totalCatalogCount={overview?.cdnMeta.totalPackages}
             locale={locale}
             selectedPackSet={selectedPackSet}

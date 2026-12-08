@@ -4,6 +4,7 @@ import {
   forceSyncAll,
   getAuthorProfile,
   getOverviewData,
+  getPackageBadgeTarget,
   getPackageDetail,
   getPackageSummaryFast,
   getPackagesBatch,
@@ -12,7 +13,13 @@ import {
   queryQueuePage,
   searchUnified
 } from './store.js';
-import { renderPackageOgSvg, renderPrBadgeSvg, renderPrOgSvg } from './svg-cards.js';
+import {
+  renderPackageBadgeSvg,
+  renderPackageOgSvg,
+  renderPrBadgeSvg,
+  renderPrOgSvg
+} from './svg-cards.js';
+import { renderPackageOgPng, renderPrOgPng } from './og-png.js';
 import {
   renderApiCatalogJson,
   renderCoreSitemapXml,
@@ -240,16 +247,60 @@ async function handlePrBadge(rawParam: string): Promise<Response> {
 app.get('/api/badge/pr/:raw', (c) => handlePrBadge(c.req.param('raw')));
 app.get('/badge/pr/:raw', (c) => handlePrBadge(c.req.param('raw')));
 
-async function handlePrOg(rawParam: string): Promise<Response> {
-  const clean = rawParam.replace(/\.svg$/i, '').replace(/^#/, '');
-  const prNum = Number(clean);
-  const diag = Number.isInteger(prNum) && prNum > 0 ? await getPrDiagnosis(prNum) : null;
-  return new Response(renderPrOgSvg(diag, Number.isInteger(prNum) ? prNum : 0), {
+async function handlePackageBadge(rawParam: string): Promise<Response> {
+  const pkgId = decodeURIComponent(rawParam).replace(/\.svg$/i, '').trim();
+  if (!pkgId || pkgId.length > 128) {
+    return new Response(renderPackageBadgeSvg(null, null, 'invalid'), {
+      status: 400,
+      headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' }
+    });
+  }
+  const { pkg, inflightPr } = await getPackageBadgeTarget(pkgId);
+  safeMetric('pulse.badge.pkg', 1, {
+    state: pkg?.latestVersion ? 'published' : inflightPr ? 'inflight' : 'missing'
+  });
+  const isPublished = Boolean(pkg?.latestVersion);
+  return new Response(renderPackageBadgeSvg(pkg, inflightPr, pkgId), {
     status: 200,
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
-      'CDN-Cache-Control': BADGE_CDN_CACHE,
+      'CDN-Cache-Control': isPublished ? 'public, s-maxage=300, stale-while-revalidate=3600' : BADGE_CDN_CACHE,
       'Cache-Control': BADGE_BROWSER_CACHE
+    }
+  });
+}
+
+app.get('/api/badge/pkg/:raw', (c) => handlePackageBadge(c.req.param('raw')));
+app.get('/badge/pkg/:raw', (c) => handlePackageBadge(c.req.param('raw')));
+app.get('/api/badge/p/:raw', (c) => handlePackageBadge(c.req.param('raw')));
+app.get('/badge/p/:raw', (c) => handlePackageBadge(c.req.param('raw')));
+
+async function handlePrOg(rawParam: string): Promise<Response> {
+  const wantsSvg = /\.svg$/i.test(rawParam);
+  const clean = rawParam.replace(/\.(?:svg|png)$/i, '').replace(/^#/, '');
+  const prNum = Number(clean);
+  const safeNum = Number.isInteger(prNum) && prNum > 0 ? prNum : 0;
+  const diag = safeNum > 0 ? await getPrDiagnosis(safeNum) : null;
+
+  if (wantsSvg) {
+    return new Response(renderPrOgSvg(diag, safeNum), {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/svg+xml; charset=utf-8',
+        'CDN-Cache-Control': BADGE_CDN_CACHE,
+        'Cache-Control': BADGE_BROWSER_CACHE
+      }
+    });
+  }
+
+  const pngBytes = await renderPrOgPng(diag, safeNum);
+  safeMetric('pulse.og.pr_png', 1, { found: diag ? 'true' : 'false' });
+  return new Response(Buffer.from(pngBytes), {
+    status: 200,
+    headers: {
+      'Content-Type': 'image/png',
+      'CDN-Cache-Control': 'public, s-maxage=120, stale-while-revalidate=600',
+      'Cache-Control': 'public, max-age=120, stale-while-revalidate=600'
     }
   });
 }
@@ -258,13 +309,29 @@ app.get('/api/og/pr/:raw', (c) => handlePrOg(c.req.param('raw')));
 app.get('/og/pr/:raw', (c) => handlePrOg(c.req.param('raw')));
 
 async function handlePackageOg(rawParam: string): Promise<Response> {
-  const pkgId = rawParam.replace(/\.svg$/i, '');
-  const pkg = await getPackageSummaryFast(pkgId);
-  return new Response(renderPackageOgSvg(pkg, pkgId), {
+  const wantsSvg = /\.svg$/i.test(rawParam);
+  const pkgId = decodeURIComponent(rawParam).replace(/\.(?:svg|png)$/i, '').trim();
+
+  if (wantsSvg) {
+    const pkg = await getPackageSummaryFast(pkgId);
+    return new Response(renderPackageOgSvg(pkg, pkgId), {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/svg+xml; charset=utf-8',
+        'CDN-Cache-Control': CATALOG_CDN_CACHE,
+        'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600'
+      }
+    });
+  }
+
+  const { pkg, inflightPr } = await getPackageBadgeTarget(pkgId);
+  const pngBytes = await renderPackageOgPng(pkg, inflightPr, pkgId);
+  safeMetric('pulse.og.pkg_png', 1, { found: pkg || inflightPr ? 'true' : 'false' });
+  return new Response(Buffer.from(pngBytes), {
     status: 200,
     headers: {
-      'Content-Type': 'image/svg+xml; charset=utf-8',
-      'CDN-Cache-Control': CATALOG_CDN_CACHE,
+      'Content-Type': 'image/png',
+      'CDN-Cache-Control': pkg?.latestVersion ? CATALOG_CDN_CACHE : REALTIME_CDN_CACHE,
       'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600'
     }
   });
@@ -272,6 +339,73 @@ async function handlePackageOg(rawParam: string): Promise<Response> {
 
 app.get('/api/og/p/:raw', (c) => handlePackageOg(c.req.param('raw')));
 app.get('/og/p/:raw', (c) => handlePackageOg(c.req.param('raw')));
+app.get('/api/og/pkg/:raw', (c) => handlePackageOg(c.req.param('raw')));
+app.get('/og/pkg/:raw', (c) => handlePackageOg(c.req.param('raw')));
+
+const SAFE_WINGET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
+
+function handlePackPs1(reqUrl: string): Response {
+  const u = new URL(reqUrl);
+  const rawIds = u.searchParams.get('ids') ?? '';
+  const silent = u.searchParams.get('silent') !== '0';
+  const validIds = Array.from(
+    new Set(
+      rawIds
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => SAFE_WINGET_ID_RE.test(s) && s.includes('.'))
+    )
+  ).slice(0, 100);
+
+  if (validIds.length === 0) {
+    return new Response(
+      `# WinGet Pulse — No valid package IDs supplied.\r\n` +
+        `# Usage: irm "https://winget.zktww.cn/pack.ps1?ids=Git.Git,Obsidian.Obsidian" | iex\r\n` +
+        `Write-Host "[WinGet Pulse] No valid package IDs found in ?ids= parameter." -ForegroundColor Yellow\r\n`,
+      {
+        status: 400,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      }
+    );
+  }
+
+  const shareUrl = `https://winget.zktww.cn/pack?ids=${encodeURIComponent(validIds.join(','))}`;
+  const flagStr = silent
+    ? ' --silent --accept-package-agreements --accept-source-agreements'
+    : ' --accept-package-agreements --accept-source-agreements';
+  const arrayBody = validIds.map((id) => `  '${id}'`).join(",\r\n");
+
+  const psScript =
+    `# Generated by WinGet Pulse (${validIds.length} packages)\r\n` +
+    `# View, edit, or share this pack: ${shareUrl}\r\n` +
+    `$ErrorActionPreference = 'Continue'\r\n` +
+    `$packages = @(\r\n${arrayBody}\r\n)\r\n` +
+    `$total = $packages.Count\r\n` +
+    `$idx = 0\r\n` +
+    `Write-Host "====================================================" -ForegroundColor Cyan\r\n` +
+    `Write-Host " WinGet Pulse Batch Setup ($total packages)" -ForegroundColor Cyan\r\n` +
+    `Write-Host " ${shareUrl}" -ForegroundColor DarkGray\r\n` +
+    `Write-Host "====================================================" -ForegroundColor Cyan\r\n` +
+    `foreach ($pkg in $packages) {\r\n` +
+    `  $idx++\r\n` +
+    `  Write-Host "\`n[$idx/$total] Installing $pkg ..." -ForegroundColor Cyan\r\n` +
+    `  winget install -e --id $pkg${flagStr}\r\n` +
+    `}\r\n` +
+    `Write-Host "\`n[WinGet Pulse] All $total package tasks finished." -ForegroundColor Green\r\n`;
+
+  safeMetric('pulse.pack_ps1', 1, { count: String(validIds.length) });
+  return new Response(psScript, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'CDN-Cache-Control': CATALOG_CDN_CACHE,
+      'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600'
+    }
+  });
+}
+
+app.get('/api/pack.ps1', (c) => handlePackPs1(c.req.url));
+app.get('/pack.ps1', (c) => handlePackPs1(c.req.url));
 
 async function handlePackageIcon(rawParam: string): Promise<Response> {
   const pkgId = decodeURIComponent(rawParam);

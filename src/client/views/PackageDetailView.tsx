@@ -34,6 +34,13 @@ export function PackageDetailView({
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
 
+  // Interactive winget install flags
+  const [optSilent, setOptSilent] = useState(false);
+  const [optUserScope, setOptUserScope] = useState(false);
+  const [optCustomDir, setOptCustomDir] = useState(false);
+  const [customDirPath, setCustomDirPath] = useState('');
+  const [optUpgrade, setOptUpgrade] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -53,6 +60,9 @@ export function PackageDetailView({
         const json = (await res.json()) as PackageDetailResponse;
         if (!cancelled) {
           setData(json);
+          const defaultFolder = (json.package.moniker || json.package.name || json.package.id)
+            .replace(/[^A-Za-z0-9._-]/g, '');
+          setCustomDirPath(`D:\\Apps\\${defaultFolder || 'App'}`);
           document.title = `${json.package.name} (${json.package.id}) — WinGet Pulse`;
         }
       } catch {
@@ -136,11 +146,26 @@ export function PackageDetailView({
   const { package: pkg, manifest, inflightPrs, recentMergedPrs, relatedPackages } = data;
   const activePr = inflightPrs[0] ?? null;
   const inPack = selectedPackSet.has(pkg.id);
-  const installCmd = pkg.latestVersion
-    ? `winget install -e --id ${pkg.id}`
-    : activePr
-      ? `gh pr checkout ${activePr.prNumber} -R microsoft/winget-pkgs`
-      : `winget install -e --id ${pkg.id}`;
+  const installCmd = (() => {
+    if (!pkg.latestVersion && activePr) {
+      return `gh pr checkout ${activePr.prNumber} -R microsoft/winget-pkgs`;
+    }
+    const sub = optUpgrade ? 'upgrade' : 'install';
+    const args = ['-e', '--id', pkg.id];
+    if (optUserScope) args.push('--scope', 'user');
+    if (optSilent) {
+      args.push('--silent', '--accept-package-agreements', '--accept-source-agreements');
+    }
+    if (optCustomDir && customDirPath.trim()) {
+      args.push('--location', `"${customDirPath.trim().replace(/"/g, '')}"`);
+    }
+    return `winget ${sub} ${args.join(' ')}`;
+  })();
+
+  const pkgUrl = `https://winget.zktww.cn/p/${encodeURIComponent(pkg.id)}`;
+  const pkgBadgeUrl = `https://winget.zktww.cn/badge/pkg/${encodeURIComponent(pkg.id)}.svg`;
+  const pkgBadgeMd = `[![WinGet](${pkgBadgeUrl})](${pkgUrl})`;
+  const pkgBadgeHtml = `<a href="${pkgUrl}"><img src="${pkgBadgeUrl}" alt="WinGet ${pkg.id}" /></a>`;
 
   const cleanHost = (() => {
     if (!manifest?.homepage) return null;
@@ -309,6 +334,67 @@ export function PackageDetailView({
           ) : null}
         </div>
       </div>
+
+      {/* Interactive Winget Parameter Capsules */}
+      {pkg.latestVersion ? (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[12px]">
+          <span style={{ color: 'var(--muted)' }}>
+            {locale === 'zh' ? '可选参数：' : 'Options:'}
+          </span>
+          {(
+            [
+              {
+                active: optSilent,
+                toggle: () => setOptSilent((v) => !v),
+                zh: '⚡ 静默安装 (--silent)',
+                en: '⚡ Silent (--silent)'
+              },
+              {
+                active: optUserScope,
+                toggle: () => setOptUserScope((v) => !v),
+                zh: '👤 免管理员 (--scope user)',
+                en: '👤 User Scope (--scope user)'
+              },
+              {
+                active: optCustomDir,
+                toggle: () => setOptCustomDir((v) => !v),
+                zh: '📁 自定义路径 (--location)',
+                en: '📁 Custom Path (--location)'
+              },
+              {
+                active: optUpgrade,
+                toggle: () => setOptUpgrade((v) => !v),
+                zh: '🔄 仅升级 (upgrade)',
+                en: '🔄 Upgrade Only'
+              }
+            ] as const
+          ).map((pill) => (
+            <button
+              key={pill.en}
+              type="button"
+              onClick={pill.toggle}
+              className="px-2.5 py-1 rounded-full cursor-pointer transition-colors font-medium"
+              style={{
+                background: pill.active ? 'var(--brand)' : 'var(--s1)',
+                color: pill.active ? '#FFFFFF' : 'var(--ink)'
+              }}
+            >
+              {locale === 'zh' ? pill.zh : pill.en}
+            </button>
+          ))}
+
+          {optCustomDir ? (
+            <input
+              value={customDirPath}
+              onChange={(e) => setCustomDirPath(e.target.value)}
+              placeholder="D:\Apps\..."
+              aria-label="Custom install directory"
+              className="h-7 px-2.5 rounded-lg mono text-[12px] outline-none w-48 sm:w-56"
+              style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}
+            />
+          ) : null}
+        </div>
+      ) : null}
 
       {/* 4 Metadata Surface Cards */}
       <div className="mt-6 sm:mt-8 grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -496,6 +582,58 @@ export function PackageDetailView({
             ) : null}
           </div>
         )}
+      </div>
+
+      {/* Permanent README Version Badge Card */}
+      <div
+        className="mt-8 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        style={{ background: 'var(--s1)' }}
+      >
+        <div className="min-w-0 space-y-2 flex-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-[13px] font-semibold">
+              {locale === 'zh' ? 'README 实时版本徽章' : 'Live README Version Badge'}
+            </span>
+            <img
+              src={`/badge/pkg/${encodeURIComponent(pkg.id)}.svg`}
+              alt={`winget ${pkg.id} badge`}
+              height={22}
+              className="h-[22px] w-auto rounded"
+            />
+          </div>
+          <div
+            className="mono text-[11.5px] px-3 py-2 rounded-xl truncate select-all"
+            style={{ background: 'var(--s0)', color: 'var(--muted)' }}
+          >
+            {pkgBadgeMd}
+          </div>
+          <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
+            {locale === 'zh'
+              ? '嵌入开源仓库 README，微软官方源每次更新版本号自动同步（待收录新包排队期自动显示实时位次）。'
+              : 'Embed in your GitHub README — auto-updates whenever a new version lands on Microsoft CDN.'}
+          </div>
+        </div>
+
+        <div className="flex sm:flex-col items-center sm:items-stretch gap-2 shrink-0">
+          <CopyButton
+            text={pkgBadgeMd}
+            label={locale === 'zh' ? '复制 Markdown' : 'Copy Markdown'}
+            locale={locale}
+            onCopied={() =>
+              onToast(locale === 'zh' ? 'README 徽章 Markdown 已复制' : 'Badge Markdown copied')
+            }
+            className="h-8 px-3.5 rounded-lg text-[12px] font-semibold text-white bg-[var(--brand)]"
+          />
+          <CopyButton
+            text={pkgBadgeHtml}
+            label={locale === 'zh' ? '复制 HTML' : 'Copy HTML'}
+            locale={locale}
+            onCopied={() =>
+              onToast(locale === 'zh' ? '徽章 HTML 已复制' : 'Badge HTML copied')
+            }
+            className="h-8 px-3.5 rounded-lg text-[12px] font-semibold bg-[var(--s0)]"
+          />
+        </div>
       </div>
 
       {/* Tags & CLI Commands */}

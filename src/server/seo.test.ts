@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { app } from './app.js';
 import { renderSeoHtml, resetHtmlShellCacheForTests } from './seo.js';
+import { parseWingetImportText } from '../shared/packParser.js';
 
 function extractTagHrefs(html: string, regex: RegExp): string[] {
   const out: string[] = [];
@@ -116,5 +118,51 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     expect(queueSignals.h1s).toEqual(['队列雷达']);
     expect(queueRes.html).toContain('<header class="sticky top-0 z-30 backdrop-blur-md"');
     expect(queueRes.html).toContain('skeleton');
+  });
+
+  it('serves dynamic 1200x630 PNG OG cards, permanent package badges, sanitized /pack.ps1, and winget export parser', async () => {
+    const gitSeo = await renderSeoHtml('/p/Git.Git', new URLSearchParams());
+    expect(gitSeo.html).toContain('content="https://winget.zktww.cn/og/pkg/Git.Git.png"');
+
+    const pkgBadgeRes = await app.request('https://winget.zktww.cn/badge/pkg/Git.Git.svg');
+    expect(pkgBadgeRes.status).toBe(200);
+    expect(pkgBadgeRes.headers.get('content-type')).toContain('image/svg+xml');
+    const badgeSvg = await pkgBadgeRes.text();
+    expect(badgeSvg).toContain('winget');
+    expect(badgeSvg).toMatch(/v\d+\.\d+/);
+
+    const ogPngRes = await app.request('https://winget.zktww.cn/og/pkg/Git.Git.png');
+    expect(ogPngRes.status).toBe(200);
+    expect(ogPngRes.headers.get('content-type')).toBe('image/png');
+    const pngBytes = Buffer.from(await ogPngRes.arrayBuffer());
+    expect(pngBytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(pngBytes.byteLength).toBeGreaterThan(8000);
+
+    const ps1Res = await app.request(
+      'https://winget.zktww.cn/pack.ps1?ids=Git.Git,Obsidian.Obsidian,evil$injection;calc'
+    );
+    expect(ps1Res.status).toBe(200);
+    const ps1Body = await ps1Res.text();
+    expect(ps1Body).toContain("'Git.Git'");
+    expect(ps1Body).toContain("'Obsidian.Obsidian'");
+    expect(ps1Body).not.toContain('evil');
+    expect(ps1Body).toContain('https://winget.zktww.cn/pack?ids=Git.Git%2CObsidian.Obsidian');
+
+    const imported = parseWingetImportText(
+      JSON.stringify({
+        Sources: [
+          {
+            Packages: [
+              { PackageIdentifier: 'Git.Git' },
+              { PackageIdentifier: 'Microsoft.VCLibs.140.00.UWPDesktop' },
+              { PackageIdentifier: 'Microsoft.UI.Xaml.2.8' },
+              { PackageIdentifier: 'Obsidian.Obsidian' }
+            ]
+          }
+        ]
+      })
+    );
+    expect(imported.ids).toEqual(['Git.Git', 'Obsidian.Obsidian']);
+    expect(imported.skippedSystemCount).toBe(2);
   });
 });

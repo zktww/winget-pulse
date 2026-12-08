@@ -30,6 +30,69 @@ export function formatEtaRangeZh(pr: InflightPrItem | null): string {
   return `${dMin}–${dMax} 天`;
 }
 
+export function renderPackageBadgeSvg(
+  pkg: PackageSummary | null,
+  inflightPr: InflightPrItem | null,
+  rawId: string
+): string {
+  if (pkg?.latestVersion) {
+    const rightText = `v${pkg.latestVersion}`;
+    const color = '#0E9F6E';
+    const leftWidth = 66;
+    const rightWidth = Math.max(62, Math.round(rightText.length * 6.9 + 20));
+    const totalWidth = leftWidth + rightWidth;
+
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="22" viewBox="0 0 ${totalWidth} 22" role="img" aria-label="winget: ${esc(rightText)}">
+  <title>winget ${esc(pkg.id)}: ${esc(rightText)}</title>
+  <defs>
+    <clipPath id="r"><rect width="${totalWidth}" height="22" rx="4" fill="#fff"/></clipPath>
+    <linearGradient id="g" x2="0" y2="100%">
+      <stop offset="0" stop-color="#fff" stop-opacity=".08"/>
+      <stop offset="1" stop-opacity=".08"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="${leftWidth}" height="22" fill="#051026"/>
+    <rect x="${leftWidth}" width="${rightWidth}" height="22" fill="${color}"/>
+    <rect width="${totalWidth}" height="22" fill="url(#g)"/>
+  </g>
+  <g transform="translate(7, 4) scale(0.064)">
+    <path fill="#FFFFFF" d="M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z"/>
+    <path fill="#FFFFFF" d="M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z"/>
+    <path fill="#318EFD" d="M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z"/>
+  </g>
+  <text x="24" y="15" fill="#FFFFFF" font-family="Inter,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11" font-weight="700">winget</text>
+  <text x="${leftWidth + Math.round(rightWidth / 2)}" y="15" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono,ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600">${esc(rightText)}</text>
+</svg>`;
+  }
+
+  if (inflightPr) {
+    return renderPrBadgeSvg(inflightPr, inflightPr.prNumber);
+  }
+
+  const fallbackText = 'not listed';
+  const leftWidth = 66;
+  const rightWidth = 82;
+  const totalWidth = leftWidth + rightWidth;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="22" viewBox="0 0 ${totalWidth} 22" role="img" aria-label="winget ${esc(rawId)}: not listed">
+  <title>winget ${esc(rawId)}: not listed</title>
+  <defs>
+    <clipPath id="r"><rect width="${totalWidth}" height="22" rx="4" fill="#fff"/></clipPath>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="${leftWidth}" height="22" fill="#051026"/>
+    <rect x="${leftWidth}" width="${rightWidth}" height="22" fill="#64748B"/>
+  </g>
+  <g transform="translate(7, 4) scale(0.064)">
+    <path fill="#FFFFFF" d="M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z"/>
+    <path fill="#FFFFFF" d="M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z"/>
+    <path fill="#318EFD" d="M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z"/>
+  </g>
+  <text x="24" y="15" fill="#FFFFFF" font-family="Inter,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11" font-weight="700">winget</text>
+  <text x="${leftWidth + Math.round(rightWidth / 2)}" y="15" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono,ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600">${fallbackText}</text>
+</svg>`;
+}
+
 export function renderPrBadgeSvg(pr: InflightPrItem | null, prNumber: number): string {
   let rightText = `PR #${prNumber}`;
   let color = '#64748B';

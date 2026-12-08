@@ -6,17 +6,18 @@ import { CopyButton } from '../components/CopyButton';
 import { PaginationBar } from '../components/PaginationBar';
 import { SpaLink } from '../components/SpaLink';
 import { InflightStatusPill } from '../components/StatusPill';
-import type { RouteState } from '../lib/router';
+import { buildHref, withLocaleParam, type RouteState } from '../lib/router';
 
 interface PackagesCatalogViewProps {
   initialQuery?: string;
   initialCategory?: string;
   initialMode?: string;
+  initialPage?: number;
   totalCatalogCount?: number;
   locale: Locale;
   selectedPackSet: Set<string>;
   onTogglePack: (id: string) => void;
-  onNavigate: (route: RouteState) => void;
+  onNavigate: (route: RouteState, opts?: { replace?: boolean }) => void;
   onToast: (msg: string) => void;
 }
 
@@ -26,6 +27,7 @@ export function PackagesCatalogView({
   initialQuery = '',
   initialCategory = 'all',
   initialMode = 'all',
+  initialPage = 1,
   totalCatalogCount,
   locale,
   selectedPackSet,
@@ -36,20 +38,37 @@ export function PackagesCatalogView({
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState(initialCategory || 'all');
   const [mode, setMode] = useState(initialMode || 'all');
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(initialPage > 0 ? initialPage : 1);
   const [items, setItems] = useState<PackageSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const topRef = useRef<HTMLDivElement | null>(null);
 
+  // Sync state when browser Back/Forward or CommandPalette navigates to /packages?...
   useEffect(() => {
     setQuery(initialQuery);
-    setPage(1);
-  }, [initialQuery]);
+    setCategory(initialCategory || 'all');
+    setMode(initialMode || 'all');
+    setPage(initialPage > 0 ? initialPage : 1);
+  }, [initialQuery, initialCategory, initialMode, initialPage]);
 
+  // Keep browser address bar synchronized so F5 refresh, share links & Back button preserve filter/page
   useEffect(() => {
-    setPage(1);
-  }, [category, mode, query]);
+    const targetHref = withLocaleParam(
+      buildHref({
+        name: 'packages',
+        q: query.trim() || undefined,
+        category: category !== 'all' ? category : undefined,
+        mode: mode !== 'all' ? mode : undefined,
+        page: page > 1 ? page : undefined
+      }),
+      locale
+    );
+    const currentHref = `${window.location.pathname}${window.location.search}`;
+    if (targetHref !== currentHref) {
+      window.history.replaceState(null, '', targetHref);
+    }
+  }, [query, category, mode, page, locale]);
 
   useEffect(() => {
     let cancelled = false;
@@ -128,7 +147,10 @@ export function PackagesCatalogView({
         >
           <input
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setPage(1);
+            }}
             placeholder={
               locale === 'zh' ? '搜索软件名、ID 或标签 (如 markdown)…' : 'Filter by name, ID, or tag…'
             }
@@ -137,7 +159,10 @@ export function PackagesCatalogView({
           {query ? (
             <button
               type="button"
-              onClick={() => setQuery('')}
+              onClick={() => {
+                setQuery('');
+                setPage(1);
+              }}
               aria-label="Clear search"
               className="absolute right-3 text-[12px] opacity-60 hover:opacity-100 cursor-pointer"
             >
@@ -158,6 +183,7 @@ export function PackagesCatalogView({
               onClick={() => {
                 setCategory(p.cat);
                 setMode(p.m);
+                setPage(1);
               }}
               className="px-3.5 py-1.5 rounded-full whitespace-nowrap font-medium cursor-pointer transition-colors"
               style={{

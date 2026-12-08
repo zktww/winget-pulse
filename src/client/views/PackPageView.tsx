@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PackageSummary } from '../../shared/types';
 import {
   generatePackScript,
+  parseWingetImportText,
   triggerTextDownload,
   type PackExportFormat
 } from '../lib/packGenerator';
@@ -35,6 +36,10 @@ export function PackPageView({
   const [resolved, setResolved] = useState<PackageSummary[]>([]);
   const [format, setFormat] = useState<PackExportFormat>('dsc');
   const [silent, setSilent] = useState(true);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (urlIds.length > 0) {
@@ -66,15 +71,54 @@ export function PackPageView({
     };
   }, [activeIds]);
 
-  const generated = activeIds.length > 0 ? generatePackScript(activeIds, format, silent) : null;
   const shareUrl =
     activeIds.length > 0
       ? `${window.location.origin}/pack?ids=${encodeURIComponent(activeIds.join(','))}`
       : `${window.location.origin}/pack`;
+  const generated =
+    activeIds.length > 0 ? generatePackScript(activeIds, format, silent, shareUrl) : null;
+  const oneLinerUrl = `${window.location.origin}/pack.ps1?ids=${encodeURIComponent(
+    activeIds.join(',')
+  )}${silent ? '' : '&silent=0'}`;
+  const oneLinerCmd = `irm "${oneLinerUrl}" | iex`;
 
   const applyIds = (nextIds: string[]) => {
     onReplacePack(nextIds);
     onNavigate({ name: 'pack', ids: nextIds }, { replace: true });
+  };
+
+  const handleImportContent = (raw: string, mergeWithExisting = false) => {
+    const { ids, skippedSystemCount } = parseWingetImportText(raw);
+    if (ids.length === 0) {
+      onToast(
+        locale === 'zh'
+          ? '未识别到有效的 WinGet 包 ID，请上传 winget export 生成的 JSON 或粘贴包 ID'
+          : 'No valid WinGet package IDs found in input'
+      );
+      return;
+    }
+    const merged = mergeWithExisting
+      ? Array.from(new Set([...activeIds, ...ids])).slice(0, 80)
+      : ids;
+    applyIds(merged);
+    setImportOpen(false);
+    setImportText('');
+    onToast(
+      locale === 'zh'
+        ? `成功导入 ${ids.length} 款软件${skippedSystemCount > 0 ? `（已自动过滤 ${skippedSystemCount} 个系统运行库）` : ''}`
+        : `Imported ${ids.length} packages${skippedSystemCount > 0 ? ` (filtered ${skippedSystemCount} system runtimes)` : ''}`
+    );
+  };
+
+  const handleFilePicked = (file: File | undefined | null) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        handleImportContent(reader.result, activeIds.length > 0);
+      }
+    };
+    reader.readAsText(file);
   };
 
   return (
@@ -91,7 +135,18 @@ export function PackPageView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setImportOpen((v) => !v)}
+            className="h-9 px-3.5 rounded-xl text-[13px] font-semibold cursor-pointer"
+            style={{
+              background: importOpen ? 'var(--brand)' : 'var(--s1)',
+              color: importOpen ? '#FFFFFF' : 'var(--ink)'
+            }}
+          >
+            📥 {locale === 'zh' ? '导入本机软件' : 'Import winget export'}
+          </button>
           <button
             type="button"
             onClick={() => onNavigate({ name: 'packages' })}
@@ -113,6 +168,116 @@ export function PackPageView({
           ) : null}
         </div>
       </div>
+
+      {/* Import winget export JSON / text drawer */}
+      {importOpen ? (
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            handleFilePicked(e.dataTransfer.files?.[0]);
+          }}
+          className="mt-5 rounded-3xl p-5 sm:p-6 space-y-4 transition-colors"
+          style={{
+            background: 'var(--s1)',
+            border: dragOver ? '2px dashed var(--brand)' : '1px solid var(--line)'
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <b className="text-[14px]">
+                {locale === 'zh'
+                  ? '导入旧电脑软件列表（自动过滤 VC++ / Xaml 等系统运行库噪音）'
+                  : 'Import from winget export JSON, .winget DSC, or plain package IDs'}
+              </b>
+              <div className="text-[12px] mt-0.5 flex flex-wrap items-center gap-2" style={{ color: 'var(--muted)' }}>
+                <span>
+                  {locale === 'zh' ? '先在本机运行：' : 'Export from PC:'}{' '}
+                  <code className="mono px-1.5 py-0.5 rounded" style={{ background: 'var(--s0)' }}>
+                    winget export -o apps.json
+                  </code>
+                </span>
+                <CopyButton
+                  text="winget export -o apps.json"
+                  label={locale === 'zh' ? '复制导出命令' : 'Copy'}
+                  locale={locale}
+                  className="text-[11px] font-semibold text-[var(--brand)] hover:underline"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,.winget,.yaml,.yml,.txt,.ps1"
+                className="hidden"
+                onChange={(e) => {
+                  handleFilePicked(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="h-8 px-3.5 rounded-xl text-[12px] font-semibold cursor-pointer"
+                style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+              >
+                📂 {locale === 'zh' ? '选择 apps.json 文件' : 'Upload apps.json'}
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            value={importText}
+            onChange={(e) => setImportText(e.target.value)}
+            rows={4}
+            placeholder={
+              locale === 'zh'
+                ? '直接把 apps.json 文件拖到这里，或粘贴 JSON / .winget / 每行一个包 ID（例如 Git.Git、Obsidian.Obsidian）…'
+                : 'Drop apps.json here, or paste JSON / .winget / package IDs (e.g. Git.Git, Obsidian.Obsidian)…'
+            }
+            className="w-full rounded-2xl p-3.5 text-[12.5px] mono outline-none resize-y"
+            style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+          />
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setImportOpen(false)}
+              className="h-8 px-3.5 rounded-xl text-[12px] cursor-pointer"
+              style={{ color: 'var(--muted)' }}
+            >
+              {locale === 'zh' ? '取消' : 'Cancel'}
+            </button>
+            {activeIds.length > 0 ? (
+              <button
+                type="button"
+                disabled={!importText.trim()}
+                onClick={() => handleImportContent(importText, true)}
+                className="h-8 px-3.5 rounded-xl text-[12px] font-semibold cursor-pointer disabled:opacity-45"
+                style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+              >
+                {locale === 'zh' ? '追加到当前清单' : 'Append to Pack'}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              disabled={!importText.trim()}
+              onClick={() => handleImportContent(importText, false)}
+              className="h-8 px-4 rounded-xl text-[12px] font-semibold text-white cursor-pointer disabled:opacity-45"
+              style={{ background: 'var(--brand)' }}
+            >
+              {locale === 'zh' ? '解析并导入' : 'Parse & Load'}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Starter Presets */}
       <div className="mt-6 grid sm:grid-cols-3 gap-3">
@@ -230,8 +395,42 @@ export function PackPageView({
             ))}
           </div>
 
-          {/* Right: Generated Script */}
+          {/* Right: One-Liner Direct Execution + Generated Script */}
           <div className="lg:col-span-3 rounded-3xl p-5 sm:p-6 space-y-4" style={{ background: 'var(--s1)' }}>
+            {/* Zero-Download PowerShell One-Liner */}
+            <div
+              className="rounded-2xl p-3.5 space-y-2"
+              style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+            >
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <span className="font-semibold">
+                  ⚡ {locale === 'zh' ? '免下载一行直装（PowerShell）' : 'Zero-Download PowerShell One-Liner'}
+                </span>
+                <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                  {locale === 'zh' ? '新电脑打开终端粘贴即装' : 'Paste in Windows Terminal'}
+                </span>
+              </div>
+              <div
+                className="rounded-xl p-2 pl-3.5 flex items-center justify-between gap-2"
+                style={{ background: '#051026', color: '#F1F5F9' }}
+              >
+                <code className="mono text-[12px] truncate select-all">{oneLinerCmd}</code>
+                <CopyButton
+                  text={oneLinerCmd}
+                  label={locale === 'zh' ? '复制命令' : 'Copy'}
+                  locale={locale}
+                  onCopied={() =>
+                    onToast(
+                      locale === 'zh'
+                        ? '已复制一行直装命令，在 PowerShell 粘贴回车即可'
+                        : 'PowerShell one-liner copied'
+                    )
+                  }
+                  className="h-7 px-3 rounded-lg text-[11.5px] font-semibold text-white bg-[#155CE8] hover:bg-[#318EFD] shrink-0"
+                />
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
                 className="inline-flex p-1 rounded-xl gap-1 text-[12px]"

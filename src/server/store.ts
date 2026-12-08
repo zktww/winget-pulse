@@ -1287,6 +1287,41 @@ export async function getPackageSummaryFast(packageId: string): Promise<PackageS
   return mapPackageRow(row, cachedInflight ?? null);
 }
 
+export async function getPackageBadgeTarget(packageId: string): Promise<{
+  pkg: PackageSummary | null;
+  inflightPr: InflightPrItem | null;
+}> {
+  const fastPkg = await getPackageSummaryFast(packageId);
+  if (fastPkg?.latestVersion) {
+    return { pkg: fastPkg, inflightPr: fastPkg.inflight ?? null };
+  }
+
+  const cat = await ensureCatalogReady();
+  const snap = await ensurePrSnapshot(cat);
+  const lowerId = packageId.toLowerCase();
+
+  let found = snap.inflightPrs.filter((p) => p.packageId.toLowerCase() === lowerId);
+  if (found.length === 0 && packageId.includes('.')) {
+    const cacheKey = `pkg-prs:v4:${lowerId}`;
+    const cached = await cacheGet<InflightPrItem[]>(cacheKey);
+    if (cached) {
+      found = cached;
+    } else {
+      const remote = await searchRemoteOpenPrs(`"${packageId}" in:title`, cat, snap, 3);
+      found = remote.items.filter((p) => p.packageId.toLowerCase() === lowerId);
+      await cacheSet(cacheKey, found, 240);
+    }
+  }
+
+  let primaryPr = found[0] ?? null;
+  if (primaryPr && primaryPr.stage === 'moderator' && primaryPr.queueRank === null) {
+    const exact = await fetchSinglePrWithExactRank(primaryPr.prNumber, cat, snap);
+    if (exact) primaryPr = exact;
+  }
+
+  return { pkg: fastPkg, inflightPr: primaryPr };
+}
+
 export async function getPackagesBatch(ids: string[]): Promise<PackageSummary[]> {
   const cleaned = Array.from(
     new Set(
