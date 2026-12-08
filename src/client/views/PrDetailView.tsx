@@ -127,6 +127,7 @@ export function PrDetailView({
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [jumpInput, setJumpInput] = useState('');
+  const [badgeScope, setBadgeScope] = useState<'pkg' | 'pr'>('pkg');
 
   useEffect(() => {
     let cancelled = false;
@@ -249,8 +250,23 @@ export function PrDetailView({
           : 12;
 
   const shareUrl = `${window.location.origin}/pr/${pr.prNumber}`;
-  const badgeUrl = `${window.location.origin}/badge/pr/${pr.prNumber}.svg`;
-  const badgeMd = `[![WinGet](${badgeUrl})](${shareUrl})`;
+  const canonicalOrigin = 'https://winget.zktww.cn';
+  const hasValidPkgId = Boolean(
+    pr.packageId && pr.packageId.includes('.') && pr.packageId !== 'Unknown.PRTitle'
+  );
+  const effectiveBadgeScope = hasValidPkgId ? badgeScope : 'pr';
+  const encPkgId = encodeURIComponent(pr.packageId);
+
+  const activeBadgePreviewSrc =
+    effectiveBadgeScope === 'pkg' ? `/badge/pkg/${encPkgId}.svg` : `/badge/pr/${pr.prNumber}.svg`;
+  const badgeMd =
+    effectiveBadgeScope === 'pkg'
+      ? `[![WinGet](${canonicalOrigin}/badge/pkg/${encPkgId}.svg)](${canonicalOrigin}/pkg/${encPkgId})`
+      : `[![WinGet](${canonicalOrigin}/badge/pr/${pr.prNumber}.svg)](${canonicalOrigin}/pr/${pr.prNumber})`;
+  const badgeHtml =
+    effectiveBadgeScope === 'pkg'
+      ? `<a href="${canonicalOrigin}/pkg/${encPkgId}"><img src="${canonicalOrigin}/badge/pkg/${encPkgId}.svg" alt="WinGet ${pr.packageId}" height="22" /></a>`
+      : `<a href="${canonicalOrigin}/pr/${pr.prNumber}"><img src="${canonicalOrigin}/badge/pr/${pr.prNumber}.svg" alt="WinGet PR #${pr.prNumber}" height="22" /></a>`;
 
   const confidenceLabel =
     pr.etaConfidence === 'high'
@@ -654,12 +670,47 @@ export function PrDetailView({
       <div className="mt-8 grid md:grid-cols-2 gap-4">
         <div className="rounded-2xl p-5 flex flex-col justify-between" style={{ background: 'var(--s1)' }}>
           <div>
-            <div className="text-[13px] font-semibold mb-3">
-              {locale === 'zh' ? 'README 实时状态徽章' : 'Live README Status Badge'}
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div className="text-[13px] font-semibold">
+                {locale === 'zh' ? 'README 实时徽章' : 'Live README Badge'}
+              </div>
+              {hasValidPkgId && (
+                <div
+                  className="inline-flex items-center p-0.5 rounded-lg text-[11.5px]"
+                  style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setBadgeScope('pkg')}
+                    className={`h-6 px-2.5 rounded-md cursor-pointer transition-colors ${
+                      effectiveBadgeScope === 'pkg'
+                        ? 'bg-[var(--brand)] text-white font-semibold'
+                        : 'hover:opacity-85'
+                    }`}
+                  >
+                    {locale === 'zh' ? '永久包徽章 · 推荐' : 'Package ★'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBadgeScope('pr')}
+                    className={`h-6 px-2.5 rounded-md cursor-pointer transition-colors ${
+                      effectiveBadgeScope === 'pr'
+                        ? 'bg-[var(--brand)] text-white font-semibold'
+                        : 'hover:opacity-85'
+                    }`}
+                  >
+                    {locale === 'zh' ? `仅此 PR (#${pr.prNumber})` : `PR #${pr.prNumber}`}
+                  </button>
+                </div>
+              )}
             </div>
             <img
-              src={`/badge/pr/${pr.prNumber}.svg`}
-              alt={`winget PR #${pr.prNumber} badge`}
+              src={activeBadgePreviewSrc}
+              alt={
+                effectiveBadgeScope === 'pkg'
+                  ? `winget ${pr.packageId} badge`
+                  : `winget PR #${pr.prNumber} badge`
+              }
               height={22}
               className="h-[22px] w-auto rounded"
             />
@@ -669,8 +720,17 @@ export function PrDetailView({
             >
               {badgeMd}
             </div>
+            <div className="text-[11px] mt-2" style={{ color: 'var(--muted)' }}>
+              {effectiveBadgeScope === 'pkg'
+                ? locale === 'zh'
+                  ? '排队期自动显示实时名次，合并上架及后续每次发新版自动同步最新版本号'
+                  : 'Displays live queue rank now, then auto-tracks every future version release'
+                : locale === 'zh'
+                  ? `仅追踪本次 PR #${pr.prNumber} 的审核与刷库进度`
+                  : `Tracks only PR #${pr.prNumber} review and CDN sync status`}
+            </div>
           </div>
-          <div className="mt-3 flex items-center gap-2">
+          <div className="mt-3 flex flex-wrap items-center gap-2">
             <CopyButton
               text={badgeMd}
               label={locale === 'zh' ? '复制 Markdown' : 'Copy Markdown'}
@@ -680,9 +740,15 @@ export function PrDetailView({
               }
               className="h-8 px-3.5 rounded-lg text-[12px] font-semibold text-white bg-[var(--brand)]"
             />
-            <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
-              {locale === 'zh' ? '上线后自动变为绿色 published' : 'Auto-updates when published'}
-            </span>
+            <CopyButton
+              text={badgeHtml}
+              label={locale === 'zh' ? '复制 HTML' : 'Copy HTML'}
+              locale={locale}
+              onCopied={() =>
+                onToast(locale === 'zh' ? '徽章 HTML 已复制' : 'Badge HTML copied')
+              }
+              className="h-8 px-3 rounded-lg text-[12px] font-semibold bg-[var(--s0)]"
+            />
           </div>
         </div>
 

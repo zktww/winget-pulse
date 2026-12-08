@@ -794,6 +794,7 @@ export async function renderRouteMarkdown(
       m?.architectures?.length ? `- **Architectures**: ${m.architectures.join(', ')}` : '',
       m?.sampleSha256 ? `- **Sample Installer SHA256**: \`${m.sampleSha256}\`` : '',
       `- **Canonical URL**: ${SITE_ORIGIN}/p/${encodeURIComponent(p.id)}`,
+      `- **README Version Badge**: \`[![WinGet](${SITE_ORIGIN}/badge/pkg/${encodeURIComponent(p.id)}.svg)](${SITE_ORIGIN}/pkg/${encodeURIComponent(p.id)})\``,
       '',
       m?.shortDescription ? `> ${m.shortDescription}\n` : '',
       '## Install via WinGet',
@@ -849,7 +850,10 @@ export async function renderRouteMarkdown(
       `- **Labels**: ${pr.labels.map((l) => `\`${l}\``).join(', ') || 'None'}`,
       pr.blockingReason ? `- **Blocking Reason**: ${pr.blockingReason}` : '',
       `- **GitHub URL**: ${pr.htmlUrl}`,
-      `- **Live SVG Badge**: \`[![WinGet](${SITE_ORIGIN}/badge/pr/${pr.prNumber}.svg)](${SITE_ORIGIN}/pr/${pr.prNumber})\``,
+      pr.packageId && pr.packageId.includes('.') && pr.packageId !== 'Unknown.PRTitle'
+        ? `- **Permanent Package SVG Badge (Recommended)**: \`[![WinGet](${SITE_ORIGIN}/badge/pkg/${encodeURIComponent(pr.packageId)}.svg)](${SITE_ORIGIN}/pkg/${encodeURIComponent(pr.packageId)})\``
+        : '',
+      `- **Single-PR SVG Badge**: \`[![WinGet](${SITE_ORIGIN}/badge/pr/${pr.prNumber}.svg)](${SITE_ORIGIN}/pr/${pr.prNumber})\``,
       '',
       fixCommand ? `## Recommended Fix Command\n\n\`\`\`powershell\n${fixCommand}\n\`\`\`\n` : '',
       `## Local Manifest Test Command\n\n\`\`\`powershell\n${localTestCommand}\n\`\`\`\n`
@@ -925,10 +929,12 @@ export async function renderLlmsFullTxt(): Promise<string> {
      - \`newpkg\` (\`New-Package\`): Brand-new package submissions requiring manual security review (~9–27 days).
    - \`publishing\`: \`Moderator-Approved\` or recently merged awaiting Microsoft CDN \`source2.msix\` rebuild (~15 min).
    - \`blocked\`: Carrying \`Error-Hash-Mismatch\`, \`Validation-404-Error\`, \`Needs-CLA\`, \`Possible-Duplicate\`, or \`Needs-Author-Feedback\`.
-2. **Embeddable Live SVG Status Badge**:
-   - Markdown: \`[![WinGet](${SITE_ORIGIN}/badge/pr/{PR_NUMBER}.svg)](${SITE_ORIGIN}/pr/{PR_NUMBER})\`
-3. **Shareable Declarative Install Packs**:
-   - URL format: \`${SITE_ORIGIN}/pack?ids=Microsoft.VisualStudioCode,Git.Git,Obsidian.Obsidian\`
+2. **Embeddable Live SVG Status & Version Badges**:
+   - Permanent Package Badge (Recommended — shows live queue rank while pending, then auto-updates with every published version): \`[![WinGet](${SITE_ORIGIN}/badge/pkg/{PackageIdentifier}.svg)](${SITE_ORIGIN}/pkg/{PackageIdentifier})\`
+   - Single-PR Queue Badge: \`[![WinGet](${SITE_ORIGIN}/badge/pr/{PR_NUMBER}.svg)](${SITE_ORIGIN}/pr/{PR_NUMBER})\`
+3. **Shareable Declarative Install Packs & Remote PowerShell One-Liner**:
+   - Web Pack URL: \`${SITE_ORIGIN}/pack?ids=Microsoft.VisualStudioCode,Git.Git,Obsidian.Obsidian\`
+   - One-Liner PowerShell Script: \`irm "${SITE_ORIGIN}/pack.ps1?ids=Microsoft.VisualStudioCode,Git.Git" | iex\`
 `;
 }
 
@@ -1017,6 +1023,30 @@ export function renderOpenApiJson(): Record<string, unknown> {
           summary: 'Get open queued PRs and recently merged PRs for a GitHub contributor',
           parameters: [{ name: 'handle', in: 'path', required: true, schema: { type: 'string' } }],
           responses: { '200': { description: 'Contributor PR portfolio' } }
+        }
+      },
+      '/badge/pkg/{id}.svg': {
+        get: {
+          operationId: 'getPackageBadgeSvg',
+          summary: 'Permanent SVG README badge showing published WinGet version (or live PR queue rank for pending new packages)',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': { description: 'SVG badge image' } }
+        }
+      },
+      '/badge/pr/{num}.svg': {
+        get: {
+          operationId: 'getPrBadgeSvg',
+          summary: 'Live SVG README badge showing FIFO queue rank or CDN publish state for a specific PR',
+          parameters: [{ name: 'num', in: 'path', required: true, schema: { type: 'integer' } }],
+          responses: { '200': { description: 'SVG badge image' } }
+        }
+      },
+      '/pack.ps1': {
+        get: {
+          operationId: 'getPackPowerShellScript',
+          summary: 'Generate sanitized PowerShell batch install script for irm | iex execution',
+          parameters: [{ name: 'ids', in: 'query', required: true, schema: { type: 'string' } }],
+          responses: { '200': { description: 'PowerShell script' } }
         }
       }
     }

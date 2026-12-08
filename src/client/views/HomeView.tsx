@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { DailyThroughputPoint, OverviewResponse } from '../../shared/types';
 import {
   formatDuration,
@@ -151,7 +151,37 @@ export function HomeView({
   const netDelta24h = overview?.velocity.netDelta24h ?? 0;
   const netDeltaText = netDelta24h > 0 ? `+${netDelta24h}` : `${netDelta24h}`;
 
-  const badgeMarkdown = `[![WinGet](https://winget.zktww.cn/badge/pr/482214.svg)](https://winget.zktww.cn/pr/482214)`;
+  const [badgeMode, setBadgeMode] = useState<'pkg' | 'pr'>('pkg');
+  const [badgeInput, setBadgeInput] = useState<string>('');
+  const [debouncedInput, setDebouncedInput] = useState<string>('');
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedInput(badgeInput), 300);
+    return () => window.clearTimeout(t);
+  }, [badgeInput]);
+
+  const resolveBadgeSpec = (mode: 'pkg' | 'pr', raw: string) => {
+    const trimmed = raw.trim();
+    const prMatch = trimmed.match(/^#?(\d{3,7})$/);
+    if (mode === 'pr' || prMatch) {
+      const num = prMatch ? prMatch[1] : trimmed.replace(/[^0-9]/g, '') || '482214';
+      return {
+        kind: 'pr' as const,
+        previewSrc: `/badge/pr/${num}.svg`,
+        markdown: `[![WinGet](https://winget.zktww.cn/badge/pr/${num}.svg)](https://winget.zktww.cn/pr/${num})`
+      };
+    }
+    const pkgId = trimmed.replace(/[^A-Za-z0-9._+-]/g, '') || 'Git.Git';
+    const enc = encodeURIComponent(pkgId);
+    return {
+      kind: 'pkg' as const,
+      previewSrc: `/badge/pkg/${enc}.svg`,
+      markdown: `[![WinGet](https://winget.zktww.cn/badge/pkg/${enc}.svg)](https://winget.zktww.cn/pkg/${enc})`
+    };
+  };
+
+  const instantBadge = resolveBadgeSpec(badgeMode, badgeInput);
+  const previewBadge = resolveBadgeSpec(badgeMode, debouncedInput);
 
   return (
     <div>
@@ -813,45 +843,162 @@ export function HomeView({
             color: '#FFFFFF'
           }}
         >
-          <div className="flex-1">
+          <div className="flex-1 min-w-0">
             <div className="text-[12px] opacity-80 font-medium">
               {locale === 'zh' ? '给包作者与开源维护者' : 'For Package Authors & Maintainers'}
             </div>
             <h3 className="text-[22px] sm:text-[24px] font-bold tracking-[-0.02em] mt-1">
               {locale === 'zh'
-                ? '把 WinGet 上线状态放进你的 README'
-                : 'Embed Live WinGet Review Status in Your README'}
+                ? '把 WinGet 实时版本与进度放进 README'
+                : 'Embed Live WinGet Version & Queue Badges'}
             </h3>
             <p className="text-[13px] opacity-90 mt-2 max-w-xl leading-relaxed">
               {locale === 'zh'
-                ? 'PR 还在排队时自动显示实时位次（如 queued #3,375/4,941），合并刷入微软 CDN 后自动变为 published，用户一眼就知道能不能 winget install。'
-                : 'Displays live queue rank while under review and automatically flips to published once synced to Microsoft CDN.'}
+                ? '主推「永久包徽章」：新包排队期自动显示实时位次，合并上架及后续每次发新版自动同步最新版本号，贴一次终身免改 README。'
+                : 'Use a permanent package badge: displays live FIFO queue rank while pending review, then auto-updates with every new release on Microsoft CDN.'}
             </p>
-            <div className="mt-3 text-[12px] opacity-85">
+            <div className="mt-3.5 flex flex-wrap items-center gap-2.5 text-[11.5px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setBadgeMode('pkg');
+                  setBadgeInput('Git.Git');
+                  setDebouncedInput('Git.Git');
+                }}
+                className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl cursor-pointer transition-opacity hover:opacity-95"
+                style={{ background: 'rgba(5, 16, 38, 0.24)' }}
+                title={locale === 'zh' ? '点击填入已上架包示例' : 'Try published package example'}
+              >
+                <span className="opacity-85">
+                  {locale === 'zh' ? '已上架态' : 'Published'}
+                </span>
+                <img
+                  src="/badge/pkg/Git.Git.svg"
+                  alt="winget Git.Git version badge"
+                  height={20}
+                  className="h-[20px] w-auto rounded"
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBadgeMode('pkg');
+                  setBadgeInput('zktww.ChatGPTInstaller');
+                  setDebouncedInput('zktww.ChatGPTInstaller');
+                }}
+                className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl cursor-pointer transition-opacity hover:opacity-95"
+                style={{ background: 'rgba(5, 16, 38, 0.24)' }}
+                title={locale === 'zh' ? '点击填入排队新包示例' : 'Try queued new-package example'}
+              >
+                <span className="opacity-85">
+                  {locale === 'zh' ? '新包排队态' : 'Queued'}
+                </span>
+                <img
+                  src="/badge/pkg/zktww.ChatGPTInstaller.svg"
+                  alt="winget pending package queue badge"
+                  height={20}
+                  className="h-[20px] w-auto rounded"
+                />
+              </button>
+            </div>
+            <div className="mt-2.5 text-[12px] opacity-85">
               {locale === 'zh'
-                ? `平均更新过审仅需 ${formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)} · 支持任意 PR 编号`
-                : `Median update wait: ${formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)}`}
+                ? `平均版本更新过审仅需 ${formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)} · 同时支持永久包 ID 与单 PR 编号`
+                : `Median update wait: ${formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)} · Supports Package ID & PR #`}
             </div>
           </div>
 
-          <div className="space-y-2.5 shrink-0 w-full md:w-auto">
-            <div className="flex items-center gap-2">
-              <img
-                src="/badge/pr/482214.svg"
-                alt="WinGet PR Status Badge"
-                height={22}
-                className="h-[22px] w-auto rounded"
-              />
-            </div>
+          <div
+            className="space-y-2.5 shrink-0 w-full md:w-[390px] p-3.5 rounded-2xl"
+            style={{ background: 'rgba(5, 16, 38, 0.2)' }}
+          >
+            {/* Mode Switcher */}
             <div
-              className="mono text-[11px] px-3 py-2 rounded-lg overflow-x-auto no-scrollbar max-w-full md:max-w-[340px]"
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl text-[12px] font-medium"
               style={{ background: 'rgba(5, 16, 38, 0.28)' }}
             >
-              {badgeMarkdown}
+              <button
+                type="button"
+                onClick={() => {
+                  setBadgeMode('pkg');
+                  if (/^#?\d+$/.test(badgeInput.trim())) {
+                    setBadgeInput('zktww.ChatGPTInstaller');
+                    setDebouncedInput('zktww.ChatGPTInstaller');
+                  }
+                }}
+                className={`h-7 px-2.5 rounded-lg cursor-pointer transition-all ${
+                  badgeMode === 'pkg'
+                    ? 'bg-white text-[#155CE8] font-semibold shadow-xs'
+                    : 'text-white/85 hover:text-white'
+                }`}
+              >
+                {locale === 'zh' ? '永久包徽章 · 推荐' : 'Package Badge ★'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBadgeMode('pr');
+                  if (badgeInput.trim() && !/^#?\d+$/.test(badgeInput.trim())) {
+                    setBadgeInput('482214');
+                    setDebouncedInput('482214');
+                  }
+                }}
+                className={`h-7 px-2.5 rounded-lg cursor-pointer transition-all ${
+                  badgeMode === 'pr'
+                    ? 'bg-white text-[#155CE8] font-semibold shadow-xs'
+                    : 'text-white/85 hover:text-white'
+                }`}
+              >
+                {locale === 'zh' ? '单 PR 排队徽章' : 'Single PR Badge'}
+              </button>
+            </div>
+
+            {/* Custom Package ID / PR # Input + Live Preview */}
+            <div className="flex items-center gap-2">
+              <input
+                value={badgeInput}
+                onChange={(e) => setBadgeInput(e.target.value)}
+                placeholder={
+                  badgeMode === 'pkg'
+                    ? locale === 'zh'
+                      ? '输入包 ID，默认 Git.Git…'
+                      : 'Package ID, e.g. Git.Git…'
+                    : locale === 'zh'
+                      ? '输入 PR 号，默认 482214…'
+                      : 'PR #, e.g. 482214…'
+                }
+                aria-label={locale === 'zh' ? '徽章目标包 ID 或 PR 编号' : 'Badge Package ID or PR number'}
+                className="flex-1 min-w-0 h-8 px-2.5 rounded-lg text-[12px] mono text-white placeholder:text-white/55 outline-none"
+                style={{
+                  background: 'rgba(5, 16, 38, 0.34)',
+                  border: '1px solid rgba(255, 255, 255, 0.16)'
+                }}
+              />
+              <img
+                src={previewBadge.previewSrc}
+                alt="WinGet Live Badge Preview"
+                height={22}
+                className="h-[22px] w-auto rounded shrink-0"
+              />
+            </div>
+
+            <div
+              className="mono text-[11px] px-3 py-2 rounded-lg overflow-x-auto no-scrollbar select-all"
+              style={{ background: 'rgba(5, 16, 38, 0.34)' }}
+            >
+              {instantBadge.markdown}
             </div>
             <CopyButton
-              text={badgeMarkdown}
-              label={locale === 'zh' ? '复制徽章代码' : 'Copy Badge Markdown'}
+              text={instantBadge.markdown}
+              label={
+                badgeMode === 'pkg'
+                  ? locale === 'zh'
+                    ? '复制永久包徽章代码'
+                    : 'Copy Package Badge Markdown'
+                  : locale === 'zh'
+                    ? '复制 PR 徽章代码'
+                    : 'Copy PR Badge Markdown'
+              }
               locale={locale}
               onCopied={() =>
                 onToast(locale === 'zh' ? 'README 徽章代码已复制' : 'Badge Markdown copied')
