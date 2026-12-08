@@ -20,6 +20,7 @@ import {
   renderPrOgSvg
 } from './svg-cards.js';
 import { renderPackageOgPng, renderPrOgPng } from './og-png.js';
+import { trackBadgeImpression } from './badge-telemetry.js';
 import {
   renderApiCatalogJson,
   renderCoreSitemapXml,
@@ -223,7 +224,7 @@ app.get('/api/author/:handle', async (c) => {
   return c.json(profile);
 });
 
-async function handlePrBadge(rawParam: string): Promise<Response> {
+async function handlePrBadge(rawParam: string, reqHeaders: Headers): Promise<Response> {
   const clean = rawParam.replace(/\.svg$/i, '').replace(/^#/, '');
   const prNum = Number(clean);
   if (!Number.isInteger(prNum) || prNum <= 0) {
@@ -233,8 +234,17 @@ async function handlePrBadge(rawParam: string): Promise<Response> {
     });
   }
   const diag = await getPrDiagnosis(prNum);
+  const pr = diag?.pr ?? null;
   safeMetric('pulse.badge.pr', 1, { found: diag ? 'true' : 'false' });
-  return new Response(renderPrBadgeSvg(diag?.pr ?? null, prNum), {
+  trackBadgeImpression({
+    kind: 'pr',
+    target: pr?.packageId && pr.packageId !== 'Unknown.PRTitle'
+      ? `${pr.packageId} (#${prNum})`
+      : `#${prNum}`,
+    state: pr ? pr.stage : 'not_found',
+    requestHeaders: reqHeaders
+  });
+  return new Response(renderPrBadgeSvg(pr, prNum), {
     status: 200,
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
@@ -244,10 +254,10 @@ async function handlePrBadge(rawParam: string): Promise<Response> {
   });
 }
 
-app.get('/api/badge/pr/:raw', (c) => handlePrBadge(c.req.param('raw')));
-app.get('/badge/pr/:raw', (c) => handlePrBadge(c.req.param('raw')));
+app.get('/api/badge/pr/:raw', (c) => handlePrBadge(c.req.param('raw'), c.req.raw.headers));
+app.get('/badge/pr/:raw', (c) => handlePrBadge(c.req.param('raw'), c.req.raw.headers));
 
-async function handlePackageBadge(rawParam: string): Promise<Response> {
+async function handlePackageBadge(rawParam: string, reqHeaders: Headers): Promise<Response> {
   const pkgId = decodeURIComponent(rawParam).replace(/\.svg$/i, '').trim();
   if (!pkgId || pkgId.length > 128) {
     return new Response(renderPackageBadgeSvg(null, null, 'invalid'), {
@@ -256,24 +266,28 @@ async function handlePackageBadge(rawParam: string): Promise<Response> {
     });
   }
   const { pkg, inflightPr } = await getPackageBadgeTarget(pkgId);
-  safeMetric('pulse.badge.pkg', 1, {
-    state: pkg?.latestVersion ? 'published' : inflightPr ? 'inflight' : 'missing'
+  const state = pkg?.latestVersion ? 'published' : inflightPr ? 'inflight' : 'missing';
+  safeMetric('pulse.badge.pkg', 1, { state });
+  trackBadgeImpression({
+    kind: 'pkg',
+    target: pkg?.id ?? inflightPr?.packageId ?? pkgId,
+    state,
+    requestHeaders: reqHeaders
   });
-  const isPublished = Boolean(pkg?.latestVersion);
   return new Response(renderPackageBadgeSvg(pkg, inflightPr, pkgId), {
     status: 200,
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
-      'CDN-Cache-Control': isPublished ? 'public, s-maxage=300, stale-while-revalidate=3600' : BADGE_CDN_CACHE,
+      'CDN-Cache-Control': BADGE_CDN_CACHE,
       'Cache-Control': BADGE_BROWSER_CACHE
     }
   });
 }
 
-app.get('/api/badge/pkg/:raw', (c) => handlePackageBadge(c.req.param('raw')));
-app.get('/badge/pkg/:raw', (c) => handlePackageBadge(c.req.param('raw')));
-app.get('/api/badge/p/:raw', (c) => handlePackageBadge(c.req.param('raw')));
-app.get('/badge/p/:raw', (c) => handlePackageBadge(c.req.param('raw')));
+app.get('/api/badge/pkg/:raw', (c) => handlePackageBadge(c.req.param('raw'), c.req.raw.headers));
+app.get('/badge/pkg/:raw', (c) => handlePackageBadge(c.req.param('raw'), c.req.raw.headers));
+app.get('/api/badge/p/:raw', (c) => handlePackageBadge(c.req.param('raw'), c.req.raw.headers));
+app.get('/badge/p/:raw', (c) => handlePackageBadge(c.req.param('raw'), c.req.raw.headers));
 
 async function handlePrOg(rawParam: string): Promise<Response> {
   const wantsSvg = /\.svg$/i.test(rawParam);

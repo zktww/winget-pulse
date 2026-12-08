@@ -5,6 +5,7 @@ import {
   computeEtaRange,
   parsePrTitleAndPaths
 } from './classifier';
+import { classifyBadgeEmbedRequest } from './badge-telemetry';
 import type { InflightPrItem } from '../shared/types';
 
 describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
@@ -143,5 +144,39 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
     });
     expect(fastUpdateEta.etaConfidence).toBe('high');
     expect(fastUpdateEta.etaMaxMinutes!).toBeLessThan(60);
+  });
+
+  it('tracks external badge embeds (github-camo / external Referer) while ignoring self-previews and crawlers', () => {
+    expect(
+      classifyBadgeEmbedRequest({
+        userAgent: 'github-camo (2c4a9b1e)',
+        referer: null,
+        secFetchSite: 'none'
+      })
+    ).toEqual({ shouldTrack: true, source: 'github-camo' });
+
+    expect(
+      classifyBadgeEmbedRequest({
+        userAgent: 'Mozilla/5.0',
+        referer: 'https://gitee.com/someone/cool-app',
+        secFetchSite: 'cross-site'
+      })
+    ).toEqual({ shouldTrack: true, source: 'gitee.com' });
+
+    expect(
+      classifyBadgeEmbedRequest({
+        userAgent: 'Mozilla/5.0',
+        referer: 'https://winget.zktww.cn/p/Git.Git',
+        secFetchSite: 'same-origin'
+      }).shouldTrack
+    ).toBe(false);
+
+    expect(
+      classifyBadgeEmbedRequest({
+        userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+        referer: null,
+        secFetchSite: null
+      }).shouldTrack
+    ).toBe(false);
   });
 });
