@@ -13,8 +13,9 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
   const clean = pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search);
 
-  if (clean.startsWith('/p/')) {
-    const id = decodeURIComponent(clean.slice(3)).trim();
+  if (clean.startsWith('/p/') || clean.startsWith('/pkg/')) {
+    const prefixLen = clean.startsWith('/pkg/') ? 5 : 3;
+    const id = decodeURIComponent(clean.slice(prefixLen)).trim();
     if (id) return { name: 'package', id };
   }
 

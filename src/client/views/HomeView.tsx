@@ -176,7 +176,7 @@ export function HomeView({
     return {
       kind: 'pkg' as const,
       previewSrc: `/badge/pkg/${enc}.svg`,
-      markdown: `[![WinGet](https://winget.zktww.cn/badge/pkg/${enc}.svg)](https://winget.zktww.cn/pkg/${enc})`
+      markdown: `[![WinGet](https://winget.zktww.cn/badge/pkg/${enc}.svg)](https://winget.zktww.cn/p/${enc})`
     };
   };
 

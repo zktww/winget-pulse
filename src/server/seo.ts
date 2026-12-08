@@ -794,7 +794,7 @@ export async function renderRouteMarkdown(
       m?.architectures?.length ? `- **Architectures**: ${m.architectures.join(', ')}` : '',
       m?.sampleSha256 ? `- **Sample Installer SHA256**: \`${m.sampleSha256}\`` : '',
       `- **Canonical URL**: ${SITE_ORIGIN}/p/${encodeURIComponent(p.id)}`,
-      `- **README Version Badge**: \`[![WinGet](${SITE_ORIGIN}/badge/pkg/${encodeURIComponent(p.id)}.svg)](${SITE_ORIGIN}/pkg/${encodeURIComponent(p.id)})\``,
+      `- **README Version Badge**: \`[![WinGet](${SITE_ORIGIN}/badge/pkg/${encodeURIComponent(p.id)}.svg)](${SITE_ORIGIN}/p/${encodeURIComponent(p.id)})\``,
       '',
       m?.shortDescription ? `> ${m.shortDescription}\n` : '',
       '## Install via WinGet',
@@ -851,7 +851,7 @@ export async function renderRouteMarkdown(
       pr.blockingReason ? `- **Blocking Reason**: ${pr.blockingReason}` : '',
       `- **GitHub URL**: ${pr.htmlUrl}`,
       pr.packageId && pr.packageId.includes('.') && pr.packageId !== 'Unknown.PRTitle'
-        ? `- **Permanent Package SVG Badge (Recommended)**: \`[![WinGet](${SITE_ORIGIN}/badge/pkg/${encodeURIComponent(pr.packageId)}.svg)](${SITE_ORIGIN}/pkg/${encodeURIComponent(pr.packageId)})\``
+        ? `- **Permanent Package SVG Badge (Recommended)**: \`[![WinGet](${SITE_ORIGIN}/badge/pkg/${encodeURIComponent(pr.packageId)}.svg)](${SITE_ORIGIN}/p/${encodeURIComponent(pr.packageId)})\``
         : '',
       `- **Single-PR SVG Badge**: \`[![WinGet](${SITE_ORIGIN}/badge/pr/${pr.prNumber}.svg)](${SITE_ORIGIN}/pr/${pr.prNumber})\``,
       '',
@@ -930,7 +930,7 @@ export async function renderLlmsFullTxt(): Promise<string> {
    - \`publishing\`: \`Moderator-Approved\` or recently merged awaiting Microsoft CDN \`source2.msix\` rebuild (~15 min).
    - \`blocked\`: Carrying \`Error-Hash-Mismatch\`, \`Validation-404-Error\`, \`Needs-CLA\`, \`Possible-Duplicate\`, or \`Needs-Author-Feedback\`.
 2. **Embeddable Live SVG Status & Version Badges**:
-   - Permanent Package Badge (Recommended — shows live queue rank while pending, then auto-updates with every published version): \`[![WinGet](${SITE_ORIGIN}/badge/pkg/{PackageIdentifier}.svg)](${SITE_ORIGIN}/pkg/{PackageIdentifier})\`
+   - Permanent Package Badge (Recommended — shows live queue rank while pending, then auto-updates with every published version): \`[![WinGet](${SITE_ORIGIN}/badge/pkg/{PackageIdentifier}.svg)](${SITE_ORIGIN}/p/{PackageIdentifier})\`
    - Single-PR Queue Badge: \`[![WinGet](${SITE_ORIGIN}/badge/pr/{PR_NUMBER}.svg)](${SITE_ORIGIN}/pr/{PR_NUMBER})\`
 3. **Shareable Declarative Install Packs & Remote PowerShell One-Liner**:
    - Web Pack URL: \`${SITE_ORIGIN}/pack?ids=Microsoft.VisualStudioCode,Git.Git,Obsidian.Obsidian\`

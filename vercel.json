@@ -47,6 +47,13 @@
       ]
     }
   ],
+  "redirects": [
+    {
+      "source": "/pkg/(.*)",
+      "destination": "/p/$1",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/(.*)",

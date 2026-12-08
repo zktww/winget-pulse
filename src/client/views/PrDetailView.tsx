@@ -261,11 +261,11 @@ export function PrDetailView({
     effectiveBadgeScope === 'pkg' ? `/badge/pkg/${encPkgId}.svg` : `/badge/pr/${pr.prNumber}.svg`;
   const badgeMd =
     effectiveBadgeScope === 'pkg'
-      ? `[![WinGet](${canonicalOrigin}/badge/pkg/${encPkgId}.svg)](${canonicalOrigin}/pkg/${encPkgId})`
+      ? `[![WinGet](${canonicalOrigin}/badge/pkg/${encPkgId}.svg)](${canonicalOrigin}/p/${encPkgId})`
       : `[![WinGet](${canonicalOrigin}/badge/pr/${pr.prNumber}.svg)](${canonicalOrigin}/pr/${pr.prNumber})`;
   const badgeHtml =
     effectiveBadgeScope === 'pkg'
-      ? `<a href="${canonicalOrigin}/pkg/${encPkgId}"><img src="${canonicalOrigin}/badge/pkg/${encPkgId}.svg" alt="WinGet ${pr.packageId}" height="22" /></a>`
+      ? `<a href="${canonicalOrigin}/p/${encPkgId}"><img src="${canonicalOrigin}/badge/pkg/${encPkgId}.svg" alt="WinGet ${pr.packageId}" height="22" /></a>`
       : `<a href="${canonicalOrigin}/pr/${pr.prNumber}"><img src="${canonicalOrigin}/badge/pr/${pr.prNumber}.svg" alt="WinGet PR #${pr.prNumber}" height="22" /></a>`;
 
   const confidenceLabel =
