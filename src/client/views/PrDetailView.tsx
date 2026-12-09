@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import type { PrEstimatorResponse } from '../../shared/types';
+import { useEffect, useRef, useState } from 'react';
+import type { InflightPrItem, PrEstimatorResponse } from '../../shared/types';
 import { formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
 import { CopyButton } from '../components/CopyButton';
 import { SpaLink } from '../components/SpaLink';
@@ -11,6 +11,7 @@ interface PrDetailViewProps {
   locale: Locale;
   isWatched: boolean;
   onToggleWatch: (diag: PrEstimatorResponse) => void;
+  onSyncWatchedPr?: (pr: InflightPrItem) => void;
   onNavigate: (route: RouteState) => void;
   onToast: (msg: string) => void;
 }
@@ -120,6 +121,7 @@ export function PrDetailView({
   locale,
   isWatched,
   onToggleWatch,
+  onSyncWatchedPr,
   onNavigate,
   onToast
 }: PrDetailViewProps) {
@@ -128,6 +130,8 @@ export function PrDetailView({
   const [notFound, setNotFound] = useState(false);
   const [jumpInput, setJumpInput] = useState('');
   const [badgeScope, setBadgeScope] = useState<'pkg' | 'pr'>('pkg');
+  const syncWatchedRef = useRef(onSyncWatchedPr);
+  syncWatchedRef.current = onSyncWatchedPr;
 
   useEffect(() => {
     let cancelled = false;
@@ -148,6 +152,7 @@ export function PrDetailView({
         const json = (await res.json()) as PrEstimatorResponse;
         if (!cancelled) {
           setData(json);
+          syncWatchedRef.current?.(json.pr);
           document.title = `#${json.pr.prNumber} ${json.pr.packageId} — WinGet Pulse`;
         }
       } catch {

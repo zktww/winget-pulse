@@ -1,6 +1,10 @@
 import { Analytics } from '@vercel/analytics/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { OverviewResponse, PrEstimatorResponse } from '../shared/types';
+import type {
+  InflightPrItem,
+  OverviewResponse,
+  PrEstimatorResponse
+} from '../shared/types';
 import { BrandLockup } from './components/BrandLogo';
 import { CommandPalette } from './components/CommandPalette';
 import { PackDrawer } from './components/PackDrawer';
@@ -50,6 +54,46 @@ function readWatchedPrs(): WatchedPrEntry[] {
   }
 }
 
+function mergeLivePrIntoWatched(entry: WatchedPrEntry, live: InflightPrItem): WatchedPrEntry {
+  const preservedInitialRank = entry.initialRank ?? entry.lastRank ?? live.queueRank ?? null;
+  const nextRank =
+    live.stage === 'moderator' && live.queueRank === null && entry.lastRank !== null
+      ? entry.lastRank
+      : live.queueRank;
+  const nextTotal =
+    live.laneTotal > 0 ? live.laneTotal : (entry.laneTotal ?? null);
+  const nextCdnSynced = Boolean(live.mergedAt && live.labels.includes('CDN-Synced'));
+
+  const next: WatchedPrEntry = {
+    prNumber: entry.prNumber,
+    packageId:
+      live.packageId && live.packageId !== 'Unknown.PRTitle' ? live.packageId : entry.packageId,
+    targetVersion: live.targetVersion ?? entry.targetVersion,
+    lastStage: live.stage,
+    lastRank: nextRank,
+    laneTotal: nextTotal,
+    lane: live.lane,
+    mergedAt: live.mergedAt ?? null,
+    cdnSynced: nextCdnSynced,
+    initialRank: preservedInitialRank
+  };
+
+  if (
+    next.packageId === entry.packageId &&
+    next.targetVersion === entry.targetVersion &&
+    next.lastStage === entry.lastStage &&
+    next.lastRank === entry.lastRank &&
+    next.laneTotal === entry.laneTotal &&
+    next.lane === entry.lane &&
+    next.mergedAt === entry.mergedAt &&
+    next.cdnSynced === entry.cdnSynced &&
+    next.initialRank === entry.initialRank
+  ) {
+    return entry;
+  }
+  return next;
+}
+
 export function App() {
   const { route, navigate } = useRouter();
   const [dark, setDark] = useState<boolean>(readInitialDark);
@@ -61,6 +105,8 @@ export function App() {
 
   const [selectedPack, setSelectedPack] = useState<string[]>(readStoredPack);
   const [watchedPrs, setWatchedPrs] = useState<WatchedPrEntry[]>(readWatchedPrs);
+  const watchedPrsRef = useRef<WatchedPrEntry[]>(watchedPrs);
+  watchedPrsRef.current = watchedPrs;
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteInitialQuery, setPaletteInitialQuery] = useState('');
@@ -129,26 +175,81 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopLocale);
   }, []);
 
-  const fetchOverview = useCallback(async (isManual = false) => {
-    if (isManual) setRefreshing(true);
+  const refreshWatchedPrs = useCallback(async () => {
+    const current = watchedPrsRef.current;
+    if (current.length === 0) return;
+    const nums = current.map((w) => w.prNumber).slice(0, 12);
     try {
-      const res = await fetch(isManual ? '/api/overview?refresh=1' : '/api/overview');
-      if (!res.ok) throw new Error('Overview failed');
-      const json = (await res.json()) as OverviewResponse;
-      setOverview(json);
+      const res = await fetch(`/api/prs/batch?nums=${nums.join(',')}`);
+      if (!res.ok) return;
+      const json = (await res.json()) as { items?: InflightPrItem[] };
+      const items = json.items ?? [];
+      if (items.length === 0) return;
+      const byNum = new Map<number, InflightPrItem>(items.map((i) => [i.prNumber, i]));
+      setWatchedPrs((prev) => {
+        let changed = false;
+        const next = prev.map((entry) => {
+          const live = byNum.get(entry.prNumber);
+          if (!live) return entry;
+          const merged = mergeLivePrIntoWatched(entry, live);
+          if (merged !== entry) changed = true;
+          return merged;
+        });
+        return changed ? next : prev;
+      });
     } catch {
-      // Preserve last good snapshot if offline
-    } finally {
-      setOverviewLoading(false);
-      if (isManual) setRefreshing(false);
+      // Keep last known watched PR snapshot if offline
     }
   }, []);
+
+  const handleSyncWatchedPr = useCallback((live: InflightPrItem) => {
+    setWatchedPrs((prev) => {
+      let changed = false;
+      const next = prev.map((entry) => {
+        if (entry.prNumber !== live.prNumber) return entry;
+        const merged = mergeLivePrIntoWatched(entry, live);
+        if (merged !== entry) changed = true;
+        return merged;
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const fetchOverview = useCallback(
+    async (isManual = false) => {
+      if (isManual) setRefreshing(true);
+      try {
+        const [res] = await Promise.all([
+          fetch(isManual ? '/api/overview?refresh=1' : '/api/overview'),
+          refreshWatchedPrs()
+        ]);
+        if (!res.ok) throw new Error('Overview failed');
+        const json = (await res.json()) as OverviewResponse;
+        setOverview(json);
+      } catch {
+        // Preserve last good snapshot if offline
+      } finally {
+        setOverviewLoading(false);
+        if (isManual) setRefreshing(false);
+      }
+    },
+    [refreshWatchedPrs]
+  );
 
   useEffect(() => {
     fetchOverview(false);
     const id = window.setInterval(() => fetchOverview(false), 90_000);
-    return () => window.clearInterval(id);
-  }, [fetchOverview]);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshWatchedPrs();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [fetchOverview, refreshWatchedPrs]);
 
   useEffect(() => {
     try {
@@ -243,7 +344,12 @@ export function App() {
             packageId: pr.packageId,
             targetVersion: pr.targetVersion,
             lastStage: pr.stage,
-            lastRank: pr.queueRank
+            lastRank: pr.queueRank,
+            laneTotal: pr.laneTotal || null,
+            lane: pr.lane,
+            mergedAt: pr.mergedAt ?? null,
+            cdnSynced: Boolean(pr.mergedAt && pr.labels.includes('CDN-Synced')),
+            initialRank: pr.queueRank
           },
           ...prev
         ].slice(0, 12);
@@ -463,6 +569,7 @@ export function App() {
             locale={locale}
             isWatched={watchedPrs.some((w) => w.prNumber === route.num)}
             onToggleWatch={handleToggleWatch}
+            onSyncWatchedPr={handleSyncWatchedPr}
             onNavigate={navigate}
             onToast={showToast}
           />

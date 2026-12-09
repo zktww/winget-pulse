@@ -245,6 +245,25 @@ app.get('/api/packages/:id', async (c) => {
   return c.json(detail);
 });
 
+app.get('/api/prs/batch', async (c) => {
+  const rawNums = (c.req.query('nums') ?? '')
+    .split(',')
+    .map((s) => Number(s.trim().replace(/^#/, '')))
+    .filter((n) => Number.isInteger(n) && n > 0);
+  const uniqueNums = Array.from(new Set(rawNums)).slice(0, 12);
+  if (uniqueNums.length === 0) {
+    return c.json({ items: [] });
+  }
+  const resolved = await Promise.all(
+    uniqueNums.map((num) => withDeadline(getPrBadgeTarget(num), BADGE_ORIGIN_DEADLINE_MS, null))
+  );
+  const items = resolved.filter((item): item is NonNullable<typeof item> => item !== null);
+  safeMetric('pulse.api.pr_batch', 1, { count: String(items.length) });
+  c.header('CDN-Cache-Control', REALTIME_CDN_CACHE);
+  c.header('Cache-Control', REALTIME_BROWSER_CACHE);
+  return c.json({ items });
+});
+
 app.get('/api/prs/:num', async (c) => {
   const raw = c.req.param('num').replace(/^#/, '');
   const prNum = Number(raw);

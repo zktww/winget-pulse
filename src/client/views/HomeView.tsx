@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { DailyThroughputPoint, OverviewResponse } from '../../shared/types';
+import type { DailyThroughputPoint, OverviewResponse, PrLane } from '../../shared/types';
 import {
   formatDuration,
   formatRelativeAgo,
@@ -17,6 +17,11 @@ export interface WatchedPrEntry {
   targetVersion: string | null;
   lastStage: string;
   lastRank: number | null;
+  laneTotal?: number | null;
+  lane?: PrLane;
+  mergedAt?: string | null;
+  cdnSynced?: boolean;
+  initialRank?: number | null;
 }
 
 interface HomeViewProps {
@@ -302,26 +307,73 @@ export function HomeView({
             <span className="font-semibold">
               🔔 {locale === 'zh' ? '我关注的 PR：' : 'Watched PRs:'}
             </span>
-            {watchedPrs.map((w) => (
-              <SpaLink
-                key={w.prNumber}
-                to={{ name: 'pr', num: w.prNumber }}
-                locale={locale}
-                onNavigate={onNavigate}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full card-hover cursor-pointer"
-                style={{ background: 'var(--s0)' }}
-              >
-                <span className="mono font-semibold" style={{ color: 'var(--brand)' }}>
-                  #{w.prNumber}
-                </span>
-                <span className="truncate max-w-[160px]">{w.packageId}</span>
-                {w.lastRank ? (
-                  <span className="mono text-[11px] tint-warn px-1.5 rounded">
-                    #{w.lastRank.toLocaleString('en-US')}
+            {watchedPrs.map((w) => {
+              const rankGain =
+                typeof w.initialRank === 'number' &&
+                typeof w.lastRank === 'number' &&
+                w.initialRank > w.lastRank
+                  ? w.initialRank - w.lastRank
+                  : 0;
+              return (
+                <SpaLink
+                  key={w.prNumber}
+                  to={{ name: 'pr', num: w.prNumber }}
+                  locale={locale}
+                  onNavigate={onNavigate}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full card-hover cursor-pointer"
+                  style={{ background: 'var(--s0)' }}
+                >
+                  <span className="mono font-semibold" style={{ color: 'var(--brand)' }}>
+                    #{w.prNumber}
                   </span>
-                ) : null}
-              </SpaLink>
-            ))}
+                  <span className="truncate max-w-[160px]">{w.packageId}</span>
+                  {w.cdnSynced ? (
+                    <span className="mono text-[11px] tint-ok px-1.5 rounded font-medium">
+                      {locale === 'zh' ? '✓ 已上线' : '✓ Published'}
+                    </span>
+                  ) : w.lastStage === 'publishing' ? (
+                    <span className="mono text-[11px] tint-ok px-1.5 rounded font-medium">
+                      {locale === 'zh' ? '✓ 待发布' : '✓ Approved'}
+                    </span>
+                  ) : w.lastStage === 'blocked' ? (
+                    <span className="mono text-[11px] tint-err px-1.5 rounded font-medium">
+                      {locale === 'zh' ? '⚠ 需修复' : '⚠ Needs Fix'}
+                    </span>
+                  ) : w.lastStage === 'validating' ? (
+                    <span className="mono text-[11px] tint-brand px-1.5 rounded font-medium">
+                      {locale === 'zh' ? '⏳ 验证中' : '⏳ CI'}
+                    </span>
+                  ) : w.lastRank ? (
+                    <>
+                      <span
+                        className={`mono text-[11px] ${
+                          w.lane === 'update' ? 'tint-brand' : 'tint-warn'
+                        } px-1.5 rounded`}
+                      >
+                        #{w.lastRank.toLocaleString('en-US')}
+                        {w.laneTotal ? (
+                          <span className="opacity-70">
+                            /{w.laneTotal.toLocaleString('en-US')}
+                          </span>
+                        ) : null}
+                      </span>
+                      {rankGain > 0 ? (
+                        <span
+                          className="mono text-[10.5px] tint-ok px-1.5 rounded font-semibold"
+                          title={
+                            locale === 'zh'
+                              ? `自关注起已前进 ${rankGain.toLocaleString('en-US')} 位`
+                              : `Moved up ${rankGain.toLocaleString('en-US')} spots since watched`
+                          }
+                        >
+                          ↑{rankGain.toLocaleString('en-US')}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : null}
+                </SpaLink>
+              );
+            })}
           </div>
         </section>
       ) : null}
