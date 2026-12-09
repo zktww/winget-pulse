@@ -59,7 +59,8 @@ const GENERIC_TAGS = new Set([
 ]);
 
 interface CatalogState {
-  db: DatabaseSync;
+  readonly db: DatabaseSync;
+  readonly rawDb: DatabaseSync;
   etag: string;
   lastModified: string;
   sourceVersion: string;
@@ -312,6 +313,45 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
   return { db: targetDb, totalPackages: pkgRows.length };
 }
 
+function createCatalogState(init: {
+  db: DatabaseSync;
+  etag: string;
+  lastModified: string;
+  sourceVersion: string;
+  totalPackages: number;
+  lastCheckedAtMs: number;
+}): CatalogState {
+  const rawDb = init.db;
+  return {
+    rawDb,
+    get db(): DatabaseSync {
+      if (rawDb.isOpen) return rawDb;
+      if (catalogState && catalogState.rawDb.isOpen) return catalogState.rawDb;
+      return rawDb;
+    },
+    etag: init.etag,
+    lastModified: init.lastModified,
+    sourceVersion: init.sourceVersion,
+    totalPackages: init.totalPackages,
+    lastCheckedAtMs: init.lastCheckedAtMs
+  };
+}
+
+function retireCatalogState(prev: CatalogState | null): void {
+  if (!prev) return;
+  const timer = setTimeout(() => {
+    if (catalogState === prev) return;
+    try {
+      if (prev.rawDb.isOpen) {
+        prev.rawDb.close();
+      }
+    } catch {
+      // Ignore close error
+    }
+  }, 60_000);
+  timer.unref?.();
+}
+
 async function fetchLiveCatalogState(): Promise<CatalogState> {
   const startedAt = performance.now();
   try {
@@ -328,14 +368,14 @@ async function fetchLiveCatalogState(): Promise<CatalogState> {
     metric('pulse.catalog_sync', 1, { outcome: 'updated' });
     metric('pulse.catalog_sync.duration_ms', Math.round(performance.now() - startedAt));
 
-    return {
+    return createCatalogState({
       db,
       etag,
       lastModified,
       sourceVersion,
       totalPackages,
       lastCheckedAtMs: Date.now()
-    };
+    });
   } catch (err) {
     metric('pulse.catalog_sync', 1, { outcome: 'error' });
     throw err;
@@ -364,12 +404,12 @@ async function ensureCatalogReady(): Promise<CatalogState> {
           const fresh = await fetchLiveCatalogState();
           const prev = catalogState;
           catalogState = fresh;
-          try {
-            prev?.db.close();
-          } catch {
-            // Ignore close error
-          }
+          retireCatalogState(prev);
         } catch (err) {
+          if (catalogState) {
+            // Back off 2 minutes on transient CDN check error instead of retrying every request
+            catalogState.lastCheckedAtMs = Date.now() - CATALOG_CHECK_INTERVAL_MS + 120_000;
+          }
           console.error(
             JSON.stringify({
               message: 'background catalog hot-swap failed',
@@ -413,14 +453,14 @@ async function ensureCatalogReady(): Promise<CatalogState> {
         }
       }
       const cntRow = db.prepare(`SELECT COUNT(*) AS cnt FROM packages`).get() as { cnt: number };
-      catalogState = {
+      catalogState = createCatalogState({
         db,
         etag: meta.etag,
         lastModified: meta.lastModified,
         sourceVersion: meta.sourceVersion,
         totalPackages: cntRow?.cnt ?? meta.totalPackages,
         lastCheckedAtMs: Date.now() - CATALOG_CHECK_INTERVAL_MS + 10_000
-      };
+      });
       return catalogState;
     }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { AuthorProfileResponse } from '../../shared/types';
 import { formatDuration, formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
 import { CopyButton } from '../components/CopyButton';
@@ -21,22 +21,39 @@ export function AuthorProfileView({
 }: AuthorProfileViewProps) {
   const [data, setData] = useState<AuthorProfileResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const triggerRetry = useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setLoadError(false);
 
     (async () => {
       try {
-        const res = await fetch(`/api/author/${encodeURIComponent(handle)}`);
+        let res = await fetch(`/api/author/${encodeURIComponent(handle)}`);
+        if (!res.ok) {
+          // Automatic one-shot retry after 350ms on transient network/cold-swap error
+          await new Promise((r) => window.setTimeout(r, 350));
+          if (cancelled) return;
+          res = await fetch(`/api/author/${encodeURIComponent(handle)}`);
+        }
         if (!res.ok) throw new Error('Author fetch failed');
         const json = (await res.json()) as AuthorProfileResponse;
         if (!cancelled) {
           setData(json);
+          setLoadError(false);
           document.title = `@${json.author} — WinGet Pulse`;
         }
       } catch {
-        if (!cancelled) setData(null);
+        if (!cancelled) {
+          setData(null);
+          setLoadError(true);
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -45,7 +62,7 @@ export function AuthorProfileView({
     return () => {
       cancelled = true;
     };
-  }, [handle]);
+  }, [handle, reloadNonce]);
 
   const shareUrl = `${window.location.origin}/@${encodeURIComponent(handle)}`;
 
@@ -109,6 +126,25 @@ export function AuthorProfileView({
               <div key={i} className="h-16 rounded-2xl skeleton" />
             ))}
           </div>
+        ) : loadError ? (
+          <div
+            className="rounded-2xl p-6 text-[13px] flex flex-wrap items-center justify-between gap-3"
+            style={{ background: 'var(--s1)', color: 'var(--muted)' }}
+          >
+            <span>
+              {locale === 'zh'
+                ? '拉取贡献者队列数据暂时超时或失败，请重试。'
+                : 'Temporarily failed to load contributor queue data.'}
+            </span>
+            <button
+              type="button"
+              onClick={triggerRetry}
+              className="h-8 px-3.5 rounded-lg text-[12px] font-semibold text-white cursor-pointer"
+              style={{ background: 'var(--brand)' }}
+            >
+              {locale === 'zh' ? '重新加载' : 'Retry'}
+            </button>
+          </div>
         ) : !data || data.openPrs.length === 0 ? (
           <div
             className="rounded-2xl p-6 text-[13px]"
@@ -170,6 +206,13 @@ export function AuthorProfileView({
             {[0, 1, 2].map((i) => (
               <div key={i} className="h-12 rounded-2xl skeleton" />
             ))}
+          </div>
+        ) : loadError ? (
+          <div
+            className="rounded-2xl p-6 text-[13px]"
+            style={{ background: 'var(--s1)', color: 'var(--muted)' }}
+          >
+            {locale === 'zh' ? '等待重新加载…' : 'Waiting for retry…'}
           </div>
         ) : !data || data.recentMergedPrs.length === 0 ? (
           <div
