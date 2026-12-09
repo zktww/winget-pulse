@@ -800,8 +800,8 @@ export function PackageDetailView({
             <img
               src={`/badge/pkg/${encodeURIComponent(pkg.id)}.svg`}
               alt={`winget ${pkg.id} badge`}
-              height={22}
-              className="h-[22px] w-auto rounded"
+              height={20}
+              className="h-[20px] w-auto rounded-[3px]"
             />
           </div>
           <div

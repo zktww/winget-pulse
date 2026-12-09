@@ -30,6 +30,59 @@ export function formatEtaRangeZh(pr: InflightPrItem | null): string {
   return `${dMin}–${dMax} 天`;
 }
 
+function measureCompactBadgeText(text: string): number {
+  let w = 0;
+  for (const ch of text) {
+    if (ch === ',' || ch === '.' || ch === ':' || ch === ';' || ch === '!' || ch === '|') w += 3.4;
+    else if (ch === 'i' || ch === 'l' || ch === 'I' || ch === 'j') w += 3.6;
+    else if (ch === ' ') w += 3.6;
+    else if (ch === '/' || ch === '-' || ch === 'f' || ch === 'r' || ch === 't') w += 4.5;
+    else if (ch === '1') w += 5.8;
+    else if (ch >= '0' && ch <= '9') w += 6.5;
+    else if (ch === '#') w += 7.5;
+    else if (ch === 'm' || ch === 'w' || ch === 'M' || ch === 'W') w += 8.8;
+    else if (ch >= 'A' && ch <= 'Z') w += 7.1;
+    else w += 6.1;
+  }
+  return Math.ceil(w);
+}
+
+function renderFlatBadgeSvg(opts: {
+  rightText: string;
+  color: string;
+  ariaLabel: string;
+  titleText: string;
+}): string {
+  const leftWidth = 61;
+  const textWidth = measureCompactBadgeText(opts.rightText);
+  const rightWidth = Math.max(36, textWidth + 11);
+  const totalWidth = leftWidth + rightWidth;
+  const rightCenterX = leftWidth + Math.round((rightWidth / 2) * 10) / 10;
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" viewBox="0 0 ${totalWidth} 20" role="img" aria-label="${esc(opts.ariaLabel)}">
+  <title>${esc(opts.titleText)}</title>
+  <defs>
+    <clipPath id="r"><rect width="${totalWidth}" height="20" rx="3" fill="#fff"/></clipPath>
+    <linearGradient id="g" x2="0" y2="100%">
+      <stop offset="0" stop-color="#fff" stop-opacity=".08"/>
+      <stop offset="1" stop-opacity=".08"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="${leftWidth}" height="20" fill="#051026"/>
+    <rect x="${leftWidth}" width="${rightWidth}" height="20" fill="${opts.color}"/>
+    <rect width="${totalWidth}" height="20" fill="url(#g)"/>
+  </g>
+  <g transform="translate(5.5, 3) scale(0.06)">
+    <path fill="#FFFFFF" d="M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z"/>
+    <path fill="#FFFFFF" d="M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z"/>
+    <path fill="#318EFD" d="M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z"/>
+  </g>
+  <text x="20.5" y="13.8" fill="#FFFFFF" font-family="Inter,-apple-system,BlinkMacSystemFont,Segoe UI,Verdana,sans-serif" font-size="11" font-weight="700">winget</text>
+  <text x="${rightCenterX}" y="13.8" text-anchor="middle" fill="#FFFFFF" font-family="Inter,-apple-system,BlinkMacSystemFont,Segoe UI,Verdana,sans-serif" font-size="11" font-weight="600">${esc(opts.rightText)}</text>
+</svg>`;
+}
+
 export function renderPackageBadgeSvg(
   pkg: PackageSummary | null,
   inflightPr: InflightPrItem | null,
@@ -37,124 +90,79 @@ export function renderPackageBadgeSvg(
 ): string {
   if (pkg?.latestVersion) {
     const rightText = `v${pkg.latestVersion}`;
-    const color = '#0E9F6E';
-    const leftWidth = 66;
-    const rightWidth = Math.max(62, Math.round(rightText.length * 6.9 + 20));
-    const totalWidth = leftWidth + rightWidth;
-
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="22" viewBox="0 0 ${totalWidth} 22" role="img" aria-label="winget: ${esc(rightText)}">
-  <title>winget ${esc(pkg.id)}: ${esc(rightText)}</title>
-  <defs>
-    <clipPath id="r"><rect width="${totalWidth}" height="22" rx="4" fill="#fff"/></clipPath>
-    <linearGradient id="g" x2="0" y2="100%">
-      <stop offset="0" stop-color="#fff" stop-opacity=".08"/>
-      <stop offset="1" stop-opacity=".08"/>
-    </linearGradient>
-  </defs>
-  <g clip-path="url(#r)">
-    <rect width="${leftWidth}" height="22" fill="#051026"/>
-    <rect x="${leftWidth}" width="${rightWidth}" height="22" fill="${color}"/>
-    <rect width="${totalWidth}" height="22" fill="url(#g)"/>
-  </g>
-  <g transform="translate(7, 4) scale(0.064)">
-    <path fill="#FFFFFF" d="M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z"/>
-    <path fill="#FFFFFF" d="M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z"/>
-    <path fill="#318EFD" d="M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z"/>
-  </g>
-  <text x="24" y="15" fill="#FFFFFF" font-family="Inter,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11" font-weight="700">winget</text>
-  <text x="${leftWidth + Math.round(rightWidth / 2)}" y="15" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono,ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600">${esc(rightText)}</text>
-</svg>`;
+    return renderFlatBadgeSvg({
+      rightText,
+      color: '#0E9F6E',
+      ariaLabel: `winget: ${rightText}`,
+      titleText: `winget ${pkg.id}: ${rightText}`
+    });
   }
 
   if (inflightPr) {
     return renderPrBadgeSvg(inflightPr, inflightPr.prNumber);
   }
 
-  const fallbackText = 'not listed';
-  const leftWidth = 66;
-  const rightWidth = 82;
-  const totalWidth = leftWidth + rightWidth;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="22" viewBox="0 0 ${totalWidth} 22" role="img" aria-label="winget ${esc(rawId)}: not listed">
-  <title>winget ${esc(rawId)}: not listed</title>
-  <defs>
-    <clipPath id="r"><rect width="${totalWidth}" height="22" rx="4" fill="#fff"/></clipPath>
-  </defs>
-  <g clip-path="url(#r)">
-    <rect width="${leftWidth}" height="22" fill="#051026"/>
-    <rect x="${leftWidth}" width="${rightWidth}" height="22" fill="#64748B"/>
-  </g>
-  <g transform="translate(7, 4) scale(0.064)">
-    <path fill="#FFFFFF" d="M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z"/>
-    <path fill="#FFFFFF" d="M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z"/>
-    <path fill="#318EFD" d="M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z"/>
-  </g>
-  <text x="24" y="15" fill="#FFFFFF" font-family="Inter,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11" font-weight="700">winget</text>
-  <text x="${leftWidth + Math.round(rightWidth / 2)}" y="15" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono,ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600">${fallbackText}</text>
-</svg>`;
+  return renderFlatBadgeSvg({
+    rightText: 'unlisted',
+    color: '#64748B',
+    ariaLabel: `winget ${rawId}: unlisted`,
+    titleText: `winget ${rawId}: unlisted`
+  });
 }
 
 export function renderPrBadgeSvg(pr: InflightPrItem | null, prNumber: number): string {
-  let rightText = `PR #${prNumber}`;
+  let rightText = `#${prNumber}`;
+  let titleDetail = `PR #${prNumber}`;
   let color = '#64748B';
 
   if (pr) {
-    const ver = pr.targetVersion ? ` v${pr.targetVersion}` : '';
+    const ver = pr.targetVersion ? `v${pr.targetVersion}` : '';
     if (pr.mergedAt && pr.labels.includes('CDN-Synced')) {
-      rightText = `published${ver}`;
+      rightText = ver || 'published';
+      titleDetail = ver ? `published ${ver}` : 'published';
       color = '#0E9F6E';
     } else if (pr.stage === 'publishing') {
-      rightText = pr.mergedAt ? `syncing CDN${ver}` : `approved${ver}`;
+      rightText = pr.mergedAt ? 'syncing' : 'approved';
+      titleDetail = pr.mergedAt ? `syncing CDN ${ver}`.trim() : `approved ${ver}`.trim();
       color = '#0E9F6E';
     } else if (pr.stage === 'moderator' && pr.lane !== 'newpkg') {
-      rightText =
-        pr.queueRank !== null
-          ? `update #${pr.queueRank}/${pr.laneTotal || '?'}`
-          : `update queued${ver}`;
+      if (pr.queueRank !== null) {
+        rightText = `#${pr.queueRank}/${pr.laneTotal || '?'}`;
+        titleDetail = `update queue ${rightText}`;
+      } else {
+        rightText = 'queued';
+        titleDetail = `update queued ${ver}`.trim();
+      }
       color = '#155CE8';
     } else if (pr.stage === 'moderator' && pr.lane === 'newpkg') {
       if (pr.queueRank !== null) {
         const rStr = pr.queueRank.toLocaleString('en-US');
         const tStr = (pr.laneTotal || 5000).toLocaleString('en-US');
-        rightText = `queued #${rStr}/${tStr}`;
+        rightText = `#${rStr}/${tStr}`;
+        titleDetail = `new-package queue ${rightText}`;
       } else {
-        rightText = `in queue${ver}`;
+        rightText = 'queued';
+        titleDetail = `in queue ${ver}`.trim();
       }
       color = '#D97706';
     } else if (pr.stage === 'validating') {
-      rightText = 'validating CI';
+      rightText = 'validating';
+      titleDetail = 'validating CI';
       color = '#318EFD';
     } else if (pr.stage === 'blocked') {
-      rightText = pr.blockingReason?.includes('Closed') ? 'closed' : 'needs fix';
+      const isClosed = Boolean(pr.blockingReason?.includes('Closed'));
+      rightText = isClosed ? 'closed' : 'needs fix';
+      titleDetail = rightText;
       color = '#DC2626';
     }
   }
 
-  const leftWidth = 66;
-  const rightWidth = Math.max(76, Math.round(rightText.length * 6.9 + 20));
-  const totalWidth = leftWidth + rightWidth;
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="22" viewBox="0 0 ${totalWidth} 22" role="img" aria-label="winget: ${esc(rightText)}">
-  <title>winget: ${esc(rightText)}</title>
-  <defs>
-    <clipPath id="r"><rect width="${totalWidth}" height="22" rx="4" fill="#fff"/></clipPath>
-    <linearGradient id="g" x2="0" y2="100%">
-      <stop offset="0" stop-color="#fff" stop-opacity=".08"/>
-      <stop offset="1" stop-opacity=".08"/>
-    </linearGradient>
-  </defs>
-  <g clip-path="url(#r)">
-    <rect width="${leftWidth}" height="22" fill="#051026"/>
-    <rect x="${leftWidth}" width="${rightWidth}" height="22" fill="${color}"/>
-    <rect width="${totalWidth}" height="22" fill="url(#g)"/>
-  </g>
-  <g transform="translate(7, 4) scale(0.064)">
-    <path fill="#FFFFFF" d="M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z"/>
-    <path fill="#FFFFFF" d="M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z"/>
-    <path fill="#318EFD" d="M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z"/>
-  </g>
-  <text x="24" y="15" fill="#FFFFFF" font-family="Inter,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="11" font-weight="700">winget</text>
-  <text x="${leftWidth + Math.round(rightWidth / 2)}" y="15" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono,ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600">${esc(rightText)}</text>
-</svg>`;
+  return renderFlatBadgeSvg({
+    rightText,
+    color,
+    ariaLabel: `winget: ${rightText}`,
+    titleText: `winget: ${titleDetail}`
+  });
 }
 
 export function renderPrOgSvg(diag: PrEstimatorResponse | null, prNumber: number): string {

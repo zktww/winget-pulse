@@ -321,8 +321,8 @@ export function PrDetailView({
       : `[![WinGet](${canonicalOrigin}/badge/pr/${pr.prNumber}.svg)](${canonicalOrigin}/pr/${pr.prNumber})`;
   const badgeHtml =
     effectiveBadgeScope === 'pkg'
-      ? `<a href="${canonicalOrigin}/p/${encPkgId}"><img src="${canonicalOrigin}/badge/pkg/${encPkgId}.svg" alt="WinGet ${pr.packageId}" height="22" /></a>`
-      : `<a href="${canonicalOrigin}/pr/${pr.prNumber}"><img src="${canonicalOrigin}/badge/pr/${pr.prNumber}.svg" alt="WinGet PR #${pr.prNumber}" height="22" /></a>`;
+      ? `<a href="${canonicalOrigin}/p/${encPkgId}"><img src="${canonicalOrigin}/badge/pkg/${encPkgId}.svg" alt="WinGet ${pr.packageId}" height="20" /></a>`
+      : `<a href="${canonicalOrigin}/pr/${pr.prNumber}"><img src="${canonicalOrigin}/badge/pr/${pr.prNumber}.svg" alt="WinGet PR #${pr.prNumber}" height="20" /></a>`;
 
   const confidenceLabel =
     pr.etaConfidence === 'high'
@@ -767,8 +767,8 @@ export function PrDetailView({
                   ? `winget ${pr.packageId} badge`
                   : `winget PR #${pr.prNumber} badge`
               }
-              height={22}
-              className="h-[22px] w-auto rounded"
+              height={20}
+              className="h-[20px] w-auto rounded-[3px]"
             />
             <div
               className="mono text-[11px] mt-3 p-2.5 rounded-lg truncate select-all"

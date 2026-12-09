@@ -1029,8 +1029,8 @@ export function HomeView({
               <img
                 src={previewBadge.previewSrc}
                 alt="WinGet Live Badge Preview"
-                height={22}
-                className="h-[22px] w-auto rounded shrink-0"
+                height={20}
+                className="h-[20px] w-auto rounded-[3px] shrink-0"
               />
             </div>
 
