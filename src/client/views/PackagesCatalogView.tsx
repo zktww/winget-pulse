@@ -12,6 +12,7 @@ interface PackagesCatalogViewProps {
   initialQuery?: string;
   initialCategory?: string;
   initialMode?: string;
+  initialPublisher?: string;
   initialPage?: number;
   totalCatalogCount?: number;
   locale: Locale;
@@ -27,6 +28,7 @@ export function PackagesCatalogView({
   initialQuery = '',
   initialCategory = 'all',
   initialMode = 'all',
+  initialPublisher = '',
   initialPage = 1,
   totalCatalogCount,
   locale,
@@ -38,6 +40,7 @@ export function PackagesCatalogView({
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState(initialCategory || 'all');
   const [mode, setMode] = useState(initialMode || 'all');
+  const [publisher, setPublisher] = useState(initialPublisher || '');
   const [page, setPage] = useState(initialPage > 0 ? initialPage : 1);
   const [items, setItems] = useState<PackageSummary[]>([]);
   const [total, setTotal] = useState(0);
@@ -49,8 +52,9 @@ export function PackagesCatalogView({
     setQuery(initialQuery);
     setCategory(initialCategory || 'all');
     setMode(initialMode || 'all');
+    setPublisher(initialPublisher || '');
     setPage(initialPage > 0 ? initialPage : 1);
-  }, [initialQuery, initialCategory, initialMode, initialPage]);
+  }, [initialQuery, initialCategory, initialMode, initialPublisher, initialPage]);
 
   // Keep browser address bar synchronized so F5 refresh, share links & Back button preserve filter/page
   useEffect(() => {
@@ -60,6 +64,7 @@ export function PackagesCatalogView({
         q: query.trim() || undefined,
         category: category !== 'all' ? category : undefined,
         mode: mode !== 'all' ? mode : undefined,
+        publisher: publisher.trim() || undefined,
         page: page > 1 ? page : undefined
       }),
       locale
@@ -68,12 +73,13 @@ export function PackagesCatalogView({
     if (targetHref !== currentHref) {
       window.history.replaceState(null, '', targetHref);
     }
-  }, [query, category, mode, page, locale]);
+  }, [query, category, mode, publisher, page, locale]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     const trimmed = query.trim();
+    const trimmedPub = publisher.trim();
 
     const timer = window.setTimeout(
       async () => {
@@ -85,6 +91,7 @@ export function PackagesCatalogView({
             limit: String(PAGE_SIZE),
             offset: String((page - 1) * PAGE_SIZE)
           });
+          if (trimmedPub) sp.set('publisher', trimmedPub);
           const res = await fetch(`/api/packages?${sp.toString()}`);
           if (!res.ok) throw new Error('Catalog fetch failed');
           const json = (await res.json()) as { items: PackageSummary[]; total: number };
@@ -108,7 +115,7 @@ export function PackagesCatalogView({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [category, mode, query, page]);
+  }, [category, mode, publisher, query, page]);
 
   const handlePageChange = (nextPage: number) => {
     setPage(nextPage);
@@ -173,7 +180,23 @@ export function PackagesCatalogView({
       </div>
 
       {/* Category & Mode Filter Pills */}
-      <div className="mt-5 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 text-[12px]">
+      <div className="mt-5 flex flex-wrap items-center gap-1.5 text-[12px]">
+        {publisher ? (
+          <button
+            type="button"
+            onClick={() => {
+              setPublisher('');
+              setPage(1);
+            }}
+            className="px-3 py-1.5 rounded-full inline-flex items-center gap-1.5 font-semibold cursor-pointer tint-brand"
+          >
+            <span>
+              🏢 {locale === 'zh' ? `发行商: ${publisher}` : `Publisher: ${publisher}`}
+            </span>
+            <span className="opacity-75">✕</span>
+          </button>
+        ) : null}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
         {pills.map((p) => {
           const active = category === p.cat && mode === p.m;
           return (
@@ -195,6 +218,7 @@ export function PackagesCatalogView({
             </button>
           );
         })}
+        </div>
       </div>
 
       {/* Grid */}

@@ -63,9 +63,80 @@ const MULTI_PART_TLDS = [
   '.com.hk'
 ];
 
+const NON_LOCALE_TOKENS = new Set([
+  'app',
+  'arm',
+  'beta',
+  'canary',
+  'cli',
+  'core',
+  'dev',
+  'doc',
+  'esr',
+  'exe',
+  'ext',
+  'free',
+  'git',
+  'gui',
+  'ide',
+  'insiders',
+  'jdk',
+  'jre',
+  'lite',
+  'lts',
+  'mcp',
+  'mini',
+  'msi',
+  'net',
+  'next',
+  'oss',
+  'plus',
+  'pro',
+  'sdk',
+  'sql',
+  'ssh',
+  'std',
+  'usb',
+  'vim',
+  'vpn',
+  'web',
+  'win',
+  'wsl',
+  'x64',
+  'x86',
+  'zip'
+]);
+
 const iconMemoryLru = new Map<string, { expiresAt: number; payload: CachedIconPayload }>();
 const publisherUrlMemo = new Map<string, string>();
 const inflightLookups = new Map<string, Promise<ResolvedIconBinary | null>>();
+
+function setPublisherUrlMemo(pubKey: string, url: string): void {
+  if (publisherUrlMemo.size >= 500) {
+    const oldest = publisherUrlMemo.keys().next().value;
+    if (oldest) publisherUrlMemo.delete(oldest);
+  }
+  publisherUrlMemo.set(pubKey, url);
+}
+
+/**
+ * Collapses localized sibling packages (e.g. `Mozilla.Thunderbird.nb-NO` -> `Mozilla.Thunderbird`)
+ * so 60+ language variants share a single cached product icon instead of fanning out 60 cold fetches.
+ */
+export function normalizeIconBasePackageId(packageId: string): string {
+  const parts = packageId.split('.');
+  if (parts.length < 3) return packageId;
+  const tail = parts[parts.length - 1];
+  const lowerTail = tail.toLowerCase();
+  if (NON_LOCALE_TOKENS.has(lowerTail)) return packageId;
+  if (/^[a-z]{2,3}-[a-z]{2,4}(?:-[a-z]{2,4})?$/i.test(tail)) {
+    return parts.slice(0, -1).join('.');
+  }
+  if (/^[a-z]{2}$/i.test(tail) && !/^(?:go|js|py|qt|ui|ux|vm|xr)$/i.test(tail)) {
+    return parts.slice(0, -1).join('.');
+  }
+  return packageId;
+}
 
 function safeMetric(name: string, value: number, attrs?: Record<string, string>): void {
   try {
@@ -185,37 +256,51 @@ async function resolveCandidateUrls(packageId: string): Promise<string[]> {
 
   const pubKey = pkg.publisher.toLowerCase();
 
-  // 1. Try multi-mirror locale YAML (.locale.en-US.yaml -> .locale.zh-CN.yaml -> .yaml)
-  for (const suffix of [
-    `${pkg.id}.locale.en-US.yaml`,
-    `${pkg.id}.locale.zh-CN.yaml`,
-    `${pkg.id}.yaml`
-  ]) {
-    const yamlText = await fetchManifestFileWithMirrors(
+  // 1. Check sibling publisher memo immediately before external YAML/API round-trips
+  const existingMemoUrl = publisherUrlMemo.get(pubKey);
+
+  // 2. Try primary locale YAML + single-file YAML concurrently
+  const [enYaml, singleYaml] = await Promise.all([
+    fetchManifestFileWithMirrors(
       WINGET_REPO,
       pkg.id,
       pkg.latestVersion,
-      suffix
-    );
-    if (yamlText) {
-      const extracted = extractUrlsFromYamlText(yamlText);
-      if (extracted.length > 0) {
-        candidates.push(...extracted);
-        publisherUrlMemo.set(pubKey, extracted[0]);
-        return candidates;
-      }
-      break;
+      `${pkg.id}.locale.en-US.yaml`
+    ),
+    fetchManifestFileWithMirrors(WINGET_REPO, pkg.id, pkg.latestVersion, `${pkg.id}.yaml`)
+  ]);
+  const yamlText =
+    enYaml ??
+    singleYaml ??
+    (await fetchManifestFileWithMirrors(
+      WINGET_REPO,
+      pkg.id,
+      pkg.latestVersion,
+      `${pkg.id}.locale.zh-CN.yaml`
+    ));
+
+  if (yamlText) {
+    const extracted = extractUrlsFromYamlText(yamlText);
+    if (extracted.length > 0) {
+      candidates.push(...extracted);
+      setPublisherUrlMemo(pubKey, extracted[0]);
+      return candidates;
     }
   }
 
-  // 2. Independent fallback: winget.run metadata API
+  if (existingMemoUrl) {
+    candidates.push(existingMemoUrl);
+    return candidates;
+  }
+
+  // 3. Independent fallback: winget.run metadata API
   const dotIdx = pkg.id.indexOf('.');
   if (dotIdx > 0) {
     const pubSeg = pkg.id.slice(0, dotIdx);
     const nameSeg = pkg.id.slice(dotIdx + 1);
     const wrRes = await fetchWithTimeout(
       `https://api.winget.run/v2/packages/${encodeURIComponent(pubSeg)}/${encodeURIComponent(nameSeg)}`,
-      2800
+      2200
     );
     if (wrRes?.ok) {
       try {
@@ -238,19 +323,13 @@ async function resolveCandidateUrls(packageId: string): Promise<string[]> {
           }
         }
         if (candidates.length > 0) {
-          publisherUrlMemo.set(pubKey, candidates[0]);
+          setPublisherUrlMemo(pubKey, candidates[0]);
           return candidates;
         }
       } catch {
         // Ignore parse error
       }
     }
-  }
-
-  // 3. Sibling publisher memo
-  const memoUrl = publisherUrlMemo.get(pubKey);
-  if (memoUrl) {
-    candidates.push(memoUrl);
   }
 
   return candidates;
@@ -362,8 +441,12 @@ async function computePackageIcon(packageId: string): Promise<ResolvedIconBinary
 }
 
 export async function resolvePackageIcon(packageId: string): Promise<ResolvedIconBinary | null> {
-  const cleanId = packageId.trim().replace(/\.(?:png|ico|webp)$/i, '');
-  if (!cleanId || cleanId.length > 140) return null;
+  const rawCleanId = packageId.trim().replace(/\.(?:png|ico|webp)$/i, '');
+  if (!rawCleanId || rawCleanId.length > 140) return null;
+  const normalizedBase = normalizeIconBasePackageId(rawCleanId);
+  const baseSummary =
+    normalizedBase !== rawCleanId ? await getPackageSummaryFast(normalizedBase) : null;
+  const cleanId = baseSummary ? baseSummary.id : rawCleanId;
 
   const cacheKey = `pkg-icon:v1:${cleanId.toLowerCase()}`;
   const cached = await readIconCache(cacheKey);

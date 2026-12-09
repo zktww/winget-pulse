@@ -39,6 +39,15 @@ export interface PackageSummary {
   inflight: InflightPrItem | null;
 }
 
+export interface ManifestInstallerItem {
+  architecture: string;
+  installerType: string | null;
+  scope: string | null;
+  installerLocale: string | null;
+  installerUrl: string;
+  installerSha256: string | null;
+}
+
 export interface ManifestMetadata {
   shortDescription: string | null;
   description: string | null;
@@ -52,6 +61,7 @@ export interface ManifestMetadata {
   sampleSha256: string | null;
   sampleInstallerUrl: string | null;
   manifestPath: string | null;
+  installers?: ManifestInstallerItem[];
 }
 
 export interface RecentMergedPrItem {

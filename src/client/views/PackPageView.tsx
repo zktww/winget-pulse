@@ -4,15 +4,18 @@ import {
   generatePackScript,
   parseWingetImportText,
   triggerTextDownload,
+  type PackActionMode,
   type PackExportFormat
 } from '../lib/packGenerator';
 import { PRESET_PACKS, type Locale } from '../i18n';
 import { AppAvatar } from '../components/AppAvatar';
 import { CopyButton } from '../components/CopyButton';
-import type { RouteState } from '../lib/router';
+import { buildHref, withLocaleParam, type RouteState } from '../lib/router';
 
 interface PackPageViewProps {
   urlIds: string[];
+  urlTitle?: string;
+  urlMode?: PackActionMode;
   selectedPack: string[];
   locale: Locale;
   onReplacePack: (ids: string[]) => void;
@@ -24,6 +27,8 @@ interface PackPageViewProps {
 
 export function PackPageView({
   urlIds,
+  urlTitle = '',
+  urlMode = 'install',
   selectedPack,
   locale,
   onReplacePack,
@@ -35,6 +40,8 @@ export function PackPageView({
   const activeIds = urlIds.length > 0 ? urlIds : selectedPack;
   const [resolved, setResolved] = useState<PackageSummary[]>([]);
   const [format, setFormat] = useState<PackExportFormat>('dsc');
+  const [actionMode, setActionMode] = useState<PackActionMode>(urlMode || 'install');
+  const [packTitle, setPackTitle] = useState<string>(urlTitle || '');
   const [silent, setSilent] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState('');
@@ -71,20 +78,71 @@ export function PackPageView({
     };
   }, [activeIds]);
 
-  const shareUrl =
-    activeIds.length > 0
-      ? `${window.location.origin}/pack?ids=${encodeURIComponent(activeIds.join(','))}`
-      : `${window.location.origin}/pack`;
+  useEffect(() => {
+    setPackTitle(urlTitle || '');
+  }, [urlTitle]);
+
+  useEffect(() => {
+    setActionMode(urlMode || 'install');
+  }, [urlMode]);
+
+  // Mirror custom pack title & install/upgrade mode to URL so share links preserve both
+  useEffect(() => {
+    const trimmedTitle = packTitle.trim().slice(0, 48);
+    const targetHref = withLocaleParam(
+      buildHref({
+        name: 'pack',
+        ids: activeIds,
+        title: trimmedTitle || undefined,
+        mode: actionMode === 'upgrade' ? 'upgrade' : undefined
+      }),
+      locale
+    );
+    const currentHref = `${window.location.pathname}${window.location.search}`;
+    if (targetHref !== currentHref) {
+      window.history.replaceState(null, '', targetHref);
+    }
+    if (trimmedTitle) {
+      document.title = `${trimmedTitle} (${activeIds.length}) — WinGet Pulse`;
+    }
+  }, [activeIds, packTitle, actionMode, locale]);
+
+  const cleanTitle = packTitle.trim().slice(0, 48);
+  const sharePath = buildHref({
+    name: 'pack',
+    ids: activeIds,
+    title: cleanTitle || undefined,
+    mode: actionMode === 'upgrade' ? 'upgrade' : undefined
+  });
+  const shareUrl = `${window.location.origin}${sharePath}`;
   const generated =
-    activeIds.length > 0 ? generatePackScript(activeIds, format, silent, shareUrl) : null;
-  const oneLinerUrl = `${window.location.origin}/pack.ps1?ids=${encodeURIComponent(
-    activeIds.join(',')
-  )}${silent ? '' : '&silent=0'}`;
+    activeIds.length > 0
+      ? generatePackScript(activeIds, format, silent, shareUrl, {
+          actionMode,
+          packTitle: cleanTitle
+        })
+      : null;
+
+  const ps1Params = new URLSearchParams({ ids: activeIds.join(',') });
+  if (actionMode === 'upgrade') ps1Params.set('mode', 'upgrade');
+  if (!silent) ps1Params.set('silent', '0');
+  if (cleanTitle) ps1Params.set('title', cleanTitle);
+  const oneLinerUrl = `${window.location.origin}/pack.ps1?${ps1Params.toString()}`;
   const oneLinerCmd = `irm "${oneLinerUrl}" | iex`;
 
-  const applyIds = (nextIds: string[]) => {
+  const applyIds = (nextIds: string[], presetTitle?: string) => {
+    const nextTitle = presetTitle !== undefined ? presetTitle : cleanTitle;
+    if (presetTitle !== undefined) setPackTitle(presetTitle);
     onReplacePack(nextIds);
-    onNavigate({ name: 'pack', ids: nextIds }, { replace: true });
+    onNavigate(
+      {
+        name: 'pack',
+        ids: nextIds,
+        title: nextTitle || undefined,
+        mode: actionMode === 'upgrade' ? 'upgrade' : undefined
+      },
+      { replace: true }
+    );
   };
 
   const handleImportContent = (raw: string, mergeWithExisting = false) => {
@@ -285,7 +343,7 @@ export function PackPageView({
           <button
             key={preset.key}
             type="button"
-            onClick={() => applyIds(preset.ids)}
+            onClick={() => applyIds(preset.ids, locale === 'zh' ? preset.titleZh : preset.titleEn)}
             className="text-left rounded-2xl p-4 card-hover cursor-pointer"
             style={{ background: 'var(--s1)' }}
           >
@@ -383,7 +441,12 @@ export function PackPageView({
                   onClick={() => {
                     const next = activeIds.filter((x) => x !== pkg.id);
                     onRemoveFromPack(pkg.id);
-                    onNavigate({ name: 'pack', ids: next });
+                    onNavigate({
+                      name: 'pack',
+                      ids: next,
+                      title: cleanTitle || undefined,
+                      mode: actionMode === 'upgrade' ? 'upgrade' : undefined
+                    });
                   }}
                   aria-label={`Remove ${pkg.id}`}
                   className="w-7 h-7 rounded-lg grid place-items-center text-[12px] cursor-pointer"
@@ -395,8 +458,51 @@ export function PackPageView({
             ))}
           </div>
 
-          {/* Right: One-Liner Direct Execution + Generated Script */}
+          {/* Right: Custom Pack Title + Install/Upgrade Mode + One-Liner + Script */}
           <div className="lg:col-span-3 rounded-3xl p-5 sm:p-6 space-y-4" style={{ background: 'var(--s1)' }}>
+            {/* Pack Title & Install / Upgrade Action Switcher */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <input
+                value={packTitle}
+                onChange={(e) => setPackTitle(e.target.value.slice(0, 48))}
+                placeholder={
+                  locale === 'zh'
+                    ? '✏️ 给清单起个名字（如：前端开发必装 10 件套，分享自带专属卡片）…'
+                    : '✏️ Name your pack (e.g. Frontend Dev Setup)…'
+                }
+                aria-label={locale === 'zh' ? '自定义装机清单标题' : 'Custom pack title'}
+                className="flex-1 h-9 px-3.5 rounded-xl text-[13px] outline-none"
+                style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+              />
+              <div
+                className="inline-flex p-1 rounded-xl gap-1 text-[12px] shrink-0"
+                style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setActionMode('install')}
+                  className="px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors"
+                  style={{
+                    background: actionMode === 'install' ? 'var(--brand)' : 'transparent',
+                    color: actionMode === 'install' ? '#FFFFFF' : 'var(--muted)'
+                  }}
+                >
+                  {locale === 'zh' ? '📦 全新装机' : '📦 Install'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActionMode('upgrade')}
+                  className="px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors"
+                  style={{
+                    background: actionMode === 'upgrade' ? 'var(--brand)' : 'transparent',
+                    color: actionMode === 'upgrade' ? '#FFFFFF' : 'var(--muted)'
+                  }}
+                >
+                  {locale === 'zh' ? '🔄 批量升级' : '🔄 Upgrade'}
+                </button>
+              </div>
+            </div>
+
             {/* Zero-Download PowerShell One-Liner */}
             <div
               className="rounded-2xl p-3.5 space-y-2"
@@ -404,10 +510,23 @@ export function PackPageView({
             >
               <div className="flex items-center justify-between gap-2 text-[12px]">
                 <span className="font-semibold">
-                  ⚡ {locale === 'zh' ? '免下载一行直装（PowerShell）' : 'Zero-Download PowerShell One-Liner'}
+                  ⚡{' '}
+                  {actionMode === 'upgrade'
+                    ? locale === 'zh'
+                      ? '免下载一行批量升级（PowerShell）'
+                      : 'Zero-Download Batch Upgrade One-Liner'
+                    : locale === 'zh'
+                      ? '免下载一行直装（PowerShell）'
+                      : 'Zero-Download PowerShell One-Liner'}
                 </span>
                 <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                  {locale === 'zh' ? '新电脑打开终端粘贴即装' : 'Paste in Windows Terminal'}
+                  {actionMode === 'upgrade'
+                    ? locale === 'zh'
+                      ? '粘贴到终端一键更新清单内软件'
+                      : 'Upgrade all listed packages'
+                    : locale === 'zh'
+                      ? '新电脑打开终端粘贴即装'
+                      : 'Paste in Windows Terminal'}
                 </span>
               </div>
               <div

@@ -622,15 +622,25 @@ export async function renderSeoHtml(
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const customPackTitle = (searchParams.get('title') ?? '').trim().slice(0, 48);
+    const isUpgradePack = searchParams.get('mode') === 'upgrade';
     if (ids.length > 0) {
       const sample = ids.slice(0, 4).join(' · ');
-      title = isEn
-        ? `Windows Setup Pack (${ids.length} Apps) — .winget DSC & PowerShell | WinGet Pulse`
-        : `Windows 批量装机单 (${ids.length} 款软件) | WinGet Pulse`;
+      const actionLabelZh = isUpgradePack ? '批量升级清单' : '批量装机单';
+      const actionLabelEn = isUpgradePack ? 'Batch Upgrade Pack' : 'Windows Setup Pack';
+      title = customPackTitle
+        ? `${customPackTitle} (${ids.length} ${isEn ? 'Apps' : '款软件'}) | WinGet Pulse`
+        : isEn
+          ? `${actionLabelEn} (${ids.length} Apps) — .winget DSC & PowerShell | WinGet Pulse`
+          : `Windows ${actionLabelZh} (${ids.length} 款软件) | WinGet Pulse`;
       description = isEn
-        ? `Shareable Windows install pack with ${sample}${ids.length > 4 ? ' and more' : ''}. Export as .winget DSC, PowerShell, or CMD.`
-        : `包含 ${sample}${ids.length > 4 ? ' 等' : ''} 共 ${ids.length} 款软件的装机清单，支持一键导出 .winget DSC、PowerShell 与 CMD 脚本。`;
-      canonical = `${SITE_ORIGIN}/pack?ids=${encodeURIComponent(ids.join(','))}`;
+        ? `Shareable Windows ${isUpgradePack ? 'upgrade' : 'install'} pack${customPackTitle ? ` "${customPackTitle}"` : ''} with ${sample}${ids.length > 4 ? ' and more' : ''}. Run via irm | iex or .winget DSC.`
+        : `${customPackTitle ? `「${customPackTitle}」：` : ''}包含 ${sample}${ids.length > 4 ? ' 等' : ''} 共 ${ids.length} 款软件的${actionLabelZh}，支持一行 PowerShell 直装/升级与 .winget DSC 导出。`;
+      const canonSp = new URLSearchParams({ ids: ids.join(',') });
+      if (customPackTitle) canonSp.set('title', customPackTitle);
+      if (isUpgradePack) canonSp.set('mode', 'upgrade');
+      canonical = `${SITE_ORIGIN}/pack?${canonSp.toString()}`;
+      ogImage = `${SITE_ORIGIN}/og/pack.png?${canonSp.toString()}`;
     } else {
       title = isEn
         ? 'WinGet DSC & Batch Install Script Builder | WinGet Pulse'

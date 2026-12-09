@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { InflightPrItem, PrEstimatorResponse } from '../../shared/types';
 import { formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
 import { CopyButton } from '../components/CopyButton';
@@ -128,19 +128,31 @@ export function PrDetailView({
   const [data, setData] = useState<PrEstimatorResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [jumpInput, setJumpInput] = useState('');
   const [badgeScope, setBadgeScope] = useState<'pkg' | 'pr'>('pkg');
   const syncWatchedRef = useRef(onSyncWatchedPr);
   syncWatchedRef.current = onSyncWatchedPr;
 
+  const triggerRetry = useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setNotFound(false);
+    setLoadError(false);
 
     (async () => {
       try {
-        const res = await fetch(`/api/prs/${prNumber}`);
+        let res = await fetch(`/api/prs/${prNumber}`);
+        if (!res.ok && res.status !== 404) {
+          await new Promise((r) => window.setTimeout(r, 350));
+          if (cancelled) return;
+          res = await fetch(`/api/prs/${prNumber}`);
+        }
         if (res.status === 404) {
           if (!cancelled) {
             setNotFound(true);
@@ -152,11 +164,15 @@ export function PrDetailView({
         const json = (await res.json()) as PrEstimatorResponse;
         if (!cancelled) {
           setData(json);
+          setLoadError(false);
           syncWatchedRef.current?.(json.pr);
           document.title = `#${json.pr.prNumber} ${json.pr.packageId} — WinGet Pulse`;
         }
       } catch {
-        if (!cancelled) setNotFound(true);
+        if (!cancelled) {
+          setData(null);
+          setLoadError(true);
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -165,7 +181,7 @@ export function PrDetailView({
     return () => {
       cancelled = true;
     };
-  }, [prNumber]);
+  }, [prNumber, reloadNonce]);
 
   const handleJump = (e: React.FormEvent) => {
     e.preventDefault();
@@ -191,6 +207,41 @@ export function PrDetailView({
           <div className="h-44 rounded-3xl skeleton" />
         </div>
         <div className="h-20 rounded-2xl skeleton" />
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="max-w-2xl mx-auto px-4 sm:px-5 py-14 text-center space-y-5">
+        <h1 className="text-[22px] font-bold">
+          {locale === 'zh'
+            ? `加载 PR #${prNumber} 暂时超时`
+            : `Temporarily failed to load PR #${prNumber}`}
+        </h1>
+        <p className="text-[14px]" style={{ color: 'var(--muted)' }}>
+          {locale === 'zh'
+            ? '网络波动或 GitHub 上游响应较慢，点击重试即可恢复。'
+            : 'Upstream GitHub request timed out. Please retry.'}
+        </p>
+        <div className="flex justify-center gap-3">
+          <button
+            type="button"
+            onClick={triggerRetry}
+            className="h-10 px-5 rounded-xl text-[13px] font-semibold text-white cursor-pointer"
+            style={{ background: 'var(--brand)' }}
+          >
+            {locale === 'zh' ? '重新加载' : 'Retry'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate({ name: 'queue' })}
+            className="h-10 px-5 rounded-xl text-[13px] font-semibold cursor-pointer"
+            style={{ background: 'var(--s1)' }}
+          >
+            {locale === 'zh' ? '返回队列雷达' : 'Queue Radar'}
+          </button>
+        </div>
       </div>
     );
   }

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { PackageDetailResponse } from '../../shared/types';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ManifestInstallerItem, PackageDetailResponse } from '../../shared/types';
 import {
   categoryLabel,
   formatDuration,
@@ -33,6 +33,12 @@ export function PackageDetailView({
   const [data, setData] = useState<PackageDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const triggerRetry = useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
 
   // Interactive winget install flags
   const [optSilent, setOptSilent] = useState(false);
@@ -45,10 +51,16 @@ export function PackageDetailView({
     let cancelled = false;
     setLoading(true);
     setNotFound(false);
+    setLoadError(false);
 
     (async () => {
       try {
-        const res = await fetch(`/api/packages/${encodeURIComponent(packageId)}`);
+        let res = await fetch(`/api/packages/${encodeURIComponent(packageId)}`);
+        if (!res.ok && res.status !== 404) {
+          await new Promise((r) => window.setTimeout(r, 350));
+          if (cancelled) return;
+          res = await fetch(`/api/packages/${encodeURIComponent(packageId)}`);
+        }
         if (res.status === 404) {
           if (!cancelled) {
             setNotFound(true);
@@ -60,13 +72,17 @@ export function PackageDetailView({
         const json = (await res.json()) as PackageDetailResponse;
         if (!cancelled) {
           setData(json);
+          setLoadError(false);
           const defaultFolder = (json.package.moniker || json.package.name || json.package.id)
             .replace(/[^A-Za-z0-9._-]/g, '');
           setCustomDirPath(`D:\\Apps\\${defaultFolder || 'App'}`);
           document.title = `${json.package.name} (${json.package.id}) — WinGet Pulse`;
         }
       } catch {
-        if (!cancelled) setNotFound(true);
+        if (!cancelled) {
+          setData(null);
+          setLoadError(true);
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -75,7 +91,7 @@ export function PackageDetailView({
     return () => {
       cancelled = true;
     };
-  }, [packageId]);
+  }, [packageId, reloadNonce]);
 
   const avgWaitMinutes = useMemo(() => {
     if (!data || data.recentMergedPrs.length === 0) return null;
@@ -105,6 +121,41 @@ export function PackageDetailView({
           {[0, 1, 2, 3].map((k) => (
             <div key={k} className="h-20 rounded-2xl skeleton" />
           ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 sm:px-5 py-16 text-center space-y-4">
+        <h1 className="text-[22px] font-bold">
+          {locale === 'zh'
+            ? `加载 ${packageId} 详情暂时超时`
+            : `Temporarily failed to load ${packageId}`}
+        </h1>
+        <p className="text-[14px]" style={{ color: 'var(--muted)' }}>
+          {locale === 'zh'
+            ? '网络波动或上游响应较慢，点击下方按钮即可重新加载。'
+            : 'Please retry loading this package page.'}
+        </p>
+        <div className="flex justify-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={triggerRetry}
+            className="h-10 px-5 rounded-xl text-[13px] font-semibold text-white cursor-pointer"
+            style={{ background: 'var(--brand)' }}
+          >
+            {locale === 'zh' ? '重新加载' : 'Retry'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate({ name: 'packages' })}
+            className="h-10 px-5 rounded-xl text-[13px] font-semibold cursor-pointer"
+            style={{ background: 'var(--s1)' }}
+          >
+            {locale === 'zh' ? '返回软件库' : 'Browse Catalog'}
+          </button>
         </div>
       </div>
     );
@@ -218,7 +269,20 @@ export function PackageDetailView({
             {pkg.name}
           </h1>
           <div className="text-[13px] mt-1 flex flex-wrap items-center gap-x-2 gap-y-1" style={{ color: 'var(--muted)' }}>
-            <span>{pkg.publisher}</span>
+            <SpaLink
+              to={{ name: 'packages', publisher: pkg.publisher }}
+              locale={locale}
+              onNavigate={onNavigate}
+              className="font-medium hover:underline cursor-pointer"
+              style={{ color: 'var(--brand)' }}
+              title={
+                locale === 'zh'
+                  ? `查看 ${pkg.publisher} 旗下全部软件`
+                  : `View all packages by ${pkg.publisher}`
+              }
+            >
+              {pkg.publisher}
+            </SpaLink>
             <span>·</span>
             <span className="mono">{pkg.id}</span>
             {manifest?.license ? (
@@ -458,6 +522,145 @@ export function PackageDetailView({
           </div>
         </div>
       </div>
+
+      {/* Official Direct Installer Downloads & Multi-Arch SHA256 Table */}
+      {(() => {
+        const installerRows: ManifestInstallerItem[] =
+          manifest?.installers && manifest.installers.length > 0
+            ? manifest.installers
+            : manifest?.sampleInstallerUrl
+              ? [
+                  {
+                    architecture: manifest.architectures?.[0] ?? 'x64',
+                    installerType: manifest.installerType,
+                    scope: null,
+                    installerLocale: null,
+                    installerUrl: manifest.sampleInstallerUrl,
+                    installerSha256: manifest.sampleSha256
+                  }
+                ]
+              : [];
+
+        if (installerRows.length === 0) return null;
+
+        const parseDownloadMeta = (rawUrl: string) => {
+          try {
+            const u = new URL(rawUrl);
+            const host = u.hostname.replace(/^www\./, '');
+            const lastSeg = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() ?? '');
+            return { host, fileName: lastSeg || host };
+          } catch {
+            return { host: '', fileName: rawUrl };
+          }
+        };
+
+        return (
+          <div className="mt-8">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 className="text-[15px] font-semibold">
+                {locale === 'zh' ? '官方原版安装包直链下载' : 'Official Direct Installer Downloads'}
+                <span className="text-[12px] font-normal ml-2" style={{ color: 'var(--muted)' }}>
+                  {locale === 'zh'
+                    ? '源自微软 winget-pkgs 清单校验直链，免客户端直接下载'
+                    : 'Verified upstream vendor URLs & SHA256 from winget-pkgs'}
+                </span>
+              </h2>
+              {manifest?.manifestPath ? (
+                <a
+                  href={`https://github.com/microsoft/winget-pkgs/tree/master/${manifest.manifestPath}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[12px] font-medium hover:underline"
+                  style={{ color: 'var(--brand)' }}
+                >
+                  {locale === 'zh' ? '查看 YAML 源清单 ↗' : 'Manifest YAML ↗'}
+                </a>
+              ) : null}
+            </div>
+
+            <div className="rounded-2xl overflow-hidden divide-y divide-[var(--line)]" style={{ background: 'var(--s1)' }}>
+              {installerRows.map((inst) => {
+                const { host, fileName } = parseDownloadMeta(inst.installerUrl);
+                const shortHash = inst.installerSha256
+                  ? `${inst.installerSha256.slice(0, 8)}…${inst.installerSha256.slice(-6)}`
+                  : null;
+                return (
+                  <div
+                    key={`${inst.architecture}-${inst.installerType}-${inst.scope}-${inst.installerUrl}`}
+                    className="px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 text-[12.5px]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <span
+                        className={`mono px-2 py-0.5 rounded-md text-[11.5px] font-semibold uppercase shrink-0 ${
+                          inst.architecture === 'arm64' ? 'tint-ok' : 'tint-brand'
+                        }`}
+                      >
+                        {inst.architecture}
+                      </span>
+                      {inst.installerType ? (
+                        <span
+                          className="mono px-2 py-0.5 rounded-md text-[11px] uppercase shrink-0"
+                          style={{ background: 'var(--s0)', color: 'var(--muted)' }}
+                        >
+                          {inst.installerType}
+                        </span>
+                      ) : null}
+                      {inst.scope ? (
+                        <span
+                          className="mono px-1.5 py-0.5 rounded text-[11px] shrink-0"
+                          style={{ background: 'var(--s0)', color: 'var(--muted)' }}
+                        >
+                          {inst.scope}
+                        </span>
+                      ) : null}
+                      {inst.installerLocale ? (
+                        <span
+                          className="mono px-1.5 py-0.5 rounded text-[11px] shrink-0"
+                          style={{ background: 'var(--s0)', color: 'var(--muted)' }}
+                        >
+                          {inst.installerLocale}
+                        </span>
+                      ) : null}
+                      <div className="min-w-0 truncate ml-1" title={inst.installerUrl}>
+                        <span className="font-medium truncate">{fileName}</span>
+                        {host && host !== fileName ? (
+                          <span className="mono text-[11px] ml-1.5" style={{ color: 'var(--muted)' }}>
+                            ({host})
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+                      {inst.installerSha256 && shortHash ? (
+                        <CopyButton
+                          text={inst.installerSha256}
+                          label={`SHA256: ${shortHash}`}
+                          locale={locale}
+                          title={inst.installerSha256}
+                          onCopied={() =>
+                            onToast(locale === 'zh' ? 'SHA256 校验值已复制' : 'SHA256 copied')
+                          }
+                          className="h-8 px-2.5 rounded-lg mono text-[11px] bg-[var(--s0)] hover:opacity-90"
+                        />
+                      ) : null}
+                      <a
+                        href={inst.installerUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="h-8 px-3 rounded-lg text-[12px] font-semibold text-white inline-flex items-center gap-1 hover:opacity-95 shrink-0"
+                        style={{ background: 'var(--brand)' }}
+                      >
+                        ⬇ {locale === 'zh' ? '官方直链' : 'Download'}
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Active In-Flight PRs Banner (if any) */}
       {inflightPrs.length > 0 ? (

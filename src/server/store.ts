@@ -269,8 +269,19 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
       category TEXT NOT NULL,
       search_blob TEXT NOT NULL
     );
+    CREATE INDEX idx_packages_id_nocase ON packages(id COLLATE NOCASE);
+    CREATE INDEX idx_packages_publisher ON packages(publisher COLLATE NOCASE);
     CREATE INDEX idx_packages_category ON packages(category);
     CREATE INDEX idx_packages_moniker ON packages(moniker);
+    CREATE INDEX idx_packages_all_sort ON packages(
+      CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END,
+      name COLLATE NOCASE
+    );
+    CREATE INDEX idx_packages_cat_sort ON packages(
+      category,
+      CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END,
+      name COLLATE NOCASE
+    );
     CREATE VIRTUAL TABLE packages_fts USING fts5(
       id,
       name,
@@ -490,12 +501,16 @@ function buildGitHubHeaders(): Record<string, string> {
 
 async function fetchJsonSafe<T>(url: string, init?: RequestInit): Promise<T | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (init?.signal?.aborted) return null;
     try {
-      const res = await fetch(url, init);
+      const effectiveInit: RequestInit = init?.signal
+        ? init
+        : { ...init, signal: AbortSignal.timeout(3500) };
+      const res = await fetch(url, effectiveInit);
       if (!res.ok) return null;
       return (await res.json()) as T;
     } catch {
-      if (attempt === 1) return null;
+      if (attempt === 1 || init?.signal?.aborted) return null;
     }
   }
   return null;
@@ -565,10 +580,11 @@ async function fetchGlobalTelemetry(): Promise<{
         'Content-Type': 'application/json',
         'User-Agent': 'WinGet-Pulse/2.0'
       },
-      body: JSON.stringify({ query: gql })
-    });
+      body: JSON.stringify({ query: gql }),
+      signal: AbortSignal.timeout(4800)
+    }).catch(() => null);
 
-    if (res.ok) {
+    if (res?.ok) {
       const json = (await res.json()) as { data?: Record<string, { issueCount?: number }> };
       const d = json.data;
       if (d) {
@@ -1242,9 +1258,12 @@ async function searchRemoteOpenPrs(
   const fullQ = `repo:${WINGET_REPO} is:pr is:open ${searchClause}`;
   const res = await fetch(
     `https://api.github.com/search/issues?q=${encodeURIComponent(fullQ)}&per_page=${Math.min(20, limit)}`,
-    { headers: buildGitHubHeaders() }
-  );
-  if (!res.ok) return { items: [], totalCount: 0 };
+    {
+      headers: buildGitHubHeaders(),
+      signal: AbortSignal.timeout(2200)
+    }
+  ).catch(() => null);
+  if (!res || !res.ok) return { items: [], totalCount: 0 };
 
   const json = (await res.json()) as GitHubSearchResponse;
   const rawItems = json.items ?? [];
@@ -1364,7 +1383,7 @@ export function extractPrNumberInput(raw: string): number | null {
 export async function getPackageSummaryFast(packageId: string): Promise<PackageSummary | null> {
   const cat = await ensureCatalogReady();
   const row = cat.db
-    .prepare(`SELECT * FROM packages WHERE LOWER(id) = LOWER(?)`)
+    .prepare(`SELECT * FROM packages WHERE id = ? COLLATE NOCASE`)
     .get(packageId) as unknown as DbPackageRow | undefined;
   if (!row) return null;
   const cachedInflight = prSnapshotState?.inflightPrs.find(
@@ -1607,7 +1626,7 @@ export async function getPackagesBatch(ids: string[]): Promise<PackageSummary[]>
     }
   }
 
-  const stmt = cat.db.prepare(`SELECT * FROM packages WHERE LOWER(id) = LOWER(?)`);
+  const stmt = cat.db.prepare(`SELECT * FROM packages WHERE id = ? COLLATE NOCASE`);
   const results: PackageSummary[] = [];
   for (const id of cleaned) {
     const row = stmt.get(id) as unknown as DbPackageRow | undefined;
@@ -1840,7 +1859,7 @@ export async function getOverviewData(): Promise<OverviewResponse> {
       .filter((r) => r.packageId !== 'Unknown.PRTitle')
       .slice(0, 8),
     newlyAdded: snap.newlyAddedPrs.slice(0, 8),
-    queueItems: sortedQueue.slice(0, 180)
+    queueItems: sortedQueue.slice(0, 20)
   };
 }
 
@@ -1852,62 +1871,66 @@ export async function searchUnified(
   if (!q) return { query: '', intent: 'package', packages: [], prs: [] };
 
   const cat = await ensureCatalogReady();
-  const snap = await ensurePrSnapshot(cat);
 
   const exactPrNum = extractPrNumberInput(q);
   if (exactPrNum !== null) {
-    const exactPr = await fetchSinglePrWithExactRank(exactPrNum, cat, snap);
+    const exactPr = await getPrBadgeTarget(exactPrNum);
     const prs = exactPr ? [exactPr] : [];
     return { query: q, intent: 'pr_number', packages: [], prs };
   }
 
   if (q.startsWith('@') && q.length > 1) {
     const handle = q.slice(1).replace(/[^A-Za-z0-9-]/g, '');
+    const snap = await ensurePrSnapshot(cat);
     const remote = handle
       ? await searchRemoteOpenPrs(`author:${handle}`, cat, snap, limit)
       : { items: [], totalCount: 0 };
     return { query: q, intent: 'author', packages: [], prs: remote.items };
   }
 
+  const snap = await peekPrSnapshotNonBlocking(cat);
+  const inflightList = snap?.inflightPrs ?? [];
+
   const ftsQuery = sanitizeFtsQuery(q);
-  const [pkgRows, remotePrRes] = await Promise.all([
-    Promise.resolve(
-      ftsQuery
-        ? (cat.db
-            .prepare(
-              `SELECT p.*
-               FROM packages_fts f
-               JOIN packages p ON p.rowid = f.rowid
-               WHERE packages_fts MATCH ?
-               ORDER BY
-                 CASE
-                   WHEN LOWER(p.id) = LOWER(?) THEN 0
-                   WHEN LOWER(p.moniker) = LOWER(?) THEN 1
-                   WHEN LOWER(p.name) = LOWER(?) THEN 2
-                   WHEN LOWER(p.id) LIKE LOWER(?) THEN 3
-                   ELSE 4
-                 END,
-                 bm25(packages_fts)
-               LIMIT ?`
-            )
-            .all(ftsQuery, q, q, q, `${q}%`, limit) as unknown as DbPackageRow[])
-        : []
-    ),
-    q.length >= 2
-      ? searchRemoteOpenPrs(`${q.replace(/"/g, '')} in:title`, cat, snap, 10)
-      : Promise.resolve({ items: [] as InflightPrItem[], totalCount: 0 })
-  ]);
+  const pkgRows = ftsQuery
+    ? (cat.db
+        .prepare(
+          `SELECT p.*
+           FROM packages_fts f
+           JOIN packages p ON p.rowid = f.rowid
+           WHERE packages_fts MATCH ?
+           ORDER BY
+             CASE
+               WHEN LOWER(p.id) = LOWER(?) THEN 0
+               WHEN LOWER(p.moniker) = LOWER(?) THEN 1
+               WHEN LOWER(p.name) = LOWER(?) THEN 2
+               WHEN LOWER(p.id) LIKE LOWER(?) THEN 3
+               ELSE 4
+             END,
+             bm25(packages_fts)
+           LIMIT ?`
+        )
+        .all(ftsQuery, q, q, q, `${q}%`, limit) as unknown as DbPackageRow[])
+    : [];
 
   const lowerQ = q.toLowerCase();
-  const localPrs = snap.inflightPrs.filter(
+  const localPrs = inflightList.filter(
     (p) =>
       p.packageId.toLowerCase().includes(lowerQ) ||
       p.title.toLowerCase().includes(lowerQ) ||
       p.author.toLowerCase().includes(lowerQ)
   );
 
+  // Protect GitHub's 30 req/min Search API quota & deliver <25ms instant search when local FTS5 matches
+  let remotePrItems: InflightPrItem[] = [];
+  if (pkgRows.length < 3 && localPrs.length === 0 && q.length >= 3) {
+    const fullSnap = snap ?? (await ensurePrSnapshot(cat));
+    const remoteRes = await searchRemoteOpenPrs(`${q.replace(/"/g, '')} in:title`, cat, fullSnap, 6);
+    remotePrItems = remoteRes.items;
+  }
+
   const mergedPrMap = new Map<number, InflightPrItem>();
-  for (const pr of [...remotePrRes.items, ...localPrs]) {
+  for (const pr of [...remotePrItems, ...localPrs]) {
     if (!mergedPrMap.has(pr.prNumber)) {
       mergedPrMap.set(pr.prNumber, pr);
     }
@@ -1915,7 +1938,7 @@ export async function searchUnified(
   const prs = Array.from(mergedPrMap.values()).slice(0, limit);
 
   const prByPkg = new Map<string, InflightPrItem>();
-  for (const pr of [...prs, ...snap.inflightPrs]) {
+  for (const pr of [...prs, ...inflightList]) {
     if (!prByPkg.has(pr.packageId)) {
       prByPkg.set(pr.packageId, pr);
     }
@@ -1959,6 +1982,7 @@ export async function searchUnified(
 export async function listCatalogPackages(opts: {
   category?: string;
   mode?: string;
+  publisher?: string;
   q?: string;
   limit?: number;
   offset?: number;
@@ -1967,13 +1991,24 @@ export async function listCatalogPackages(opts: {
   const offset = Math.max(0, opts.offset ?? 0);
   const mode = opts.mode ?? 'all';
   const category = opts.category && opts.category !== 'all' ? opts.category : null;
-  const q = (opts.q ?? '').trim();
+  let publisher = (opts.publisher ?? '').trim() || null;
+  let q = (opts.q ?? '').trim();
+
+  // Also support inline `publisher:JetBrains` syntax inside search input
+  const pubTokenMatch = q.match(/^publisher:([^\s]+)(?:\s+(.*))?$/i);
+  if (pubTokenMatch) {
+    publisher = pubTokenMatch[1].trim() || publisher;
+    q = (pubTokenMatch[2] ?? '').trim();
+  }
 
   const cat = await ensureCatalogReady();
-  const snap = await ensurePrSnapshot(cat);
+  const needsBlockingSnap = mode === 'unlisted' || mode === 'inflight';
+  const snap = needsBlockingSnap
+    ? await ensurePrSnapshot(cat)
+    : await peekPrSnapshotNonBlocking(cat);
 
   const prByPkg = new Map<string, InflightPrItem>();
-  for (const pr of snap.inflightPrs) {
+  for (const pr of snap?.inflightPrs ?? []) {
     if (!prByPkg.has(pr.packageId)) {
       prByPkg.set(pr.packageId, pr);
     }
@@ -1982,10 +2017,18 @@ export async function listCatalogPackages(opts: {
   if (mode === 'unlisted') {
     const unlisted: PackageSummary[] = [];
     const seen = new Set<string>();
-    for (const pr of snap.inflightPrs) {
+    for (const pr of snap?.inflightPrs ?? []) {
       if (pr.publishedVersion || !pr.packageId.includes('.') || seen.has(pr.packageId)) continue;
-      seen.add(pr.packageId);
       const parts = pr.packageId.split('.');
+      if (publisher && parts[0].toLowerCase() !== publisher.toLowerCase()) continue;
+      if (
+        q &&
+        !pr.packageId.toLowerCase().includes(q.toLowerCase()) &&
+        !pr.title.toLowerCase().includes(q.toLowerCase())
+      ) {
+        continue;
+      }
+      seen.add(pr.packageId);
       unlisted.push({
         id: pr.packageId,
         name: parts.slice(1).join(' ') || pr.packageId,
@@ -2000,7 +2043,10 @@ export async function listCatalogPackages(opts: {
     }
     return {
       items: unlisted.slice(offset, offset + limit),
-      total: Math.max(unlisted.length, snap.globalCounts.moderatorNewPkg)
+      total:
+        publisher || q
+          ? unlisted.length
+          : Math.max(unlisted.length, snap?.globalCounts.moderatorNewPkg ?? unlisted.length)
     };
   }
 
@@ -2008,13 +2054,24 @@ export async function listCatalogPackages(opts: {
     const inflightIds = Array.from(prByPkg.keys());
     if (inflightIds.length === 0) return { items: [], total: 0 };
     const placeholders = inflightIds.map(() => '?').join(',');
+    const extraClauses: string[] = [];
+    const extraArgs: string[] = [];
+    if (category) {
+      extraClauses.push('category = ?');
+      extraArgs.push(category);
+    }
+    if (publisher) {
+      extraClauses.push('publisher = ? COLLATE NOCASE');
+      extraArgs.push(publisher);
+    }
+    const extraSql = extraClauses.length > 0 ? `AND ${extraClauses.join(' AND ')}` : '';
     const allMatched = cat.db
       .prepare(
         `SELECT * FROM packages
-         WHERE id IN (${placeholders}) ${category ? 'AND category = ?' : ''}
+         WHERE id IN (${placeholders}) ${extraSql}
          ORDER BY name COLLATE NOCASE ASC`
       )
-      .all(...(category ? [...inflightIds, category] : inflightIds)) as unknown as DbPackageRow[];
+      .all(...inflightIds, ...extraArgs) as unknown as DbPackageRow[];
 
     return {
       items: allMatched
@@ -2028,10 +2085,17 @@ export async function listCatalogPackages(opts: {
     const ftsQuery = sanitizeFtsQuery(q);
     if (!ftsQuery) return { items: [], total: 0 };
 
-    const sqlWhere = category
-      ? `WHERE packages_fts MATCH ? AND p.category = ?`
-      : `WHERE packages_fts MATCH ?`;
-    const countArgs = category ? [ftsQuery, category] : [ftsQuery];
+    const clauses = ['packages_fts MATCH ?'];
+    const countArgs: string[] = [ftsQuery];
+    if (category) {
+      clauses.push('p.category = ?');
+      countArgs.push(category);
+    }
+    if (publisher) {
+      clauses.push('p.publisher = ? COLLATE NOCASE');
+      countArgs.push(publisher);
+    }
+    const sqlWhere = `WHERE ${clauses.join(' AND ')}`;
 
     const cntRow = cat.db
       .prepare(
@@ -2072,9 +2136,11 @@ export async function listCatalogPackages(opts: {
     const items = rows.map((r) => mapPackageRow(r, prByPkg.get(r.id) ?? null));
     let total = cntRow?.cnt ?? items.length;
 
-    // On page 1 without category filter, also surface matching unlisted open PRs (e.g. zktww.ChatGPTInstaller)
-    if (offset === 0 && !category && q.length >= 2) {
-      const remote = await searchRemoteOpenPrs(`${q.replace(/"/g, '')} in:title`, cat, snap, 4);
+    // Only hit remote GitHub Search API when local SQLite FTS5 has zero published matches
+    // (e.g. user searched an unlisted pending package like zktww.ChatGPTInstaller)
+    if (items.length === 0 && offset === 0 && !category && !publisher && q.length >= 3) {
+      const fullSnap = snap ?? (await ensurePrSnapshot(cat));
+      const remote = await searchRemoteOpenPrs(`${q.replace(/"/g, '')} in:title`, cat, fullSnap, 4);
       const seen = new Set(items.map((p) => p.id.toLowerCase()));
       for (const pr of remote.items) {
         if (!pr.publishedVersion && pr.packageId.includes('.') && !seen.has(pr.packageId.toLowerCase())) {
@@ -2099,26 +2165,30 @@ export async function listCatalogPackages(opts: {
     return { items: items.slice(0, limit), total };
   }
 
-  const rows = (category
-    ? cat.db
-        .prepare(
-          `SELECT * FROM packages
-           WHERE category = ?
-           ORDER BY CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC
-           LIMIT ? OFFSET ?`
-        )
-        .all(category, limit, offset)
-    : cat.db
-        .prepare(
-          `SELECT * FROM packages
-           ORDER BY CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC
-           LIMIT ? OFFSET ?`
-        )
-        .all(limit, offset)) as unknown as DbPackageRow[];
+  const whereClauses: string[] = [];
+  const whereArgs: Array<string | number> = [];
+  if (category) {
+    whereClauses.push('category = ?');
+    whereArgs.push(category);
+  }
+  if (publisher) {
+    whereClauses.push('publisher = ? COLLATE NOCASE');
+    whereArgs.push(publisher);
+  }
+  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-  const cntRow = (category
-    ? cat.db.prepare(`SELECT COUNT(*) AS cnt FROM packages WHERE category = ?`).get(category)
-    : cat.db.prepare(`SELECT COUNT(*) AS cnt FROM packages`).get()) as { cnt: number };
+  const rows = cat.db
+    .prepare(
+      `SELECT * FROM packages
+       ${whereSql}
+       ORDER BY CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...whereArgs, limit, offset) as unknown as DbPackageRow[];
+
+  const cntRow = cat.db
+    .prepare(`SELECT COUNT(*) AS cnt FROM packages ${whereSql}`)
+    .get(...whereArgs) as { cnt: number };
 
   return {
     items: rows.map((r) => mapPackageRow(r, prByPkg.get(r.id) ?? null)),
@@ -2183,51 +2253,73 @@ export async function getPackageDetail(
   packageId: string
 ): Promise<PackageDetailResponse | null> {
   const cat = await ensureCatalogReady();
-  const snap = await ensurePrSnapshot(cat);
+  const snap = await peekPrSnapshotNonBlocking(cat);
 
   const pkgRow = cat.db
-    .prepare(`SELECT * FROM packages WHERE LOWER(id) = LOWER(?)`)
+    .prepare(`SELECT * FROM packages WHERE id = ? COLLATE NOCASE`)
     .get(packageId) as unknown as DbPackageRow | undefined;
 
   const lowerId = packageId.toLowerCase();
-  let inflightPrs = snap.inflightPrs.filter((p) => p.packageId.toLowerCase() === lowerId);
-
-  if (inflightPrs.length === 0 && packageId.includes('.')) {
-    const cachedPkgPrs = await cacheGet<InflightPrItem[]>(`pkg-prs:v4:${lowerId}`);
-    if (cachedPkgPrs && cachedPkgPrs.length > 0) {
-      inflightPrs = cachedPkgPrs;
-    } else {
-      const remote = await searchRemoteOpenPrs(`"${packageId}" in:title`, cat, snap, 5);
-      inflightPrs = remote.items.filter((p) => p.packageId.toLowerCase() === lowerId);
-    }
-  }
-
-  // Recent merged PRs for this package (check snapshot first; if < 2 and published, optionally check cached remote merged history)
-  let recentMergedPrs = snap.recentMergedPrs
+  const snapInflight = (snap?.inflightPrs ?? []).filter(
+    (p) => p.packageId.toLowerCase() === lowerId
+  );
+  const snapMerged = (snap?.recentMergedPrs ?? [])
     .filter((m) => m.packageId.toLowerCase() === lowerId)
     .slice(0, 8);
 
-  if (recentMergedPrs.length === 0 && pkgRow) {
+  const resolveInflightPrs = async (): Promise<InflightPrItem[]> => {
+    if (snapInflight.length > 0 || !packageId.includes('.')) return snapInflight;
+    const pkgPrKey = `pkg-prs:v4:${lowerId}`;
+    const cachedPkgPrs = await cacheGet<InflightPrItem[]>(pkgPrKey);
+    // Crucial: honor cached empty arrays (`[]`) too so 99% of packages don't re-burn GitHub's 30/min Search quota
+    if (cachedPkgPrs !== null) {
+      return cachedPkgPrs;
+    }
+    const fullSnap = snap ?? (await ensurePrSnapshot(cat));
+    const remote = await searchRemoteOpenPrs(
+      `"${pkgRow?.id ?? packageId}" in:title`,
+      cat,
+      fullSnap,
+      5
+    );
+    const matched = remote.items.filter((p) => p.packageId.toLowerCase() === lowerId);
+    scheduleDetached(cacheSet(pkgPrKey, matched, matched.length > 0 ? 240 : 600));
+    return matched;
+  };
+
+  const resolveMergedPrs = async (): Promise<RecentMergedPrItem[]> => {
+    if (snapMerged.length > 0 || !pkgRow) return snapMerged;
     const pkgHistKey = `pkg-merged:v4:${lowerId}`;
     const cachedHist = await cacheGet<RecentMergedPrItem[]>(pkgHistKey);
-    if (cachedHist) {
-      recentMergedPrs = cachedHist;
-    } else {
-      const histJson = await fetchJsonSafe<GitHubSearchResponse>(
-        `https://api.github.com/search/issues?q=${encodeURIComponent(
-          `repo:${WINGET_REPO} is:pr is:merged "${pkgRow.id}" in:title`
-        )}&sort=updated&order=desc&per_page=5`,
-        { headers: buildGitHubHeaders() }
-      );
-      if (histJson?.items && histJson.items.length > 0) {
-        const lookupPub = () => ({ name: pkgRow.name, latest_version: pkgRow.latest_version });
-        recentMergedPrs = histJson.items
-          .map((item) => mapMergedPrItem(item, lookupPub))
-          .filter((m) => m.packageId.toLowerCase() === lowerId);
-        await cacheSet(pkgHistKey, recentMergedPrs, 900);
-      }
+    if (cachedHist !== null) {
+      return cachedHist;
     }
-  }
+    const histJson = await fetchJsonSafe<GitHubSearchResponse>(
+      `https://api.github.com/search/issues?q=${encodeURIComponent(
+        `repo:${WINGET_REPO} is:pr is:merged "${pkgRow.id}" in:title`
+      )}&sort=updated&order=desc&per_page=5`,
+      {
+        headers: buildGitHubHeaders(),
+        signal: AbortSignal.timeout(1500)
+      }
+    );
+    if (!histJson) return [];
+    const lookupPub = () => ({ name: pkgRow.name, latest_version: pkgRow.latest_version });
+    const items = (histJson.items ?? [])
+      .map((item) => mapMergedPrItem(item, lookupPub))
+      .filter((m) => m.packageId.toLowerCase() === lowerId);
+    scheduleDetached(cacheSet(pkgHistKey, items, 1800));
+    return items;
+  };
+
+  // Run Manifest YAML, Inflight PRs, and Merged History CONCURRENTLY instead of 3 serial awaits
+  const [manifest, inflightPrs, recentMergedPrs] = await Promise.all([
+    pkgRow
+      ? fetchManifestMetadata(WINGET_REPO, pkgRow.id, pkgRow.latest_version)
+      : Promise.resolve(null),
+    resolveInflightPrs(),
+    resolveMergedPrs()
+  ]);
 
   if (!pkgRow && inflightPrs.length === 0) return null;
 
@@ -2248,14 +2340,10 @@ export async function getPackageDetail(
       };
 
   const prByPkg = new Map<string, InflightPrItem>();
-  for (const pr of snap.inflightPrs) {
+  for (const pr of snap?.inflightPrs ?? []) {
     if (!prByPkg.has(pr.packageId)) prByPkg.set(pr.packageId, pr);
   }
-
-  const [manifest, relatedPackages] = await Promise.all([
-    pkgRow ? fetchManifestMetadata(WINGET_REPO, pkgRow.id, pkgRow.latest_version) : Promise.resolve(null),
-    Promise.resolve(findRelatedPackages(cat, pkgSummary, prByPkg))
-  ]);
+  const relatedPackages = findRelatedPackages(cat, pkgSummary, prByPkg);
 
   return {
     package: pkgSummary,
@@ -2267,14 +2355,38 @@ export async function getPackageDetail(
 }
 
 export async function getPrDiagnosis(prNumber: number): Promise<PrEstimatorResponse | null> {
-  const cat = await ensureCatalogReady();
-  const snap = await ensurePrSnapshot(cat);
-
-  const pr = await fetchSinglePrWithExactRank(prNumber, cat, snap);
+  // Run fast PR lookup, SQLite catalog init, and non-blocking snapshot lookup CONCURRENTLY
+  const [pr, cat, fastSnap] = await Promise.all([
+    getPrBadgeTarget(prNumber),
+    ensureCatalogReady(),
+    peekPrSnapshotNonBlocking()
+  ]);
   if (!pr) return null;
 
+  const snap = fastSnap ?? (await ensurePrSnapshot(cat));
+
+  // Ensure ETA fields are populated when getPrBadgeTarget ran before snapshot was warm
+  if (
+    pr.estimatedWaitMinutes === null &&
+    (pr.queueRank !== null || pr.stage !== 'moderator') &&
+    !pr.mergedAt
+  ) {
+    const eta = computeEtaRange({
+      stage: pr.stage,
+      lane: pr.lane,
+      rank: pr.queueRank,
+      updateHourlyRate: snap.updateHourlyRate,
+      newPkg7dDailyRate: snap.newPkg7dDailyRate,
+      newPkg30dDailyRate: snap.newPkg30dDailyRate
+    });
+    pr.estimatedWaitMinutes = eta.estimatedWaitMinutes;
+    pr.etaMinMinutes = eta.etaMinMinutes;
+    pr.etaMaxMinutes = eta.etaMaxMinutes;
+    pr.etaConfidence = eta.etaConfidence;
+  }
+
   const pkgRow = cat.db
-    .prepare(`SELECT * FROM packages WHERE id = ?`)
+    .prepare(`SELECT * FROM packages WHERE id = ? COLLATE NOCASE`)
     .get(pr.packageId) as unknown as DbPackageRow | undefined;
 
   const velocityPerHour =

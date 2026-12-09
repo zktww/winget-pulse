@@ -359,6 +359,137 @@ export async function renderPrOgPng(
   return new Resvg(svg, { fitTo: { mode: 'width', value: 1200 } }).render().asPng();
 }
 
+export async function renderPackOgPng(opts: {
+  title: string;
+  ids: string[];
+  isUpgrade: boolean;
+}): Promise<Uint8Array> {
+  const count = opts.ids.length;
+  const heading = (opts.title || (opts.isUpgrade ? 'Windows Batch Upgrade Pack' : 'Windows Setup Pack')).slice(0, 34);
+  const badge = opts.isUpgrade
+    ? { text: `${count} APPS · UPGRADE`, bg: 'rgba(49,142,253,0.18)', fg: '#60A5FA' }
+    : { text: `${count} APPS · INSTALL`, bg: 'rgba(34,197,139,0.18)', fg: '#34D399' };
+
+  const visibleChips = opts.ids.slice(0, 6);
+  const extraCount = Math.max(0, count - visibleChips.length);
+  const cmdSample = `irm "https://winget.zktww.cn/pack.ps1?ids=${opts.ids.slice(0, 2).join(',')}${count > 2 ? ',...' : ''}" | iex`;
+
+  const fonts = await resolveFontsForText(`${heading} ${visibleChips.join(' ')}`);
+
+  const chipNodes = visibleChips.map((id) =>
+    h(
+      'div',
+      {
+        display: 'flex',
+        padding: '10px 18px',
+        borderRadius: '14px',
+        background: 'rgba(18, 34, 74, 0.85)',
+        border: '1px solid #1E3A70',
+        fontSize: '21px',
+        color: '#E2E8F0',
+        fontFamily: 'JetBrains Mono'
+      },
+      id.slice(0, 28)
+    )
+  );
+  if (extraCount > 0) {
+    chipNodes.push(
+      h(
+        'div',
+        {
+          display: 'flex',
+          padding: '10px 18px',
+          borderRadius: '14px',
+          background: 'rgba(49, 142, 253, 0.2)',
+          border: '1px solid #318EFD',
+          fontSize: '21px',
+          color: '#60A5FA',
+          fontFamily: 'JetBrains Mono'
+        },
+        `+${extraCount} more`
+      )
+    );
+  }
+
+  const tree = h(
+    'div',
+    {
+      display: 'flex',
+      flexDirection: 'column',
+      justifyContent: 'space-between',
+      width: '100%',
+      height: '100%',
+      boxSizing: 'border-box',
+      padding: '52px 68px',
+      background: 'linear-gradient(135deg, #051026 0%, #0B1D42 60%, #09152E 100%)',
+      color: '#FFFFFF',
+      fontFamily: 'Inter'
+    },
+    [
+      brandHeaderNode('Shareable Setup Pack', badge),
+      h('div', { display: 'flex', flexDirection: 'column', gap: '18px' }, [
+        h(
+          'div',
+          {
+            fontSize: '56px',
+            fontWeight: 700,
+            letterSpacing: '-0.025em',
+            lineHeight: 1.15
+          },
+          heading
+        ),
+        h(
+          'div',
+          {
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '12px'
+          },
+          chipNodes
+        )
+      ]),
+      h(
+        'div',
+        {
+          display: 'flex',
+          alignItems: 'center',
+          gap: '16px',
+          boxSizing: 'border-box',
+          padding: '24px 30px',
+          borderRadius: '22px',
+          background: 'rgba(9, 20, 46, 0.92)',
+          border: '2px solid #1E3A70',
+          fontFamily: 'JetBrains Mono',
+          fontSize: '23px'
+        },
+        [
+          h('span', { color: '#318EFD', fontWeight: 600 }, 'PS>'),
+          h('span', { color: '#F1F5F9' }, cmdSample.slice(0, 66))
+        ]
+      ),
+      h(
+        'div',
+        {
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          color: '#64748B',
+          fontSize: '20px',
+          fontFamily: 'JetBrains Mono'
+        },
+        [
+          h('span', null, 'winget.zktww.cn/pack'),
+          h('span', null, '.winget DSC · PowerShell One-Liner · winget export')
+        ]
+      )
+    ]
+  );
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const svg = await satori(tree as any, { width: 1200, height: 630, fonts });
+  return new Resvg(svg, { fitTo: { mode: 'width', value: 1200 } }).render().asPng();
+}
+
 export async function renderPackageOgPng(
   pkg: PackageSummary | null,
   inflightPr: InflightPrItem | null,

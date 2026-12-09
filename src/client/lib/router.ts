@@ -2,12 +2,19 @@ import { useCallback, useEffect, useState } from 'react';
 
 export type RouteState =
   | { name: 'home' }
-  | { name: 'packages'; q?: string; category?: string; mode?: string; page?: number }
+  | {
+      name: 'packages';
+      q?: string;
+      category?: string;
+      mode?: string;
+      publisher?: string;
+      page?: number;
+    }
   | { name: 'package'; id: string }
   | { name: 'pr'; num: number }
   | { name: 'queue'; filter?: string; sort?: string; q?: string; page?: number }
   | { name: 'author'; handle: string }
-  | { name: 'pack'; ids: string[] };
+  | { name: 'pack'; ids: string[]; title?: string; mode?: 'install' | 'upgrade' };
 
 export function parseCurrentRoute(pathname: string, search: string): RouteState {
   const clean = pathname.replace(/\/+$/, '') || '/';
@@ -47,6 +54,7 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
       q: params.get('q') ?? undefined,
       category: params.get('category') ?? undefined,
       mode: params.get('mode') ?? undefined,
+      publisher: params.get('publisher') ?? undefined,
       page: Number.isInteger(rawPage) && rawPage > 1 ? rawPage : undefined
     };
   }
@@ -57,7 +65,14 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    return { name: 'pack', ids };
+    const rawTitle = (params.get('title') ?? '').trim();
+    const rawMode = params.get('mode') === 'upgrade' ? 'upgrade' : undefined;
+    return {
+      name: 'pack',
+      ids,
+      title: rawTitle ? rawTitle.slice(0, 48) : undefined,
+      mode: rawMode
+    };
   }
 
   return { name: 'home' };
@@ -87,14 +102,19 @@ export function buildHref(route: RouteState): string {
       if (route.q) sp.set('q', route.q);
       if (route.category && route.category !== 'all') sp.set('category', route.category);
       if (route.mode && route.mode !== 'all') sp.set('mode', route.mode);
+      if (route.publisher) sp.set('publisher', route.publisher);
       if (route.page && route.page > 1) sp.set('page', String(route.page));
       const qs = sp.toString();
       return qs ? `/packages?${qs}` : '/packages';
     }
-    case 'pack':
-      return route.ids.length > 0
-        ? `/pack?ids=${encodeURIComponent(route.ids.join(','))}`
-        : '/pack';
+    case 'pack': {
+      const sp = new URLSearchParams();
+      if (route.ids.length > 0) sp.set('ids', route.ids.join(','));
+      if (route.title && route.title.trim()) sp.set('title', route.title.trim().slice(0, 48));
+      if (route.mode === 'upgrade') sp.set('mode', 'upgrade');
+      const qs = sp.toString();
+      return qs ? `/pack?${qs}` : '/pack';
+    }
   }
 }
 

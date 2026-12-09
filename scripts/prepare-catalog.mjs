@@ -136,8 +136,19 @@ async function main() {
       category TEXT NOT NULL,
       search_blob TEXT NOT NULL
     );
+    CREATE INDEX idx_packages_id_nocase ON packages(id COLLATE NOCASE);
+    CREATE INDEX idx_packages_publisher ON packages(publisher COLLATE NOCASE);
     CREATE INDEX idx_packages_category ON packages(category);
     CREATE INDEX idx_packages_moniker ON packages(moniker);
+    CREATE INDEX idx_packages_all_sort ON packages(
+      CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END,
+      name COLLATE NOCASE
+    );
+    CREATE INDEX idx_packages_cat_sort ON packages(
+      category,
+      CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END,
+      name COLLATE NOCASE
+    );
     CREATE VIRTUAL TABLE packages_fts USING fts5(
       id,
       name,

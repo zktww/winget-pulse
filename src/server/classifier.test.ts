@@ -6,6 +6,7 @@ import {
   parsePrTitleAndPaths
 } from './classifier';
 import { classifyBadgeEmbedRequest } from './badge-telemetry';
+import { normalizeIconBasePackageId } from './icon-service';
 import { renderPrBadgeSvg } from './svg-cards';
 import { app } from './app';
 import type { InflightPrItem } from '../shared/types';
@@ -222,5 +223,14 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
       headers: { 'If-None-Match': etag! }
     });
     expect(res304.status).toBe(304);
+  });
+
+  it('collapses multi-locale sub-package IDs for shared icon caching while preserving real edition suffixes', () => {
+    expect(normalizeIconBasePackageId('Mozilla.Thunderbird.nb-NO')).toBe('Mozilla.Thunderbird');
+    expect(normalizeIconBasePackageId('Mozilla.Firefox.ESR.zh-CN')).toBe('Mozilla.Firefox.ESR');
+    expect(normalizeIconBasePackageId('Mozilla.Thunderbird.he')).toBe('Mozilla.Thunderbird');
+    expect(normalizeIconBasePackageId('OpenJS.NodeJS.LTS')).toBe('OpenJS.NodeJS.LTS');
+    expect(normalizeIconBasePackageId('GitHub.cli')).toBe('GitHub.cli');
+    expect(normalizeIconBasePackageId('GoLang.Go')).toBe('GoLang.Go');
   });
 });

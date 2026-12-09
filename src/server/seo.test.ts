@@ -148,6 +148,34 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     expect(ps1Body).not.toContain('evil');
     expect(ps1Body).toContain('https://winget.zktww.cn/pack?ids=Git.Git%2CObsidian.Obsidian');
 
+    const upgPs1Res = await app.request(
+      'https://winget.zktww.cn/pack.ps1?ids=Git.Git&mode=upgrade&title=DevPack$inject;calc'
+    );
+    expect(upgPs1Res.status).toBe(200);
+    const upgPs1Body = await upgPs1Res.text();
+    expect(upgPs1Body).toContain('winget upgrade -e --id $pkg');
+    expect(upgPs1Body).toContain('DevPackinjectcalc');
+    expect(upgPs1Body).not.toContain('$inject');
+
+    const packOgRes = await app.request(
+      'https://winget.zktww.cn/og/pack.png?title=Frontend+Kit&ids=Git.Git,Obsidian.Obsidian&mode=upgrade'
+    );
+    expect(packOgRes.status).toBe(200);
+    expect(packOgRes.headers.get('content-type')).toBe('image/png');
+    const packPngBytes = Buffer.from(await packOgRes.arrayBuffer());
+    expect(packPngBytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+
+    const pubCatalogRes = await app.request(
+      'https://winget.zktww.cn/api/packages?publisher=Git&limit=6'
+    );
+    expect(pubCatalogRes.status).toBe(200);
+    const pubCatalogJson = (await pubCatalogRes.json()) as {
+      items: Array<{ publisher: string }>;
+      total: number;
+    };
+    expect(pubCatalogJson.total).toBeGreaterThan(0);
+    expect(pubCatalogJson.items.every((i) => i.publisher.toLowerCase() === 'git')).toBe(true);
+
     const imported = parseWingetImportText(
       JSON.stringify({
         Sources: [
