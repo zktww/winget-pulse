@@ -233,4 +233,13 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
     expect(normalizeIconBasePackageId('GitHub.cli')).toBe('GitHub.cli');
     expect(normalizeIconBasePackageId('GoLang.Go')).toBe('GoLang.Go');
   });
+
+  it('returns 200 1x1 fallback GIF instead of 404 on missing package icons to keep browser console clean for Lighthouse', async () => {
+    const missingIconRes = await app.request(
+      'https://winget.zktww.cn/icon/NonExistent.Publisher.NoSuchPackage123'
+    );
+    expect(missingIconRes.status).toBe(200);
+    expect(missingIconRes.headers.get('content-type')).toBe('image/gif');
+    expect(missingIconRes.headers.get('x-icon-status')).toBe('fallback');
+  });
 });

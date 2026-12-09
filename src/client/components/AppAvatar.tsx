@@ -92,7 +92,14 @@ export function AppAvatar({
             alt=""
             loading="lazy"
             decoding="async"
-            onLoad={() => setStatus('loaded')}
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.naturalWidth <= 1 && img.naturalHeight <= 1) {
+                setStatus('error');
+              } else {
+                setStatus('loaded');
+              }
+            }}
             onError={() => setStatus('error')}
             className="w-full h-full object-contain rounded-[4px]"
           />

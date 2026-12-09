@@ -532,15 +532,23 @@ function handlePackPs1(reqUrl: string): Response {
 app.get('/api/pack.ps1', (c) => handlePackPs1(c.req.url));
 app.get('/pack.ps1', (c) => handlePackPs1(c.req.url));
 
+const EMPTY_1X1_GIF = Uint8Array.from(
+  Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+);
+
 async function handlePackageIcon(rawParam: string): Promise<Response> {
   const pkgId = decodeURIComponent(rawParam);
   const icon = await resolvePackageIcon(pkgId);
   if (!icon) {
-    return new Response(null, {
-      status: 404,
+    // Return 200 OK 1x1 transparent pixel instead of 404 so browsers & Lighthouse never log
+    // "Failed to load resource: 404" console errors; AppAvatar detects naturalWidth <= 1 and keeps monogram.
+    return new Response(EMPTY_1X1_GIF, {
+      status: 200,
       headers: {
+        'Content-Type': 'image/gif',
+        'X-Icon-Status': 'fallback',
         'CDN-Cache-Control': 'public, s-maxage=21600, stale-while-revalidate=86400',
-        'Cache-Control': 'public, max-age=3600'
+        'Cache-Control': 'public, max-age=3600, stale-while-revalidate=86400'
       }
     });
   }
