@@ -8,6 +8,7 @@ import {
 import { classifyBadgeEmbedRequest } from './badge-telemetry';
 import { normalizeIconBasePackageId } from './icon-service';
 import { renderPrBadgeSvg } from './svg-cards';
+import { generatePackScript } from '../shared/packParser';
 import { app } from './app';
 import type { InflightPrItem } from '../shared/types';
 
@@ -241,5 +242,19 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
     expect(missingIconRes.status).toBe(200);
     expect(missingIconRes.headers.get('content-type')).toBe('image/gif');
     expect(missingIconRes.headers.get('x-icon-status')).toBe('fallback');
+  });
+
+  it('clearly warns about DSC declarative install-if-missing semantics in upgrade mode while PS1/CMD emit strict winget upgrade', () => {
+    const ps1Upg = generatePackScript(['Git.Git'], 'ps1', true, undefined, {
+      actionMode: 'upgrade'
+    });
+    expect(ps1Upg.code).toContain('winget upgrade -e --id $pkg');
+    expect(ps1Upg.code).not.toContain('winget install');
+
+    const dscUpg = generatePackScript(['Git.Git'], 'dsc', true, undefined, {
+      actionMode: 'upgrade'
+    });
+    expect(dscUpg.code).toContain('missing packages WILL be installed');
+    expect(dscUpg.usageHintZh).toContain('DSC 缺失时也会安装软件');
   });
 });

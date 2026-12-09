@@ -39,8 +39,10 @@ export function PackPageView({
 }: PackPageViewProps) {
   const activeIds = urlIds.length > 0 ? urlIds : selectedPack;
   const [resolved, setResolved] = useState<PackageSummary[]>([]);
-  const [format, setFormat] = useState<PackExportFormat>('dsc');
   const [actionMode, setActionMode] = useState<PackActionMode>(urlMode || 'install');
+  const [format, setFormat] = useState<PackExportFormat>(() =>
+    urlMode === 'upgrade' ? 'ps1' : 'dsc'
+  );
   const [packTitle, setPackTitle] = useState<string>(urlTitle || '');
   const [silent, setSilent] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
@@ -83,7 +85,11 @@ export function PackPageView({
   }, [urlTitle]);
 
   useEffect(() => {
-    setActionMode(urlMode || 'install');
+    const nextMode = urlMode || 'install';
+    setActionMode(nextMode);
+    if (nextMode === 'upgrade') {
+      setFormat((prev) => (prev === 'dsc' ? 'ps1' : prev));
+    }
   }, [urlMode]);
 
   // Mirror custom pack title & install/upgrade mode to URL so share links preserve both
@@ -480,7 +486,9 @@ export function PackPageView({
               >
                 <button
                   type="button"
-                  onClick={() => setActionMode('install')}
+                  onClick={() => {
+                    setActionMode('install');
+                  }}
                   className="px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors"
                   style={{
                     background: actionMode === 'install' ? 'var(--brand)' : 'transparent',
@@ -491,7 +499,10 @@ export function PackPageView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActionMode('upgrade')}
+                  onClick={() => {
+                    setActionMode('upgrade');
+                    setFormat((prev) => (prev === 'dsc' ? 'ps1' : prev));
+                  }}
                   className="px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors"
                   style={{
                     background: actionMode === 'upgrade' ? 'var(--brand)' : 'transparent',
@@ -540,9 +551,13 @@ export function PackPageView({
                   locale={locale}
                   onCopied={() =>
                     onToast(
-                      locale === 'zh'
-                        ? '已复制一行直装命令，在 PowerShell 粘贴回车即可'
-                        : 'PowerShell one-liner copied'
+                      actionMode === 'upgrade'
+                        ? locale === 'zh'
+                          ? '已复制一行批量升级命令（仅升级本机已装软件）'
+                          : 'PowerShell upgrade one-liner copied'
+                        : locale === 'zh'
+                          ? '已复制一行直装命令，在 PowerShell 粘贴回车即可'
+                          : 'PowerShell one-liner copied'
                     )
                   }
                   className="h-7 px-3 rounded-lg text-[11.5px] font-semibold text-white bg-[#155CE8] hover:bg-[#318EFD] shrink-0"
@@ -552,15 +567,25 @@ export function PackPageView({
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
-                className="inline-flex p-1 rounded-xl gap-1 text-[12px]"
+                className="inline-flex flex-wrap p-1 rounded-xl gap-1 text-[12px]"
                 style={{ background: 'var(--s0)' }}
               >
-                {(
-                  [
-                    ['dsc', 'WinGet DSC (.winget)'],
-                    ['ps1', 'PowerShell (.ps1)'],
-                    ['cmd', 'CMD (.bat)']
-                  ] as const
+                {(actionMode === 'upgrade'
+                  ? ([
+                      ['ps1', 'PowerShell (.ps1)'],
+                      ['cmd', 'CMD (.bat)'],
+                      [
+                        'dsc',
+                        locale === 'zh'
+                          ? 'WinGet DSC（缺失时会安装）'
+                          : 'WinGet DSC (installs if missing)'
+                      ]
+                    ] as const)
+                  : ([
+                      ['dsc', 'WinGet DSC (.winget)'],
+                      ['ps1', 'PowerShell (.ps1)'],
+                      ['cmd', 'CMD (.bat)']
+                    ] as const)
                 ).map(([key, label]) => (
                   <button
                     key={key}
@@ -589,6 +614,15 @@ export function PackPageView({
                 </label>
               ) : null}
             </div>
+
+            {actionMode === 'upgrade' && format === 'dsc' ? (
+              <div className="rounded-2xl px-4 py-3 text-[12.5px] leading-relaxed tint-warn">
+                ⚠️{' '}
+                {locale === 'zh'
+                  ? '注意：微软官方 Microsoft.WinGet.DSC 为声明式期望状态（Ensure: Present + useLatest: true），本机尚未安装的软件也会被自动安装。若只需更新本机已装软件，请切换为 PowerShell (.ps1)、CMD (.bat) 或使用上方一行命令（均调用 winget upgrade）。'
+                  : 'Note: Microsoft.WinGet.DSC enforces declarative desired state (Ensure: Present + useLatest: true), so missing packages will also be installed. Use PowerShell (.ps1), CMD (.bat), or the one-liner above for strict winget upgrade.'}
+              </div>
+            ) : null}
 
             {generated ? (
               <>

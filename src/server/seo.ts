@@ -634,8 +634,8 @@ export async function renderSeoHtml(
           ? `${actionLabelEn} (${ids.length} Apps) — .winget DSC & PowerShell | WinGet Pulse`
           : `Windows ${actionLabelZh} (${ids.length} 款软件) | WinGet Pulse`;
       description = isEn
-        ? `Shareable Windows ${isUpgradePack ? 'upgrade' : 'install'} pack${customPackTitle ? ` "${customPackTitle}"` : ''} with ${sample}${ids.length > 4 ? ' and more' : ''}. Run via irm | iex or .winget DSC.`
-        : `${customPackTitle ? `「${customPackTitle}」：` : ''}包含 ${sample}${ids.length > 4 ? ' 等' : ''} 共 ${ids.length} 款软件的${actionLabelZh}，支持一行 PowerShell 直装/升级与 .winget DSC 导出。`;
+        ? `Shareable Windows ${isUpgradePack ? 'upgrade' : 'install'} pack${customPackTitle ? ` "${customPackTitle}"` : ''} with ${sample}${ids.length > 4 ? ' and more' : ''}. ${isUpgradePack ? 'Upgrade installed apps via PowerShell (winget upgrade) or irm | iex.' : 'Run via irm | iex or .winget DSC.'}`
+        : `${customPackTitle ? `「${customPackTitle}」：` : ''}包含 ${sample}${ids.length > 4 ? ' 等' : ''} 共 ${ids.length} 款软件的${actionLabelZh}，${isUpgradePack ? '支持 PowerShell (.ps1) / BAT 仅升级已装软件（winget upgrade）及一行命令执行。' : '支持一行 PowerShell 直装与 .winget DSC 导出。'}`;
       const canonSp = new URLSearchParams({ ids: ids.join(',') });
       if (customPackTitle) canonSp.set('title', customPackTitle);
       if (isUpgradePack) canonSp.set('mode', 'upgrade');

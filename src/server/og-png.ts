@@ -372,7 +372,8 @@ export async function renderPackOgPng(opts: {
 
   const visibleChips = opts.ids.slice(0, 6);
   const extraCount = Math.max(0, count - visibleChips.length);
-  const cmdSample = `irm "https://winget.zktww.cn/pack.ps1?ids=${opts.ids.slice(0, 2).join(',')}${count > 2 ? ',...' : ''}" | iex`;
+  const modeSuffix = opts.isUpgrade ? '&mode=upgrade' : '';
+  const cmdSample = `irm "https://winget.zktww.cn/pack.ps1?ids=${opts.ids.slice(0, 2).join(',')}${count > 2 ? ',...' : ''}${modeSuffix}" | iex`;
 
   const fonts = await resolveFontsForText(`${heading} ${visibleChips.join(' ')}`);
 
