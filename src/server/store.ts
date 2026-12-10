@@ -2093,8 +2093,8 @@ export async function listCatalogPackages(opts: {
   if (command) {
     const safeCmdToken = command.replace(/["%_\\]/g, '');
     if (!safeCmdToken) return { items: [], total: 0 };
-    const clauses = ['commands_json LIKE ? COLLATE NOCASE'];
-    const sqlArgs: string[] = [`%"${safeCmdToken}"%`];
+    const clauses = ['(commands_json LIKE ? COLLATE NOCASE OR moniker = ? COLLATE NOCASE)'];
+    const sqlArgs: string[] = [`%"${safeCmdToken}"%`, safeCmdToken];
     if (category) {
       clauses.push('category = ?');
       sqlArgs.push(category);
@@ -2116,9 +2116,9 @@ export async function listCatalogPackages(opts: {
     const matched = candidateRows
       .map((r) => mapPackageRow(r, prByPkg.get(r.id) ?? null))
       .filter((pkg) => {
-        const hasExactCmd = pkg.commands.some(
-          (c) => c.replace(/\.exe$/i, '').toLowerCase() === targetLower
-        );
+        const hasExactCmd =
+          pkg.commands.some((c) => c.replace(/\.exe$/i, '').toLowerCase() === targetLower) ||
+          (pkg.moniker ?? '').replace(/\.exe$/i, '').toLowerCase() === targetLower;
         if (!hasExactCmd) return false;
         if (!qLower) return true;
         return (

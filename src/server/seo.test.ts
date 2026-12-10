@@ -199,15 +199,23 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     const cmdRes = await app.request('https://winget.zktww.cn/api/packages?command=git&limit=10');
     expect(cmdRes.status).toBe(200);
     const cmdJson = (await cmdRes.json()) as {
-      items: Array<{ id: string; commands: string[] }>;
+      items: Array<{ id: string; moniker: string | null; commands: string[] }>;
       total: number;
     };
     expect(cmdJson.total).toBeGreaterThan(0);
     expect(
-      cmdJson.items.every((pkg) =>
-        pkg.commands.some((c) => c.replace(/\.exe$/i, '').toLowerCase() === 'git')
+      cmdJson.items.every(
+        (pkg) =>
+          pkg.commands.some((c) => c.replace(/\.exe$/i, '').toLowerCase() === 'git') ||
+          (pkg.moniker ?? '').toLowerCase() === 'git'
       )
     ).toBe(true);
+
+    // Portable CLI aliases stored in moniker (like ripgrep -> rg) also resolve via ?command=rg
+    const rgRes = await app.request('https://winget.zktww.cn/api/packages?command=rg&limit=10');
+    expect(rgRes.status).toBe(200);
+    const rgJson = (await rgRes.json()) as { items: Array<{ id: string }>; total: number };
+    expect(rgJson.items.some((i) => i.id.startsWith('BurntSushi.ripgrep'))).toBe(true);
 
     // Every curated scenario pack must have a dedicated SEO canonical URL & valid catalog package IDs
     const aiPackSeo = await renderSeoHtml('/pack', new URLSearchParams('preset=ai-local'));
