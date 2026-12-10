@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ManifestInstallerItem, PackageDetailResponse } from '../../shared/types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  ManifestInstallerItem,
+  ManifestMetadata,
+  PackageDetailResponse,
+  PackageVersionsResponse
+} from '../../shared/types';
 import {
   categoryLabel,
   formatDuration,
@@ -9,6 +14,7 @@ import {
 } from '../i18n';
 import { AppAvatar } from '../components/AppAvatar';
 import { CopyButton } from '../components/CopyButton';
+import { MaintainerAutomationCard } from '../components/MaintainerAutomationCard';
 import { SpaLink } from '../components/SpaLink';
 import { InflightStatusPill } from '../components/StatusPill';
 import type { RouteState } from '../lib/router';
@@ -36,6 +42,20 @@ export function PackageDetailView({
   const [loadError, setLoadError] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
 
+  // Lazy historical version switcher state (0 GitHub API calls on initial page load / crawler visits)
+  const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
+  const [versionList, setVersionList] = useState<string[] | null>(null);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionPickerOpen, setVersionPickerOpen] = useState(false);
+  const [versionFilter, setVersionFilter] = useState('');
+  const [historicalManifest, setHistoricalManifest] = useState<ManifestMetadata | null>(null);
+  const [historicalLoading, setHistoricalLoading] = useState(false);
+  const versionPickerRef = useRef<HTMLDivElement | null>(null);
+
+  // Badge style & Release Notes expansion
+  const [badgeStyle, setBadgeStyle] = useState<'flat' | 'flat-square'>('flat');
+  const [notesExpanded, setNotesExpanded] = useState(false);
+
   const triggerRetry = useCallback(() => {
     setReloadNonce((n) => n + 1);
   }, []);
@@ -52,6 +72,14 @@ export function PackageDetailView({
     setLoading(true);
     setNotFound(false);
     setLoadError(false);
+    setSelectedVersion(null);
+    setVersionList(null);
+    setVersionsLoading(false);
+    setVersionPickerOpen(false);
+    setVersionFilter('');
+    setHistoricalManifest(null);
+    setHistoricalLoading(false);
+    setNotesExpanded(false);
 
     (async () => {
       try {
@@ -92,6 +120,75 @@ export function PackageDetailView({
       cancelled = true;
     };
   }, [packageId, reloadNonce]);
+
+  // Close version picker popover on outside click
+  useEffect(() => {
+    if (!versionPickerOpen) return;
+    const onDocMouseDown = (ev: MouseEvent) => {
+      if (
+        versionPickerRef.current &&
+        ev.target instanceof Node &&
+        !versionPickerRef.current.contains(ev.target)
+      ) {
+        setVersionPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    return () => document.removeEventListener('mousedown', onDocMouseDown);
+  }, [versionPickerOpen]);
+
+  // Fetch version-specific YAML manifest (0 GitHub API quota via raw.githubusercontent.com) when older version chosen
+  useEffect(() => {
+    const latest = data?.package.latestVersion ?? null;
+    if (!data || !selectedVersion || selectedVersion === latest) {
+      setHistoricalManifest(null);
+      setHistoricalLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setHistoricalLoading(true);
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/packages/${encodeURIComponent(data.package.id)}/manifest?version=${encodeURIComponent(selectedVersion)}`
+        );
+        if (!res.ok) throw new Error('Historical manifest fetch failed');
+        const json = (await res.json()) as { manifest: ManifestMetadata };
+        if (!cancelled) setHistoricalManifest(json.manifest ?? null);
+      } catch {
+        if (!cancelled) setHistoricalManifest(null);
+      } finally {
+        if (!cancelled) setHistoricalLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [data, selectedVersion]);
+
+  const handleToggleVersionPicker = useCallback(async () => {
+    const nextOpen = !versionPickerOpen;
+    setVersionPickerOpen(nextOpen);
+    if (!nextOpen || versionList !== null || versionsLoading || !data?.package.latestVersion) {
+      return;
+    }
+    setVersionsLoading(true);
+    try {
+      const res = await fetch(
+        `/api/packages/${encodeURIComponent(data.package.id)}/versions`
+      );
+      if (res.ok) {
+        const json = (await res.json()) as PackageVersionsResponse;
+        setVersionList(json.versions);
+      } else {
+        setVersionList(data.package.latestVersion ? [data.package.latestVersion] : []);
+      }
+    } catch {
+      setVersionList(data.package.latestVersion ? [data.package.latestVersion] : []);
+    } finally {
+      setVersionsLoading(false);
+    }
+  }, [versionPickerOpen, versionList, versionsLoading, data]);
 
   const avgWaitMinutes = useMemo(() => {
     if (!data || data.recentMergedPrs.length === 0) return null;
@@ -197,12 +294,39 @@ export function PackageDetailView({
   const { package: pkg, manifest, inflightPrs, recentMergedPrs, relatedPackages } = data;
   const activePr = inflightPrs[0] ?? null;
   const inPack = selectedPackSet.has(pkg.id);
+
+  const isHistorical = Boolean(
+    selectedVersion && pkg.latestVersion && selectedVersion !== pkg.latestVersion
+  );
+  const activeVersion = selectedVersion ?? pkg.latestVersion;
+  const activeManifest = isHistorical ? (historicalManifest ?? manifest) : manifest;
+
+  // Fallback candidate versions before lazy API loads (from latestVersion + recentMergedPrs)
+  const mergedCandidateVersions = Array.from(
+    new Set(
+      [
+        pkg.latestVersion,
+        ...(versionList ?? []),
+        ...recentMergedPrs.map((m) => m.targetVersion)
+      ].filter((v): v is string => Boolean(v))
+    )
+  );
+  const filteredVersions = versionFilter.trim()
+    ? mergedCandidateVersions.filter((v) =>
+        v.toLowerCase().includes(versionFilter.trim().toLowerCase())
+      )
+    : mergedCandidateVersions;
+
   const installCmd = (() => {
     if (!pkg.latestVersion && activePr) {
       return `gh pr checkout ${activePr.prNumber} -R microsoft/winget-pkgs`;
     }
-    const sub = optUpgrade ? 'upgrade' : 'install';
+    const sub = optUpgrade && !isHistorical ? 'upgrade' : 'install';
     const args = ['-e', '--id', pkg.id];
+    if (isHistorical && selectedVersion) {
+      const safeVer = /\s/.test(selectedVersion) ? `"${selectedVersion}"` : selectedVersion;
+      args.push('-v', safeVer);
+    }
     if (optUserScope) args.push('--scope', 'user');
     if (optSilent) {
       args.push('--silent', '--accept-package-agreements', '--accept-source-agreements');
@@ -213,22 +337,142 @@ export function PackageDetailView({
     return `winget ${sub} ${args.join(' ')}`;
   })();
 
+  const badgeStyleQs = badgeStyle === 'flat-square' ? '?style=flat-square' : '';
   const pkgUrl = `https://winget.zktww.cn/p/${encodeURIComponent(pkg.id)}`;
-  const pkgBadgeUrl = `https://winget.zktww.cn/badge/pkg/${encodeURIComponent(pkg.id)}.svg`;
+  const pkgBadgeUrl = `https://winget.zktww.cn/badge/pkg/${encodeURIComponent(pkg.id)}.svg${badgeStyleQs}`;
+  const pkgBadgePreviewSrc = `/badge/pkg/${encodeURIComponent(pkg.id)}.svg${badgeStyleQs}`;
   const pkgBadgeMd = `[![WinGet](${pkgBadgeUrl})](${pkgUrl})`;
-  const pkgBadgeHtml = `<a href="${pkgUrl}"><img src="${pkgBadgeUrl}" alt="WinGet ${pkg.id}" /></a>`;
+  const pkgBadgeHtml = `<a href="${pkgUrl}"><img src="${pkgBadgeUrl}" alt="WinGet ${pkg.id}" height="20" /></a>`;
+
+  const displayShortDescription =
+    locale === 'zh'
+      ? (activeManifest?.shortDescriptionZh ?? activeManifest?.shortDescription ?? null)
+      : (activeManifest?.shortDescription ?? activeManifest?.shortDescriptionZh ?? null);
+
+  const activeReleaseNotes =
+    locale === 'zh'
+      ? (activeManifest?.releaseNotesZh ?? activeManifest?.releaseNotes ?? null)
+      : (activeManifest?.releaseNotes ?? activeManifest?.releaseNotesZh ?? null);
+
+  // Merge SQLite commands2 + YAML Commands/PortableCommandAlias
+  const allCommands = (() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const raw of [...pkg.commands, ...(activeManifest?.commands ?? [])]) {
+      const clean = raw.trim().replace(/\.exe$/i, '');
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      list.push(clean);
+    }
+    return list;
+  })();
+
+  // Build Trust & Install Behavior Badges from YAML manifest
+  const trustBadges = (() => {
+    const badges: Array<{ key: string; label: string; tone: 'ok' | 'brand' | 'warn' | 'neutral' }> =
+      [];
+    if (!activeManifest) return badges;
+
+    const elev = (activeManifest.elevationRequirement ?? '').toLowerCase();
+    const scopes = activeManifest.scopes ?? [];
+    if (elev === 'elevationprohibited' || (scopes.includes('user') && elev !== 'elevationrequired')) {
+      badges.push({
+        key: 'user-scope',
+        label: locale === 'zh' ? '🟢 支持免管理员 (User Scope)' : '🟢 User Scope (No UAC)',
+        tone: 'ok'
+      });
+    } else if (elev === 'elevationrequired') {
+      badges.push({
+        key: 'uac-req',
+        label: locale === 'zh' ? '🛡️ 需管理员权限 (UAC)' : '🛡️ Admin UAC Required',
+        tone: 'warn'
+      });
+    } else if (elev === 'elevatesself') {
+      badges.push({
+        key: 'uac-self',
+        label: locale === 'zh' ? '🛡️ 安装器自行提权 (UAC)' : '🛡️ Self-Elevating (UAC)',
+        tone: 'neutral'
+      });
+    } else if (scopes.includes('machine')) {
+      badges.push({
+        key: 'machine-scope',
+        label: locale === 'zh' ? '💻 系统级安装 (Machine)' : '💻 Machine Scope',
+        tone: 'neutral'
+      });
+    }
+
+    const iType = (activeManifest.installerType ?? '').toUpperCase();
+    if (iType === 'PORTABLE' || iType === 'ZIP') {
+      badges.push({
+        key: 'portable',
+        label: locale === 'zh' ? '📦 绿色便携版 (Portable)' : '📦 Portable Binary',
+        tone: 'ok'
+      });
+    } else if (iType === 'MSIX' || iType === 'APPX') {
+      badges.push({
+        key: 'msix',
+        label: locale === 'zh' ? '📦 MSIX 沙盒打包' : '📦 MSIX Packaged',
+        tone: 'brand'
+      });
+    }
+
+    if (activeManifest.upgradeBehavior === 'uninstallPrevious') {
+      badges.push({
+        key: 'upgrade-uninstall',
+        label: locale === 'zh' ? '🔄 升级前先卸载旧版' : '🔄 Uninstalls previous on upgrade',
+        tone: 'neutral'
+      });
+    }
+
+    if (activeManifest.minimumOsVersion) {
+      badges.push({
+        key: 'min-os',
+        label: `Windows ≥ ${activeManifest.minimumOsVersion}`,
+        tone: 'neutral'
+      });
+    }
+
+    if (activeManifest.releaseDate) {
+      badges.push({
+        key: 'rel-date',
+        label:
+          locale === 'zh'
+            ? `📅 ${activeManifest.releaseDate} 发版`
+            : `📅 Released ${activeManifest.releaseDate}`,
+        tone: 'neutral'
+      });
+    }
+
+    if (
+      activeManifest.sampleInstallerUrl?.startsWith('https://') &&
+      activeManifest.sampleSha256
+    ) {
+      badges.push({
+        key: 'https-sha',
+        label:
+          locale === 'zh'
+            ? '🔒 官方 HTTPS 直链 + SHA256 校验'
+            : '🔒 Verified HTTPS + SHA256',
+        tone: 'ok'
+      });
+    }
+
+    return badges;
+  })();
 
   const cleanHost = (() => {
-    if (!manifest?.homepage) return null;
+    if (!activeManifest?.homepage) return null;
     try {
-      return new URL(manifest.homepage).hostname.replace(/^www\./, '');
+      return new URL(activeManifest.homepage).hostname.replace(/^www\./, '');
     } catch {
-      return manifest.homepage;
+      return activeManifest.homepage;
     }
   })();
 
-  const shaShort = manifest?.sampleSha256
-    ? `${manifest.sampleSha256.slice(0, 8)}…${manifest.sampleSha256.slice(-4)}`
+  const shaShort = activeManifest?.sampleSha256
+    ? `${activeManifest.sampleSha256.slice(0, 8)}…${activeManifest.sampleSha256.slice(-4)}`
     : '—';
 
   return (
@@ -285,30 +529,145 @@ export function PackageDetailView({
             </SpaLink>
             <span>·</span>
             <span className="mono">{pkg.id}</span>
-            {manifest?.license ? (
+            {activeManifest?.license ? (
               <>
                 <span>·</span>
-                <span>{manifest.license}</span>
+                <span>{activeManifest.license}</span>
               </>
             ) : null}
           </div>
 
-          {manifest?.shortDescription ? (
+          {displayShortDescription ? (
             <p className="mt-3 text-[14px] max-w-2xl leading-relaxed">
-              {manifest.shortDescription}
+              {displayShortDescription}
             </p>
           ) : null}
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
             {pkg.latestVersion ? (
-              <span className="px-2.5 py-1 rounded-full text-[12px] font-medium tint-ok">
-                ● {locale === 'zh' ? `线上正式版 v${pkg.latestVersion}` : `Published v${pkg.latestVersion}`}
-              </span>
+              <div ref={versionPickerRef} className="relative inline-block">
+                <button
+                  type="button"
+                  onClick={handleToggleVersionPicker}
+                  className={`px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer inline-flex items-center gap-1.5 transition-opacity hover:opacity-90 ${
+                    isHistorical ? 'tint-warn' : 'tint-ok'
+                  }`}
+                  title={
+                    locale === 'zh'
+                      ? '点击查看或切换历史版本（支持回滚旧版命令与直链下载）'
+                      : 'Click to switch historical versions'
+                  }
+                >
+                  <span>
+                    {isHistorical
+                      ? locale === 'zh'
+                        ? `🕒 历史版本 v${activeVersion}`
+                        : `🕒 Historical v${activeVersion}`
+                      : locale === 'zh'
+                        ? `● 线上正式版 v${pkg.latestVersion}`
+                        : `● Published v${pkg.latestVersion}`}
+                  </span>
+                  <span className="opacity-75 text-[11px]">
+                    {locale === 'zh' ? '切换版本 ▾' : 'Versions ▾'}
+                  </span>
+                </button>
+
+                {versionPickerOpen ? (
+                  <div
+                    className="absolute left-0 mt-2 w-64 rounded-2xl p-2.5 z-30 shadow-xl space-y-2"
+                    style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+                  >
+                    <div className="flex items-center justify-between px-1 text-[11.5px]">
+                      <span className="font-semibold">
+                        {locale === 'zh' ? '选择版本（安装命令与直链同步）' : 'Select Version'}
+                      </span>
+                      {versionsLoading ? (
+                        <span className="mono text-[11px]" style={{ color: 'var(--brand)' }}>
+                          {locale === 'zh' ? '拉取中…' : 'Loading…'}
+                        </span>
+                      ) : (
+                        <span className="mono text-[11px]" style={{ color: 'var(--muted)' }}>
+                          {mergedCandidateVersions.length}
+                        </span>
+                      )}
+                    </div>
+
+                    {mergedCandidateVersions.length > 6 ? (
+                      <input
+                        value={versionFilter}
+                        onChange={(e) => setVersionFilter(e.target.value)}
+                        placeholder={locale === 'zh' ? '筛选版本号…' : 'Filter versions…'}
+                        className="w-full h-7 px-2.5 rounded-lg mono text-[12px] outline-none"
+                        style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}
+                      />
+                    ) : null}
+
+                    <div className="max-h-56 overflow-y-auto space-y-0.5 pr-0.5">
+                      {filteredVersions.map((ver) => {
+                        const isLatest = ver === pkg.latestVersion;
+                        const isSelected = ver === activeVersion;
+                        return (
+                          <button
+                            key={ver}
+                            type="button"
+                            onClick={() => {
+                              setSelectedVersion(isLatest ? null : ver);
+                              setVersionPickerOpen(false);
+                              if (!isLatest) {
+                                onToast(
+                                  locale === 'zh'
+                                    ? `已切换至历史版本 v${ver}，安装命令与直链已同步更新`
+                                    : `Switched to v${ver}`
+                                );
+                              }
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] mono flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                            style={{
+                              background: isSelected ? 'var(--brand)' : 'transparent',
+                              color: isSelected ? '#FFFFFF' : 'var(--ink)'
+                            }}
+                          >
+                            <span className="truncate">v{ver}</span>
+                            {isLatest ? (
+                              <span
+                                className="text-[10.5px] px-1.5 py-0.5 rounded font-sans shrink-0"
+                                style={{
+                                  background: isSelected
+                                    ? 'rgba(255,255,255,0.2)'
+                                    : 'var(--s1)',
+                                  color: isSelected ? '#FFFFFF' : 'var(--ok)'
+                                }}
+                              >
+                                {locale === 'zh' ? '最新' : 'latest'}
+                              </span>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                      {!versionsLoading && filteredVersions.length === 0 ? (
+                        <div className="py-3 text-center text-[12px]" style={{ color: 'var(--muted)' }}>
+                          {locale === 'zh' ? '无匹配版本号' : 'No matching version'}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
             ) : (
               <span className="px-2.5 py-1 rounded-full text-[12px] font-medium tint-warn">
                 🌱 {locale === 'zh' ? '新包待收录' : 'New package pending'}
               </span>
             )}
+
+            {isHistorical && pkg.latestVersion ? (
+              <button
+                type="button"
+                onClick={() => setSelectedVersion(null)}
+                className="px-2.5 py-1 rounded-full text-[12px] font-semibold cursor-pointer tint-brand"
+              >
+                ↩ {locale === 'zh' ? `切回最新版 v${pkg.latestVersion}` : `Back to latest v${pkg.latestVersion}`}
+              </button>
+            ) : null}
 
             {activePr ? (
               <SpaLink
@@ -411,41 +770,47 @@ export function PackageDetailView({
                 active: optSilent,
                 toggle: () => setOptSilent((v) => !v),
                 zh: '⚡ 静默安装 (--silent)',
-                en: '⚡ Silent (--silent)'
+                en: '⚡ Silent (--silent)',
+                hidden: false
               },
               {
                 active: optUserScope,
                 toggle: () => setOptUserScope((v) => !v),
                 zh: '👤 免管理员 (--scope user)',
-                en: '👤 User Scope (--scope user)'
+                en: '👤 User Scope (--scope user)',
+                hidden: false
               },
               {
                 active: optCustomDir,
                 toggle: () => setOptCustomDir((v) => !v),
                 zh: '📁 自定义路径 (--location)',
-                en: '📁 Custom Path (--location)'
+                en: '📁 Custom Path (--location)',
+                hidden: false
               },
               {
-                active: optUpgrade,
+                active: optUpgrade && !isHistorical,
                 toggle: () => setOptUpgrade((v) => !v),
                 zh: '🔄 仅升级 (upgrade)',
-                en: '🔄 Upgrade Only'
+                en: '🔄 Upgrade Only',
+                hidden: isHistorical
               }
             ] as const
-          ).map((pill) => (
-            <button
-              key={pill.en}
-              type="button"
-              onClick={pill.toggle}
-              className="px-2.5 py-1 rounded-full cursor-pointer transition-colors font-medium"
-              style={{
-                background: pill.active ? 'var(--brand)' : 'var(--s1)',
-                color: pill.active ? '#FFFFFF' : 'var(--ink)'
-              }}
-            >
-              {locale === 'zh' ? pill.zh : pill.en}
-            </button>
-          ))}
+          )
+            .filter((p) => !p.hidden)
+            .map((pill) => (
+              <button
+                key={pill.en}
+                type="button"
+                onClick={pill.toggle}
+                className="px-2.5 py-1 rounded-full cursor-pointer transition-colors font-medium"
+                style={{
+                  background: pill.active ? 'var(--brand)' : 'var(--s1)',
+                  color: pill.active ? '#FFFFFF' : 'var(--ink)'
+                }}
+              >
+                {locale === 'zh' ? pill.zh : pill.en}
+              </button>
+            ))}
 
           {optCustomDir ? (
             <input
@@ -467,7 +832,7 @@ export function PackageDetailView({
             {locale === 'zh' ? '安装器类型' : 'Installer'}
           </div>
           <div className="mt-1 font-semibold mono uppercase text-[14px]">
-            {manifest?.installerType ?? (pkg.latestVersion ? 'WinGet' : 'Pending')}
+            {activeManifest?.installerType ?? (pkg.latestVersion ? 'WinGet' : 'Pending')}
           </div>
         </div>
 
@@ -476,8 +841,8 @@ export function PackageDetailView({
             {locale === 'zh' ? '支持架构' : 'Architectures'}
           </div>
           <div className="mt-1 font-semibold mono text-[14px] truncate">
-            {manifest?.architectures && manifest.architectures.length > 0
-              ? manifest.architectures.join(' · ')
+            {activeManifest?.architectures && activeManifest.architectures.length > 0
+              ? activeManifest.architectures.join(' · ')
               : 'x64'}
           </div>
         </div>
@@ -486,9 +851,9 @@ export function PackageDetailView({
           <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
             {locale === 'zh' ? '软件官网' : 'Homepage'}
           </div>
-          {manifest?.homepage && cleanHost ? (
+          {activeManifest?.homepage && cleanHost ? (
             <a
-              href={manifest.homepage}
+              href={activeManifest.homepage}
               target="_blank"
               rel="noreferrer"
               className="mt-1 font-semibold text-[14px] block truncate hover:underline"
@@ -506,37 +871,118 @@ export function PackageDetailView({
         <div className="rounded-2xl p-4" style={{ background: 'var(--s1)' }}>
           <div className="flex items-center justify-between">
             <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
-              SHA256
+              SHA256 {isHistorical ? `(v${activeVersion})` : ''}
             </span>
-            {manifest?.sampleSha256 ? (
+            {activeManifest?.sampleSha256 ? (
               <CopyButton
-                text={manifest.sampleSha256}
+                text={activeManifest.sampleSha256}
                 label={locale === 'zh' ? '复制' : 'Copy'}
                 locale={locale}
                 className="text-[11px] font-medium text-[var(--brand)] hover:underline"
               />
             ) : null}
           </div>
-          <div className="mt-1 font-semibold mono text-[13px] truncate" title={manifest?.sampleSha256 ?? ''}>
-            {shaShort}
+          <div className="mt-1 font-semibold mono text-[13px] truncate" title={activeManifest?.sampleSha256 ?? ''}>
+            {historicalLoading ? (locale === 'zh' ? '加载中…' : 'Loading…') : shaShort}
           </div>
         </div>
       </div>
 
+      {/* Install Behavior, Trust Signals, CLI Commands & Dependencies Card */}
+      {trustBadges.length > 0 ||
+      allCommands.length > 0 ||
+      (activeManifest?.packageDependencies?.length ?? 0) > 0 ? (
+        <div className="mt-4 rounded-2xl p-4 sm:p-5 space-y-3.5" style={{ background: 'var(--s1)' }}>
+          {trustBadges.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <span className="font-semibold mr-0.5" style={{ color: 'var(--muted)' }}>
+                {locale === 'zh' ? '安装画像：' : 'Install Profile:'}
+              </span>
+              {trustBadges.map((b) => (
+                <span
+                  key={b.key}
+                  className={`px-2.5 py-1 rounded-lg font-medium ${
+                    b.tone === 'ok'
+                      ? 'tint-ok'
+                      : b.tone === 'brand'
+                        ? 'tint-brand'
+                        : b.tone === 'warn'
+                          ? 'tint-warn'
+                          : ''
+                  }`}
+                  style={
+                    b.tone === 'neutral'
+                      ? { background: 'var(--s0)', color: 'var(--ink)' }
+                      : undefined
+                  }
+                >
+                  {b.label}
+                </span>
+              ))}
+            </div>
+          ) : null}
+
+          {allCommands.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+              <span className="font-semibold mr-1" style={{ color: 'var(--muted)' }}>
+                {locale === 'zh' ? '提供终端命令：' : 'Provides CLI Commands:'}
+              </span>
+              {allCommands.map((cmd) => (
+                <SpaLink
+                  key={`cli-${cmd}`}
+                  to={{ name: 'packages', command: cmd }}
+                  locale={locale}
+                  onNavigate={onNavigate}
+                  title={
+                    locale === 'zh'
+                      ? `查看提供 ${cmd} 命令的全部软件包`
+                      : `Browse packages providing "${cmd}"`
+                  }
+                  className="px-2.5 py-1 rounded-lg mono text-[11.5px] font-semibold tint-brand cursor-pointer hover:opacity-90"
+                >
+                  &gt;_ {cmd}
+                </SpaLink>
+              ))}
+            </div>
+          ) : null}
+
+          {activeManifest?.packageDependencies && activeManifest.packageDependencies.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+              <span className="font-semibold mr-1" style={{ color: 'var(--muted)' }}>
+                {locale === 'zh' ? '依赖前置组件：' : 'Dependencies:'}
+              </span>
+              {activeManifest.packageDependencies.map((dep) => (
+                <SpaLink
+                  key={dep.packageId}
+                  to={{ name: 'package', id: dep.packageId }}
+                  locale={locale}
+                  onNavigate={onNavigate}
+                  className="px-2.5 py-1 rounded-lg mono text-[11.5px] cursor-pointer hover:underline"
+                  style={{ background: 'var(--s0)', color: 'var(--brand)' }}
+                >
+                  🔗 {dep.packageId}
+                  {dep.minimumVersion ? ` (≥${dep.minimumVersion})` : ''}
+                </SpaLink>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Official Direct Installer Downloads & Multi-Arch SHA256 Table */}
       {(() => {
         const installerRows: ManifestInstallerItem[] =
-          manifest?.installers && manifest.installers.length > 0
-            ? manifest.installers
-            : manifest?.sampleInstallerUrl
+          activeManifest?.installers && activeManifest.installers.length > 0
+            ? activeManifest.installers
+            : activeManifest?.sampleInstallerUrl
               ? [
                   {
-                    architecture: manifest.architectures?.[0] ?? 'x64',
-                    installerType: manifest.installerType,
+                    architecture: activeManifest.architectures?.[0] ?? 'x64',
+                    installerType: activeManifest.installerType,
                     scope: null,
                     installerLocale: null,
-                    installerUrl: manifest.sampleInstallerUrl,
-                    installerSha256: manifest.sampleSha256
+                    installerUrl: activeManifest.sampleInstallerUrl,
+                    installerSha256: activeManifest.sampleSha256
                   }
                 ]
               : [];
@@ -559,15 +1005,20 @@ export function PackageDetailView({
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 className="text-[15px] font-semibold">
                 {locale === 'zh' ? '官方原版安装包直链下载' : 'Official Direct Installer Downloads'}
+                {activeVersion ? (
+                  <span className="mono text-[12.5px] ml-2 px-2 py-0.5 rounded-md tint-brand">
+                    v{activeVersion}
+                  </span>
+                ) : null}
                 <span className="text-[12px] font-normal ml-2" style={{ color: 'var(--muted)' }}>
                   {locale === 'zh'
                     ? '源自微软 winget-pkgs 清单校验直链，免客户端直接下载'
                     : 'Verified upstream vendor URLs & SHA256 from winget-pkgs'}
                 </span>
               </h2>
-              {manifest?.manifestPath ? (
+              {activeManifest?.manifestPath ? (
                 <a
-                  href={`https://github.com/microsoft/winget-pkgs/tree/master/${manifest.manifestPath}`}
+                  href={`https://github.com/microsoft/winget-pkgs/tree/master/${activeManifest.manifestPath}`}
                   target="_blank"
                   rel="noreferrer"
                   className="text-[12px] font-medium hover:underline"
@@ -578,7 +1029,12 @@ export function PackageDetailView({
               ) : null}
             </div>
 
-            <div className="rounded-2xl overflow-hidden divide-y divide-[var(--line)]" style={{ background: 'var(--s1)' }}>
+            <div
+              className={`rounded-2xl overflow-hidden divide-y divide-[var(--line)] ${
+                historicalLoading ? 'opacity-60 transition-opacity' : ''
+              }`}
+              style={{ background: 'var(--s1)' }}
+            >
               {installerRows.map((inst) => {
                 const { host, fileName } = parseDownloadMeta(inst.installerUrl);
                 const shortHash = inst.installerSha256
@@ -701,6 +1157,55 @@ export function PackageDetailView({
         </div>
       ) : null}
 
+      {/* Inline Release Notes (if present in YAML manifest) */}
+      {activeReleaseNotes ? (
+        <div className="mt-8 rounded-2xl p-5 space-y-2.5" style={{ background: 'var(--s1)' }}>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-[14px] font-semibold">
+              📝{' '}
+              {locale === 'zh'
+                ? `版本更新说明 ${activeVersion ? `(v${activeVersion})` : ''}`
+                : `Release Notes ${activeVersion ? `(v${activeVersion})` : ''}`}
+            </h2>
+            {activeManifest?.releaseNotesUrl ? (
+              <a
+                href={activeManifest.releaseNotesUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-[12px] font-medium hover:underline"
+                style={{ color: 'var(--brand)' }}
+              >
+                {locale === 'zh' ? '官方完整更新日志 ↗' : 'Full Changelog ↗'}
+              </a>
+            ) : null}
+          </div>
+          <pre
+            className={`text-[12.5px] whitespace-pre-wrap font-sans leading-relaxed ${
+              !notesExpanded && activeReleaseNotes.length > 360 ? 'line-clamp-5' : ''
+            }`}
+            style={{ color: 'var(--ink)' }}
+          >
+            {activeReleaseNotes}
+          </pre>
+          {activeReleaseNotes.length > 360 ? (
+            <button
+              type="button"
+              onClick={() => setNotesExpanded((v) => !v)}
+              className="text-[12px] font-semibold cursor-pointer hover:underline"
+              style={{ color: 'var(--brand)' }}
+            >
+              {notesExpanded
+                ? locale === 'zh'
+                  ? '收起更新说明 ▴'
+                  : 'Show less ▴'
+                : locale === 'zh'
+                  ? '展开完整更新说明 ▾'
+                  : 'Read full release notes ▾'}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Version Timeline */}
       <div className="mt-9 sm:mt-10">
         <div className="flex items-center justify-between gap-2 mb-4">
@@ -710,9 +1215,9 @@ export function PackageDetailView({
               {locale === 'zh' ? '提交 → 合并上线耗时' : 'PR Submit → Merge Wait'}
             </span>
           </h2>
-          {manifest?.releaseNotesUrl ? (
+          {activeManifest?.releaseNotesUrl && !activeReleaseNotes ? (
             <a
-              href={manifest.releaseNotesUrl}
+              href={activeManifest.releaseNotesUrl}
               target="_blank"
               rel="noreferrer"
               className="text-[12px] font-medium hover:underline"
@@ -766,15 +1271,15 @@ export function PackageDetailView({
             <span>
               {pkg.latestVersion
                 ? locale === 'zh'
-                  ? `当前线上稳定版本为 v${pkg.latestVersion}，近期暂无新的版本变更记录。`
+                  ? `当前线上稳定版本为 v${pkg.latestVersion}，可点击顶部版本按钮查看并切换历史版本。`
                   : `Currently published at v${pkg.latestVersion} on Microsoft CDN.`
                 : locale === 'zh'
                   ? '该包为首次提交的新软件，合并后将在此记录历次版本过审耗时。'
                   : 'First-time package submission; version merge history will appear once published.'}
             </span>
-            {manifest?.manifestPath ? (
+            {activeManifest?.manifestPath ? (
               <a
-                href={`https://github.com/microsoft/winget-pkgs/tree/master/${manifest.manifestPath}`}
+                href={`https://github.com/microsoft/winget-pkgs/tree/master/${activeManifest.manifestPath}`}
                 target="_blank"
                 rel="noreferrer"
                 className="font-medium hover:underline"
@@ -793,16 +1298,47 @@ export function PackageDetailView({
         style={{ background: 'var(--s1)' }}
       >
         <div className="min-w-0 space-y-2 flex-1">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-[13px] font-semibold">
-              {locale === 'zh' ? 'README 实时版本徽章' : 'Live README Version Badge'}
-            </span>
-            <img
-              src={`/badge/pkg/${encodeURIComponent(pkg.id)}.svg`}
-              alt={`winget ${pkg.id} badge`}
-              height={20}
-              className="h-[20px] w-auto rounded-[3px]"
-            />
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5">
+              <span className="text-[13px] font-semibold">
+                {locale === 'zh' ? 'README 实时版本徽章' : 'Live README Version Badge'}
+              </span>
+              <img
+                src={pkgBadgePreviewSrc}
+                alt={`winget ${pkg.id} badge`}
+                height={20}
+                className={`h-[20px] w-auto ${
+                  badgeStyle === 'flat-square' ? 'rounded-none' : 'rounded-[3px]'
+                }`}
+              />
+            </div>
+            <div
+              className="inline-flex items-center p-0.5 rounded-lg text-[11px]"
+              style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+            >
+              <button
+                type="button"
+                onClick={() => setBadgeStyle('flat')}
+                className={`h-6 px-2 rounded-md cursor-pointer transition-colors ${
+                  badgeStyle === 'flat'
+                    ? 'bg-[var(--brand)] text-white font-semibold'
+                    : 'hover:opacity-85'
+                }`}
+              >
+                {locale === 'zh' ? '圆角 Flat' : 'Flat'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBadgeStyle('flat-square')}
+                className={`h-6 px-2 rounded-md cursor-pointer transition-colors ${
+                  badgeStyle === 'flat-square'
+                    ? 'bg-[var(--brand)] text-white font-semibold'
+                    : 'hover:opacity-85'
+                }`}
+              >
+                {locale === 'zh' ? '直角 Flat-Square' : 'Flat-Square'}
+              </button>
+            </div>
           </div>
           <div
             className="mono text-[11.5px] px-3 py-2 rounded-xl truncate select-all"
@@ -839,17 +1375,17 @@ export function PackageDetailView({
         </div>
       </div>
 
-      {/* Tags & CLI Commands */}
-      {(pkg.tags.length > 0 || pkg.commands.length > 0) ? (
+      {/* Maintainer CI/CD Automation Generator */}
+      <MaintainerAutomationCard
+        packageId={pkg.id}
+        sampleVersion={pkg.latestVersion ?? activePr?.targetVersion}
+        locale={locale}
+        onToast={onToast}
+      />
+
+      {/* Tags */}
+      {pkg.tags.length > 0 ? (
         <div className="mt-6 flex flex-wrap items-center gap-1.5">
-          {pkg.commands.map((cmd) => (
-            <span
-              key={`cmd-${cmd}`}
-              className="px-2.5 py-1 rounded-lg text-[11px] mono tint-brand"
-            >
-              cli: {cmd}
-            </span>
-          ))}
           {pkg.tags.map((tag) => (
             <SpaLink
               key={`tag-${tag}`}

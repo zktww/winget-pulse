@@ -20,7 +20,7 @@
       <img src="https://img.shields.io/badge/线上站点-winget.zktww.cn-155CE8?style=flat-square&logo=windows&logoColor=white" alt="线上站点" />
     </a>
     <a href="https://winget.zktww.cn/pr/482214">
-      <img src="https://winget.zktww.cn/badge/pr/482214.svg" alt="PR #482214 实时状态徽章" />
+      <img src="https://winget.zktww.cn/badge/pr/482214.svg?style=flat-square" alt="PR #482214 实时状态徽章" />
     </a>
     <img src="https://img.shields.io/badge/Node.js-26_LTS_(node%3Asqlite)-0E9F6E?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 26" />
     <img src="https://img.shields.io/badge/技术栈-React_19_·_Hono_·_Tailwind_v4-051026?style=flat-square" alt="Tech Stack" />

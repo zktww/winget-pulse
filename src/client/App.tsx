@@ -590,6 +590,7 @@ export function App() {
             initialCategory={route.category}
             initialMode={route.mode}
             initialPublisher={route.publisher}
+            initialCommand={route.command}
             initialPage={route.page}
             totalCatalogCount={overview?.cdnMeta.totalPackages}
             locale={locale}
@@ -610,6 +611,7 @@ export function App() {
             urlIds={route.ids}
             urlTitle={route.title}
             urlMode={route.mode}
+            urlPreset={route.preset}
             selectedPack={selectedPack}
             locale={locale}
             onReplacePack={handleReplacePack}

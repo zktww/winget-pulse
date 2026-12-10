@@ -120,7 +120,7 @@ async function main() {
       arr = [];
       cmdsByRow.set(r.pkg_rowid, arr);
     }
-    if (arr.length < 5) arr.push(r.cmd);
+    if (arr.length < 12) arr.push(r.cmd);
   }
 
   const outDb = new DatabaseSync(':memory:');

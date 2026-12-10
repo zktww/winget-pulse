@@ -13,6 +13,7 @@ interface PackagesCatalogViewProps {
   initialCategory?: string;
   initialMode?: string;
   initialPublisher?: string;
+  initialCommand?: string;
   initialPage?: number;
   totalCatalogCount?: number;
   locale: Locale;
@@ -29,6 +30,7 @@ export function PackagesCatalogView({
   initialCategory = 'all',
   initialMode = 'all',
   initialPublisher = '',
+  initialCommand = '',
   initialPage = 1,
   totalCatalogCount,
   locale,
@@ -41,6 +43,7 @@ export function PackagesCatalogView({
   const [category, setCategory] = useState(initialCategory || 'all');
   const [mode, setMode] = useState(initialMode || 'all');
   const [publisher, setPublisher] = useState(initialPublisher || '');
+  const [command, setCommand] = useState(initialCommand || '');
   const [page, setPage] = useState(initialPage > 0 ? initialPage : 1);
   const [items, setItems] = useState<PackageSummary[]>([]);
   const [total, setTotal] = useState(0);
@@ -53,8 +56,9 @@ export function PackagesCatalogView({
     setCategory(initialCategory || 'all');
     setMode(initialMode || 'all');
     setPublisher(initialPublisher || '');
+    setCommand(initialCommand || '');
     setPage(initialPage > 0 ? initialPage : 1);
-  }, [initialQuery, initialCategory, initialMode, initialPublisher, initialPage]);
+  }, [initialQuery, initialCategory, initialMode, initialPublisher, initialCommand, initialPage]);
 
   // Keep browser address bar synchronized so F5 refresh, share links & Back button preserve filter/page
   useEffect(() => {
@@ -65,6 +69,7 @@ export function PackagesCatalogView({
         category: category !== 'all' ? category : undefined,
         mode: mode !== 'all' ? mode : undefined,
         publisher: publisher.trim() || undefined,
+        command: command.trim() || undefined,
         page: page > 1 ? page : undefined
       }),
       locale
@@ -73,13 +78,14 @@ export function PackagesCatalogView({
     if (targetHref !== currentHref) {
       window.history.replaceState(null, '', targetHref);
     }
-  }, [query, category, mode, publisher, page, locale]);
+  }, [query, category, mode, publisher, command, page, locale]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     const trimmed = query.trim();
     const trimmedPub = publisher.trim();
+    const trimmedCmd = command.trim();
 
     const timer = window.setTimeout(
       async () => {
@@ -92,6 +98,7 @@ export function PackagesCatalogView({
             offset: String((page - 1) * PAGE_SIZE)
           });
           if (trimmedPub) sp.set('publisher', trimmedPub);
+          if (trimmedCmd) sp.set('command', trimmedCmd);
           const res = await fetch(`/api/packages?${sp.toString()}`);
           if (!res.ok) throw new Error('Catalog fetch failed');
           const json = (await res.json()) as { items: PackageSummary[]; total: number };
@@ -115,7 +122,7 @@ export function PackagesCatalogView({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [category, mode, publisher, query, page]);
+  }, [category, mode, publisher, command, query, page]);
 
   const handlePageChange = (nextPage: number) => {
     setPage(nextPage);
@@ -159,7 +166,9 @@ export function PackagesCatalogView({
               setPage(1);
             }}
             placeholder={
-              locale === 'zh' ? '搜索软件名、ID 或标签 (如 markdown)…' : 'Filter by name, ID, or tag…'
+              locale === 'zh'
+                ? '搜索软件名、ID、标签或 cmd:ffmpeg…'
+                : 'Filter by name, ID, tag, or cmd:rg…'
             }
             className="w-full h-10 pl-4 pr-8 text-[14px] bg-transparent outline-none"
           />
@@ -192,6 +201,21 @@ export function PackagesCatalogView({
           >
             <span>
               🏢 {locale === 'zh' ? `发行商: ${publisher}` : `Publisher: ${publisher}`}
+            </span>
+            <span className="opacity-75">✕</span>
+          </button>
+        ) : null}
+        {command ? (
+          <button
+            type="button"
+            onClick={() => {
+              setCommand('');
+              setPage(1);
+            }}
+            className="px-3 py-1.5 rounded-full inline-flex items-center gap-1.5 font-semibold cursor-pointer tint-brand"
+          >
+            <span className="mono">
+              ⌨️ {locale === 'zh' ? `提供命令: ${command}` : `Command: ${command}`}
             </span>
             <span className="opacity-75">✕</span>
           </button>

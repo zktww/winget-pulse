@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { InflightPrItem, PrEstimatorResponse } from '../../shared/types';
 import { formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
 import { CopyButton } from '../components/CopyButton';
+import { MaintainerAutomationCard } from '../components/MaintainerAutomationCard';
 import { SpaLink } from '../components/SpaLink';
 import { GitHubLabelChip } from '../components/StatusPill';
 import type { RouteState } from '../lib/router';
@@ -132,6 +133,7 @@ export function PrDetailView({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [jumpInput, setJumpInput] = useState('');
   const [badgeScope, setBadgeScope] = useState<'pkg' | 'pr'>('pkg');
+  const [badgeStyle, setBadgeStyle] = useState<'flat' | 'flat-square'>('flat');
   const syncWatchedRef = useRef(onSyncWatchedPr);
   syncWatchedRef.current = onSyncWatchedPr;
 
@@ -312,17 +314,20 @@ export function PrDetailView({
   );
   const effectiveBadgeScope = hasValidPkgId ? badgeScope : 'pr';
   const encPkgId = encodeURIComponent(pr.packageId);
+  const badgeStyleQs = badgeStyle === 'flat-square' ? '?style=flat-square' : '';
 
   const activeBadgePreviewSrc =
-    effectiveBadgeScope === 'pkg' ? `/badge/pkg/${encPkgId}.svg` : `/badge/pr/${pr.prNumber}.svg`;
+    effectiveBadgeScope === 'pkg'
+      ? `/badge/pkg/${encPkgId}.svg${badgeStyleQs}`
+      : `/badge/pr/${pr.prNumber}.svg${badgeStyleQs}`;
   const badgeMd =
     effectiveBadgeScope === 'pkg'
-      ? `[![WinGet](${canonicalOrigin}/badge/pkg/${encPkgId}.svg)](${canonicalOrigin}/p/${encPkgId})`
-      : `[![WinGet](${canonicalOrigin}/badge/pr/${pr.prNumber}.svg)](${canonicalOrigin}/pr/${pr.prNumber})`;
+      ? `[![WinGet](${canonicalOrigin}/badge/pkg/${encPkgId}.svg${badgeStyleQs})](${canonicalOrigin}/p/${encPkgId})`
+      : `[![WinGet](${canonicalOrigin}/badge/pr/${pr.prNumber}.svg${badgeStyleQs})](${canonicalOrigin}/pr/${pr.prNumber})`;
   const badgeHtml =
     effectiveBadgeScope === 'pkg'
-      ? `<a href="${canonicalOrigin}/p/${encPkgId}"><img src="${canonicalOrigin}/badge/pkg/${encPkgId}.svg" alt="WinGet ${pr.packageId}" height="20" /></a>`
-      : `<a href="${canonicalOrigin}/pr/${pr.prNumber}"><img src="${canonicalOrigin}/badge/pr/${pr.prNumber}.svg" alt="WinGet PR #${pr.prNumber}" height="20" /></a>`;
+      ? `<a href="${canonicalOrigin}/p/${encPkgId}"><img src="${canonicalOrigin}/badge/pkg/${encPkgId}.svg${badgeStyleQs}" alt="WinGet ${pr.packageId}" height="20" /></a>`
+      : `<a href="${canonicalOrigin}/pr/${pr.prNumber}"><img src="${canonicalOrigin}/badge/pr/${pr.prNumber}.svg${badgeStyleQs}" alt="WinGet PR #${pr.prNumber}" height="20" /></a>`;
 
   const confidenceLabel =
     pr.etaConfidence === 'high'
@@ -760,16 +765,47 @@ export function PrDetailView({
                 </div>
               )}
             </div>
-            <img
-              src={activeBadgePreviewSrc}
-              alt={
-                effectiveBadgeScope === 'pkg'
-                  ? `winget ${pr.packageId} badge`
-                  : `winget PR #${pr.prNumber} badge`
-              }
-              height={20}
-              className="h-[20px] w-auto rounded-[3px]"
-            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <img
+                src={activeBadgePreviewSrc}
+                alt={
+                  effectiveBadgeScope === 'pkg'
+                    ? `winget ${pr.packageId} badge`
+                    : `winget PR #${pr.prNumber} badge`
+                }
+                height={20}
+                className={`h-[20px] w-auto ${
+                  badgeStyle === 'flat-square' ? 'rounded-none' : 'rounded-[3px]'
+                }`}
+              />
+              <div
+                className="inline-flex items-center p-0.5 rounded-lg text-[11px]"
+                style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setBadgeStyle('flat')}
+                  className={`h-6 px-2 rounded-md cursor-pointer transition-colors ${
+                    badgeStyle === 'flat'
+                      ? 'bg-[var(--brand)] text-white font-semibold'
+                      : 'hover:opacity-85'
+                  }`}
+                >
+                  {locale === 'zh' ? '圆角 Flat' : 'Flat'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBadgeStyle('flat-square')}
+                  className={`h-6 px-2 rounded-md cursor-pointer transition-colors ${
+                    badgeStyle === 'flat-square'
+                      ? 'bg-[var(--brand)] text-white font-semibold'
+                      : 'hover:opacity-85'
+                  }`}
+                >
+                  {locale === 'zh' ? '直角 Flat-Square' : 'Flat-Square'}
+                </button>
+              </div>
+            </div>
             <div
               className="mono text-[11px] mt-3 p-2.5 rounded-lg truncate select-all"
               style={{ background: 'var(--s0)', color: 'var(--muted)' }}
@@ -863,6 +899,16 @@ export function PrDetailView({
           </div>
         </div>
       </div>
+
+      {/* Maintainer CI/CD Automation Generator */}
+      {hasValidPkgId ? (
+        <MaintainerAutomationCard
+          packageId={pr.packageId}
+          sampleVersion={pr.targetVersion}
+          locale={locale}
+          onToast={onToast}
+        />
+      ) : null}
 
       {/* Labels & Geek Local Test Command */}
       <div className="mt-6 rounded-2xl p-5 space-y-4" style={{ background: 'var(--s1)' }}>

@@ -1,4 +1,9 @@
-import type { InflightPrItem, PackageSummary, PrEstimatorResponse } from '../shared/types';
+import type {
+  BadgeStyleOptions,
+  InflightPrItem,
+  PackageSummary,
+  PrEstimatorResponse
+} from '../shared/types';
 
 function esc(raw: string | number | null | undefined): string {
   return String(raw ?? '')
@@ -47,38 +52,88 @@ function measureCompactBadgeText(text: string): number {
   return Math.ceil(w);
 }
 
+const NAMED_BADGE_COLORS: Record<string, string> = {
+  blue: '#155CE8',
+  brightgreen: '#0E9F6E',
+  green: '#0E9F6E',
+  emerald: '#0E9F6E',
+  yellow: '#D97706',
+  amber: '#D97706',
+  orange: '#D97706',
+  red: '#DC2626',
+  gray: '#64748B',
+  grey: '#64748B',
+  lightgrey: '#64748B',
+  navy: '#051026',
+  dark: '#051026'
+};
+
+export function resolveBadgeColorOverride(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  const trimmed = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(trimmed)) return `#${trimmed.toUpperCase()}`;
+  if (/^[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const expanded = trimmed
+      .split('')
+      .map((c) => c + c)
+      .join('')
+      .toUpperCase();
+    return `#${expanded}`;
+  }
+  const named = NAMED_BADGE_COLORS[trimmed.toLowerCase()];
+  return named ?? fallback;
+}
+
 function renderFlatBadgeSvg(opts: {
   rightText: string;
   color: string;
   ariaLabel: string;
   titleText: string;
+  styleOpts?: BadgeStyleOptions;
 }): string {
-  const leftWidth = 61;
+  const isFlatSquare = opts.styleOpts?.style === 'flat-square';
+  const rawLabel = opts.styleOpts?.label?.trim();
+  const leftLabel = rawLabel !== undefined && rawLabel.length > 0 ? rawLabel.slice(0, 24) : 'winget';
+  const leftTextWidth = measureCompactBadgeText(leftLabel);
+  const leftWidth =
+    leftLabel === 'winget' ? 61 : Math.max(40, Math.round(20.5 + leftTextWidth + 5.5));
   const textWidth = measureCompactBadgeText(opts.rightText);
   const rightWidth = Math.max(36, textWidth + 11);
   const totalWidth = leftWidth + rightWidth;
   const rightCenterX = leftWidth + Math.round((rightWidth / 2) * 10) / 10;
+  const effectiveColor = resolveBadgeColorOverride(opts.styleOpts?.color, opts.color);
+  const rx = isFlatSquare ? 0 : 3;
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" viewBox="0 0 ${totalWidth} 20" role="img" aria-label="${esc(opts.ariaLabel)}">
-  <title>${esc(opts.titleText)}</title>
-  <defs>
-    <clipPath id="r"><rect width="${totalWidth}" height="20" rx="3" fill="#fff"/></clipPath>
+  const defsBlock = isFlatSquare
+    ? ''
+    : `\n  <defs>
+    <clipPath id="r"><rect width="${totalWidth}" height="20" rx="${rx}" fill="#fff"/></clipPath>
     <linearGradient id="g" x2="0" y2="100%">
       <stop offset="0" stop-color="#fff" stop-opacity=".08"/>
       <stop offset="1" stop-opacity=".08"/>
     </linearGradient>
-  </defs>
-  <g clip-path="url(#r)">
+  </defs>`;
+
+  const bgGroup = isFlatSquare
+    ? `  <g shape-rendering="crispEdges">
     <rect width="${leftWidth}" height="20" fill="#051026"/>
-    <rect x="${leftWidth}" width="${rightWidth}" height="20" fill="${opts.color}"/>
+    <rect x="${leftWidth}" width="${rightWidth}" height="20" fill="${effectiveColor}"/>
+  </g>`
+    : `  <g clip-path="url(#r)">
+    <rect width="${leftWidth}" height="20" fill="#051026"/>
+    <rect x="${leftWidth}" width="${rightWidth}" height="20" fill="${effectiveColor}"/>
     <rect width="${totalWidth}" height="20" fill="url(#g)"/>
-  </g>
+  </g>`;
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" viewBox="0 0 ${totalWidth} 20" role="img" aria-label="${esc(opts.ariaLabel)}">
+  <title>${esc(opts.titleText)}</title>${defsBlock}
+${bgGroup}
   <g transform="translate(5.5, 3) scale(0.06)">
     <path fill="#FFFFFF" d="M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z"/>
     <path fill="#FFFFFF" d="M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z"/>
     <path fill="#318EFD" d="M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z"/>
   </g>
-  <text x="20.5" y="13.8" fill="#FFFFFF" font-family="Inter,-apple-system,BlinkMacSystemFont,Segoe UI,Verdana,sans-serif" font-size="11" font-weight="700">winget</text>
+  <text x="20.5" y="13.8" fill="#FFFFFF" font-family="Inter,-apple-system,BlinkMacSystemFont,Segoe UI,Verdana,sans-serif" font-size="11" font-weight="700">${esc(leftLabel)}</text>
   <text x="${rightCenterX}" y="13.8" text-anchor="middle" fill="#FFFFFF" font-family="Inter,-apple-system,BlinkMacSystemFont,Segoe UI,Verdana,sans-serif" font-size="11" font-weight="600">${esc(opts.rightText)}</text>
 </svg>`;
 }
@@ -86,7 +141,8 @@ function renderFlatBadgeSvg(opts: {
 export function renderPackageBadgeSvg(
   pkg: PackageSummary | null,
   inflightPr: InflightPrItem | null,
-  rawId: string
+  rawId: string,
+  styleOpts?: BadgeStyleOptions
 ): string {
   if (pkg?.latestVersion) {
     const rightText = `v${pkg.latestVersion}`;
@@ -94,23 +150,29 @@ export function renderPackageBadgeSvg(
       rightText,
       color: '#0E9F6E',
       ariaLabel: `winget: ${rightText}`,
-      titleText: `winget ${pkg.id}: ${rightText}`
+      titleText: `winget ${pkg.id}: ${rightText}`,
+      styleOpts
     });
   }
 
   if (inflightPr) {
-    return renderPrBadgeSvg(inflightPr, inflightPr.prNumber);
+    return renderPrBadgeSvg(inflightPr, inflightPr.prNumber, styleOpts);
   }
 
   return renderFlatBadgeSvg({
     rightText: 'unlisted',
     color: '#64748B',
     ariaLabel: `winget ${rawId}: unlisted`,
-    titleText: `winget ${rawId}: unlisted`
+    titleText: `winget ${rawId}: unlisted`,
+    styleOpts
   });
 }
 
-export function renderPrBadgeSvg(pr: InflightPrItem | null, prNumber: number): string {
+export function renderPrBadgeSvg(
+  pr: InflightPrItem | null,
+  prNumber: number,
+  styleOpts?: BadgeStyleOptions
+): string {
   let rightText = `#${prNumber}`;
   let titleDetail = `PR #${prNumber}`;
   let color = '#64748B';
@@ -161,7 +223,8 @@ export function renderPrBadgeSvg(pr: InflightPrItem | null, prNumber: number): s
     rightText,
     color,
     ariaLabel: `winget: ${rightText}`,
-    titleText: `winget: ${titleDetail}`
+    titleText: `winget: ${titleDetail}`,
+    styleOpts
   });
 }
 

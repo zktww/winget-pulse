@@ -20,7 +20,7 @@
       <img src="https://img.shields.io/badge/Live-winget.zktww.cn-155CE8?style=flat-square&logo=windows&logoColor=white" alt="Live Website" />
     </a>
     <a href="https://winget.zktww.cn/pr/482214">
-      <img src="https://winget.zktww.cn/badge/pr/482214.svg" alt="Live WinGet PR #482214 Status" />
+      <img src="https://winget.zktww.cn/badge/pr/482214.svg?style=flat-square" alt="Live WinGet PR #482214 Status" />
     </a>
     <img src="https://img.shields.io/badge/Node.js-26_LTS_(node%3Asqlite)-0E9F6E?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 26" />
     <img src="https://img.shields.io/badge/Stack-React_19_·_Hono_·_Tailwind_v4-051026?style=flat-square" alt="Tech Stack" />

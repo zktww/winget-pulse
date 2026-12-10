@@ -157,6 +157,7 @@ export function HomeView({
   const netDeltaText = netDelta24h > 0 ? `+${netDelta24h}` : `${netDelta24h}`;
 
   const [badgeMode, setBadgeMode] = useState<'pkg' | 'pr'>('pkg');
+  const [badgeStyle, setBadgeStyle] = useState<'flat' | 'flat-square'>('flat');
   const [badgeInput, setBadgeInput] = useState<string>('');
   const [debouncedInput, setDebouncedInput] = useState<string>('');
 
@@ -165,28 +166,33 @@ export function HomeView({
     return () => window.clearTimeout(t);
   }, [badgeInput]);
 
-  const resolveBadgeSpec = (mode: 'pkg' | 'pr', raw: string) => {
+  const resolveBadgeSpec = (
+    mode: 'pkg' | 'pr',
+    raw: string,
+    style: 'flat' | 'flat-square'
+  ) => {
     const trimmed = raw.trim();
+    const styleQs = style === 'flat-square' ? '?style=flat-square' : '';
     const prMatch = trimmed.match(/^#?(\d{3,7})$/);
     if (mode === 'pr' || prMatch) {
       const num = prMatch ? prMatch[1] : trimmed.replace(/[^0-9]/g, '') || '482214';
       return {
         kind: 'pr' as const,
-        previewSrc: `/badge/pr/${num}.svg`,
-        markdown: `[![WinGet](https://winget.zktww.cn/badge/pr/${num}.svg)](https://winget.zktww.cn/pr/${num})`
+        previewSrc: `/badge/pr/${num}.svg${styleQs}`,
+        markdown: `[![WinGet](https://winget.zktww.cn/badge/pr/${num}.svg${styleQs})](https://winget.zktww.cn/pr/${num})`
       };
     }
     const pkgId = trimmed.replace(/[^A-Za-z0-9._+-]/g, '') || 'Git.Git';
     const enc = encodeURIComponent(pkgId);
     return {
       kind: 'pkg' as const,
-      previewSrc: `/badge/pkg/${enc}.svg`,
-      markdown: `[![WinGet](https://winget.zktww.cn/badge/pkg/${enc}.svg)](https://winget.zktww.cn/p/${enc})`
+      previewSrc: `/badge/pkg/${enc}.svg${styleQs}`,
+      markdown: `[![WinGet](https://winget.zktww.cn/badge/pkg/${enc}.svg${styleQs})](https://winget.zktww.cn/p/${enc})`
     };
   };
 
-  const instantBadge = resolveBadgeSpec(badgeMode, badgeInput);
-  const previewBadge = resolveBadgeSpec(badgeMode, debouncedInput);
+  const instantBadge = resolveBadgeSpec(badgeMode, badgeInput, badgeStyle);
+  const previewBadge = resolveBadgeSpec(badgeMode, debouncedInput, badgeStyle);
 
   return (
     <div>
@@ -855,33 +861,37 @@ export function HomeView({
               className="text-[11px] cursor-pointer hover:underline"
               style={{ color: 'var(--brand)' }}
             >
-              {locale === 'zh' ? '自定义生成 →' : 'Custom builder →'}
+              {locale === 'zh'
+                ? `全部 ${PRESET_PACKS.length} 套精选方案 →`
+                : `All ${PRESET_PACKS.length} curated packs →`}
             </SpaLink>
           </div>
 
           <div className="space-y-2.5">
-            {PRESET_PACKS.map((preset) => (
-              <SpaLink
-                key={preset.key}
-                to={{ name: 'pack', ids: preset.ids }}
-                locale={locale}
-                onNavigate={() => onSelectPresetPack(preset.ids)}
-                className="block w-full text-left rounded-2xl p-4 card-hover cursor-pointer"
-                style={{ background: 'var(--s1)' }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <b className="text-[14px]">
-                    {preset.emoji} {locale === 'zh' ? preset.titleZh : preset.titleEn}
-                  </b>
-                  <span className="text-[11px] mono shrink-0" style={{ color: 'var(--muted)' }}>
-                    {locale === 'zh' ? preset.usesLabelZh : preset.usesLabelEn}
-                  </span>
-                </div>
-                <div className="mt-2 text-[12px] mono truncate" style={{ color: 'var(--muted)' }}>
-                  {preset.summary}
-                </div>
-              </SpaLink>
-            ))}
+            {PRESET_PACKS.filter((p) => p.featured)
+              .slice(0, 4)
+              .map((preset) => (
+                <SpaLink
+                  key={preset.key}
+                  to={{ name: 'pack', ids: preset.ids, preset: preset.key }}
+                  locale={locale}
+                  onNavigate={() => onSelectPresetPack(preset.ids)}
+                  className="block w-full text-left rounded-2xl p-3.5 card-hover cursor-pointer"
+                  style={{ background: 'var(--s1)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <b className="text-[13.5px] truncate">
+                      {preset.emoji} {locale === 'zh' ? preset.titleZh : preset.titleEn}
+                    </b>
+                    <span className="text-[11px] mono shrink-0" style={{ color: 'var(--muted)' }}>
+                      {locale === 'zh' ? preset.usesLabelZh : preset.usesLabelEn}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 text-[11.5px] mono truncate" style={{ color: 'var(--muted)' }}>
+                    {preset.summary}
+                  </div>
+                </SpaLink>
+              ))}
           </div>
         </div>
       </section>
@@ -1030,8 +1040,44 @@ export function HomeView({
                 src={previewBadge.previewSrc}
                 alt="WinGet Live Badge Preview"
                 height={20}
-                className="h-[20px] w-auto rounded-[3px] shrink-0"
+                className={`h-[20px] w-auto shrink-0 ${
+                  badgeStyle === 'flat-square' ? 'rounded-none' : 'rounded-[3px]'
+                }`}
               />
+            </div>
+
+            {/* Badge Corner Style Toggle */}
+            <div className="flex items-center justify-between text-[11.5px]">
+              <span className="opacity-80">
+                {locale === 'zh' ? '徽章风格：' : 'Badge style:'}
+              </span>
+              <div
+                className="inline-flex p-0.5 rounded-lg gap-0.5"
+                style={{ background: 'rgba(5, 16, 38, 0.28)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setBadgeStyle('flat')}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                    badgeStyle === 'flat'
+                      ? 'bg-white text-[#155CE8] font-semibold'
+                      : 'text-white/80 hover:text-white'
+                  }`}
+                >
+                  {locale === 'zh' ? '圆角 Flat' : 'Flat'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBadgeStyle('flat-square')}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                    badgeStyle === 'flat-square'
+                      ? 'bg-white text-[#155CE8] font-semibold'
+                      : 'text-white/80 hover:text-white'
+                  }`}
+                >
+                  {locale === 'zh' ? '直角 Flat-Square' : 'Flat-Square'}
+                </button>
+              </div>
             </div>
 
             <div

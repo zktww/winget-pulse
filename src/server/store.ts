@@ -9,10 +9,12 @@ import type {
   DailyThroughputPoint,
   EtaConfidence,
   InflightPrItem,
+  ManifestMetadata,
   OverviewResponse,
   PackageCategory,
   PackageDetailResponse,
   PackageSummary,
+  PackageVersionsResponse,
   PaginatedQueueResponse,
   PrEstimatorResponse,
   RecentMergedPrItem,
@@ -253,7 +255,7 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
       list = [];
       cmdsByRow.set(r.pkg_rowid, list);
     }
-    if (list.length < 5) list.push(r.cmd);
+    if (list.length < 12) list.push(r.cmd);
   }
 
   const targetDb = new DatabaseSync(':memory:');
@@ -1613,7 +1615,7 @@ export async function getPackagesBatch(ids: string[]): Promise<PackageSummary[]>
         .map((s) => s.trim())
         .filter((s) => s.length > 0 && s.length <= 128)
     )
-  ).slice(0, 50);
+  ).slice(0, 100);
   if (cleaned.length === 0) return [];
 
   const cat = await ensureCatalogReady();
@@ -1983,6 +1985,7 @@ export async function listCatalogPackages(opts: {
   category?: string;
   mode?: string;
   publisher?: string;
+  command?: string;
   q?: string;
   limit?: number;
   offset?: number;
@@ -1992,13 +1995,19 @@ export async function listCatalogPackages(opts: {
   const mode = opts.mode ?? 'all';
   const category = opts.category && opts.category !== 'all' ? opts.category : null;
   let publisher = (opts.publisher ?? '').trim() || null;
+  let command = (opts.command ?? '').trim().replace(/\.exe$/i, '') || null;
   let q = (opts.q ?? '').trim();
 
-  // Also support inline `publisher:JetBrains` syntax inside search input
+  // Support inline `publisher:JetBrains` and `cmd:ffmpeg` / `command:rg` syntax inside search input
   const pubTokenMatch = q.match(/^publisher:([^\s]+)(?:\s+(.*))?$/i);
   if (pubTokenMatch) {
     publisher = pubTokenMatch[1].trim() || publisher;
     q = (pubTokenMatch[2] ?? '').trim();
+  }
+  const cmdTokenMatch = q.match(/^(?:cmd|command):([^\s]+)(?:\s+(.*))?$/i);
+  if (cmdTokenMatch) {
+    command = cmdTokenMatch[1].trim().replace(/\.exe$/i, '') || command;
+    q = (cmdTokenMatch[2] ?? '').trim();
   }
 
   const cat = await ensureCatalogReady();
@@ -2078,6 +2087,51 @@ export async function listCatalogPackages(opts: {
         .slice(offset, offset + limit)
         .map((r) => mapPackageRow(r, prByPkg.get(r.id) ?? null)),
       total: allMatched.length
+    };
+  }
+
+  if (command) {
+    const safeCmdToken = command.replace(/["%_\\]/g, '');
+    if (!safeCmdToken) return { items: [], total: 0 };
+    const clauses = ['commands_json LIKE ? COLLATE NOCASE'];
+    const sqlArgs: string[] = [`%"${safeCmdToken}"%`];
+    if (category) {
+      clauses.push('category = ?');
+      sqlArgs.push(category);
+    }
+    if (publisher) {
+      clauses.push('publisher = ? COLLATE NOCASE');
+      sqlArgs.push(publisher);
+    }
+    const candidateRows = cat.db
+      .prepare(
+        `SELECT * FROM packages
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC`
+      )
+      .all(...sqlArgs) as unknown as DbPackageRow[];
+
+    const targetLower = safeCmdToken.toLowerCase();
+    const qLower = q.toLowerCase();
+    const matched = candidateRows
+      .map((r) => mapPackageRow(r, prByPkg.get(r.id) ?? null))
+      .filter((pkg) => {
+        const hasExactCmd = pkg.commands.some(
+          (c) => c.replace(/\.exe$/i, '').toLowerCase() === targetLower
+        );
+        if (!hasExactCmd) return false;
+        if (!qLower) return true;
+        return (
+          pkg.id.toLowerCase().includes(qLower) ||
+          pkg.name.toLowerCase().includes(qLower) ||
+          (pkg.moniker ?? '').toLowerCase().includes(qLower) ||
+          pkg.tags.some((t) => t.toLowerCase().includes(qLower))
+        );
+      });
+
+    return {
+      items: matched.slice(offset, offset + limit),
+      total: matched.length
     };
   }
 
@@ -2352,6 +2406,183 @@ export async function getPackageDetail(
     recentMergedPrs,
     relatedPackages
   };
+}
+
+const SAFE_VERSION_DIR_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+
+export function compareVersionsDesc(a: string, b: string): number {
+  if (a === b) return 0;
+  const [aCore, aPre] = a.split(/[-+]/, 2);
+  const [bCore, bPre] = b.split(/[-+]/, 2);
+  const coreDiff = bCore.localeCompare(aCore, undefined, { numeric: true, sensitivity: 'base' });
+  if (coreDiff !== 0) return coreDiff;
+  // Stable release without pre-release suffix ranks higher than rc/beta/alpha of same core version
+  if (!aPre && bPre) return -1;
+  if (aPre && !bPre) return 1;
+  return b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+export async function getPackageVersions(
+  packageId: string
+): Promise<PackageVersionsResponse | null> {
+  const cat = await ensureCatalogReady();
+  const pkgRow = cat.db
+    .prepare(`SELECT id, latest_version FROM packages WHERE id = ? COLLATE NOCASE`)
+    .get(packageId) as { id: string; latest_version: string } | undefined;
+
+  if (!pkgRow) {
+    const snap = await peekPrSnapshotNonBlocking(cat);
+    const inflight = (snap?.inflightPrs ?? []).find(
+      (p) => p.packageId.toLowerCase() === packageId.toLowerCase()
+    );
+    if (!inflight) return null;
+    return {
+      packageId: inflight.packageId,
+      latestVersion: null,
+      versions: inflight.targetVersion ? [inflight.targetVersion] : []
+    };
+  }
+
+  const canonicalId = pkgRow.id;
+  const latestVersion = pkgRow.latest_version;
+  const cacheKey = `pkg-versions:v1:${canonicalId.toLowerCase()}`;
+  const cached = await cacheGet<string[]>(cacheKey);
+  if (cached && cached.length > 0) {
+    const merged = cached.includes(latestVersion)
+      ? cached
+      : [latestVersion, ...cached].slice(0, 80);
+    return {
+      packageId: canonicalId,
+      latestVersion,
+      versions: merged
+    };
+  }
+
+  const folderPath = `manifests/${canonicalId.charAt(0).toLowerCase()}/${canonicalId
+    .split('.')
+    .join('/')}`;
+  const foundSet = new Set<string>([latestVersion]);
+
+  const token = process.env.GITHUB_TOKEN?.trim() ?? '';
+  const [repoOwner, repoName] = WINGET_REPO.split('/');
+  let fetchedUpstream = false;
+
+  if (token && repoOwner && repoName) {
+    const gqlQuery = `
+      query PackageVersionTree($owner: String!, $name: String!, $expr: String!) {
+        repository(owner: $owner, name: $name) {
+          object(expression: $expr) {
+            ... on Tree {
+              entries {
+                name
+                type
+              }
+            }
+          }
+        }
+      }
+    `;
+    const res = await fetch('https://api.github.com/graphql', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'WinGet-Pulse/2.1 (+https://winget.zktww.cn)'
+      },
+      body: JSON.stringify({
+        query: gqlQuery,
+        variables: { owner: repoOwner, name: repoName, expr: `master:${folderPath}` }
+      }),
+      signal: AbortSignal.timeout(3000)
+    }).catch(() => null);
+
+    if (res?.ok) {
+      const json = (await res.json()) as {
+        data?: {
+          repository?: {
+            object?: {
+              entries?: Array<{ name?: string; type?: string }>;
+            } | null;
+          } | null;
+        };
+      };
+      const entries = json.data?.repository?.object?.entries;
+      if (Array.isArray(entries)) {
+        fetchedUpstream = true;
+        for (const entry of entries) {
+          if (
+            entry?.type === 'tree' &&
+            entry.name &&
+            SAFE_VERSION_DIR_RE.test(entry.name)
+          ) {
+            foundSet.add(entry.name);
+          }
+        }
+      }
+    }
+  }
+
+  if (!fetchedUpstream) {
+    const encodedFolder = folderPath
+      .split('/')
+      .map((s) => encodeURIComponent(s))
+      .join('/');
+    const contents = await fetchJsonSafe<Array<{ name?: string; type?: string }>>(
+      `https://api.github.com/repos/${WINGET_REPO}/contents/${encodedFolder}`,
+      {
+        headers: buildGitHubHeaders(),
+        signal: AbortSignal.timeout(3000)
+      }
+    );
+    if (Array.isArray(contents)) {
+      fetchedUpstream = true;
+      for (const item of contents) {
+        if (
+          item?.type === 'dir' &&
+          item.name &&
+          SAFE_VERSION_DIR_RE.test(item.name)
+        ) {
+          foundSet.add(item.name);
+        }
+      }
+    }
+  }
+
+  const sortedOthers = Array.from(foundSet)
+    .filter((v) => v !== latestVersion)
+    .sort(compareVersionsDesc);
+  const versions = [latestVersion, ...sortedOthers].slice(0, 80);
+
+  try {
+    metric('pulse.package_versions_fetch', 1, {
+      outcome: fetchedUpstream ? 'upstream_ok' : 'fallback_latest'
+    });
+  } catch {
+    // Ignore outside Vercel runtime
+  }
+
+  scheduleDetached(cacheSet(cacheKey, versions, fetchedUpstream ? 86400 : 900));
+
+  return {
+    packageId: canonicalId,
+    latestVersion,
+    versions
+  };
+}
+
+export async function getPackageVersionManifest(
+  packageId: string,
+  version: string
+): Promise<ManifestMetadata | null> {
+  const cleanVer = version.trim();
+  if (!SAFE_VERSION_DIR_RE.test(cleanVer)) return null;
+  const cat = await ensureCatalogReady();
+  const pkgRow = cat.db
+    .prepare(`SELECT id FROM packages WHERE id = ? COLLATE NOCASE`)
+    .get(packageId) as { id: string } | undefined;
+  const canonicalId = pkgRow?.id ?? packageId.trim();
+  if (!canonicalId.includes('.')) return null;
+  return fetchManifestMetadata(WINGET_REPO, canonicalId, cleanVer);
 }
 
 export async function getPrDiagnosis(prNumber: number): Promise<PrEstimatorResponse | null> {

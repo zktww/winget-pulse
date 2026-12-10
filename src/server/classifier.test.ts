@@ -7,8 +7,9 @@ import {
 } from './classifier';
 import { classifyBadgeEmbedRequest } from './badge-telemetry';
 import { normalizeIconBasePackageId } from './icon-service';
-import { renderPrBadgeSvg } from './svg-cards';
-import { generatePackScript } from '../shared/packParser';
+import { renderPackageBadgeSvg, renderPrBadgeSvg } from './svg-cards';
+import { compareVersionsDesc } from './store';
+import { generatePackScript, parseWingetImportText } from '../shared/packParser';
 import { app } from './app';
 import type { InflightPrItem } from '../shared/types';
 
@@ -256,5 +257,83 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
     });
     expect(dscUpg.code).toContain('missing packages WILL be installed');
     expect(dscUpg.usageHintZh).toContain('DSC 缺失时也会安装软件');
+  });
+
+  it('exports valid winget import JSON and UniGetUI .ubundle v3 bundles and round-trips imports while filtering non-WinGet managers', () => {
+    const wingetJson = generatePackScript(['Git.Git', 'Obsidian.Obsidian'], 'json', true);
+    expect(wingetJson.filename).toBe('winget-packages.json');
+    const parsedJson = JSON.parse(wingetJson.code);
+    expect(parsedJson.$schema).toBe('https://aka.ms/winget-packages.schema.2.0.json');
+    expect(parsedJson.Sources[0].Packages).toEqual([
+      { PackageIdentifier: 'Git.Git' },
+      { PackageIdentifier: 'Obsidian.Obsidian' }
+    ]);
+
+    const ubundleOut = generatePackScript(['Git.Git', '7zip.7zip'], 'ubundle', true, undefined, {
+      resolvedPackages: [{ id: 'Git.Git', name: 'Git' }]
+    });
+    expect(ubundleOut.filename).toBe('winget-pack.ubundle');
+    const parsedBundle = JSON.parse(ubundleOut.code);
+    expect(parsedBundle.export_version).toBe(3);
+    expect(parsedBundle.packages[0]).toMatchObject({
+      Id: 'Git.Git',
+      Name: 'Git',
+      Source: 'winget',
+      ManagerName: 'Winget'
+    });
+
+    // Round-trip mixed UniGetUI .ubundle containing Scoop/Npm & system runtime noise
+    const mixedBundleInput = JSON.stringify({
+      export_version: 3,
+      packages: [
+        { Id: 'Git.Git', ManagerName: 'Winget' },
+        { Id: 'Obsidian.Obsidian', ManagerName: 'winget' },
+        { Id: 'Microsoft.VCLibs.140.00', ManagerName: 'Winget' },
+        { Id: 'extras/lazygit', ManagerName: 'Scoop' },
+        { Id: 'typescript.pkg', ManagerName: 'Npm' }
+      ]
+    });
+    const roundTripped = parseWingetImportText(mixedBundleInput);
+    expect(roundTripped.detectedFormat).toBe('ubundle');
+    expect(roundTripped.ids).toEqual(['Git.Git', 'Obsidian.Obsidian']);
+    expect(roundTripped.skippedSystemCount).toBe(1);
+    expect(roundTripped.skippedOtherManagerCount).toBe(2);
+  });
+
+  it('supports Shields-compatible ?style=flat-square, ?label=, and ?color= badge customization', async () => {
+    const flatSqSvg = renderPackageBadgeSvg(
+      {
+        id: 'Git.Git',
+        name: 'Git',
+        publisher: 'Git',
+        moniker: 'git',
+        latestVersion: '2.56.1',
+        tags: [],
+        commands: ['git'],
+        category: 'dev',
+        inflight: null
+      },
+      null,
+      'Git.Git',
+      { style: 'flat-square', label: 'WinGet', color: 'blue' }
+    );
+    expect(flatSqSvg).toContain('shape-rendering="crispEdges"');
+    expect(flatSqSvg).not.toContain('rx="3"');
+    expect(flatSqSvg).toContain('>WinGet</text>');
+    expect(flatSqSvg).toContain('fill="#155CE8"');
+
+    const httpFlatSq = await app.request(
+      'https://winget.zktww.cn/badge/pkg/Git.Git.svg?style=flat-square&label=WinGet'
+    );
+    expect(httpFlatSq.status).toBe(200);
+    const body = await httpFlatSq.text();
+    expect(body).toContain('shape-rendering="crispEdges"');
+    expect(body).toContain('>WinGet</text>');
+  });
+
+  it('sorts semantic and multi-segment historical versions newest-first with stable releases above pre-releases', () => {
+    const raw = ['1.2.0', '1.10.0', '2.0.0-rc1', '2.0.0', '1.9.4'];
+    const sorted = [...raw].sort(compareVersionsDesc);
+    expect(sorted).toEqual(['2.0.0', '2.0.0-rc1', '1.10.0', '1.9.4', '1.2.0']);
   });
 });

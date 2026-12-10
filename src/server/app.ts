@@ -1,13 +1,16 @@
 import { Hono } from 'hono';
 import { metric } from '@vercel/functions';
+import type { BadgeStyleOptions } from '../shared/types';
 import {
   forceSyncAll,
   getAuthorProfile,
   getOverviewData,
   getPackageBadgeTarget,
   getPackageDetail,
-  getPackageSummaryFast,
   getPackagesBatch,
+  getPackageSummaryFast,
+  getPackageVersionManifest,
+  getPackageVersions,
   getPrBadgeTarget,
   getPrDiagnosis,
   listCatalogPackages,
@@ -215,6 +218,7 @@ app.get('/api/packages', async (c) => {
   const category = c.req.query('category') ?? 'all';
   const mode = c.req.query('mode') ?? 'all';
   const publisher = c.req.query('publisher') ?? '';
+  const command = c.req.query('command') ?? '';
   const q = c.req.query('q') ?? '';
   const limit = Number(c.req.query('limit') ?? '24');
   const offset = Number(c.req.query('offset') ?? '0');
@@ -223,6 +227,7 @@ app.get('/api/packages', async (c) => {
     category,
     mode,
     publisher,
+    command,
     q,
     limit: Number.isFinite(limit) ? limit : 24,
     offset: Number.isFinite(offset) ? offset : 0
@@ -231,6 +236,38 @@ app.get('/api/packages', async (c) => {
   c.header('CDN-Cache-Control', isRealtimeMode ? REALTIME_CDN_CACHE : CATALOG_CDN_CACHE);
   c.header('Cache-Control', isRealtimeMode ? REALTIME_BROWSER_CACHE : CATALOG_BROWSER_CACHE);
   return c.json(result);
+});
+
+app.get('/api/packages/:id/versions', async (c) => {
+  const t0 = performance.now();
+  const pkgId = c.req.param('id');
+  const result = await getPackageVersions(pkgId);
+  if (!result) {
+    safeMetric('pulse.api.package_versions', 1, { outcome: 'not_found' });
+    return c.json({ error: 'Package not found' }, 404);
+  }
+  safeMetric('pulse.api.package_versions', 1, { outcome: 'ok' });
+  safeMetric('pulse.api.package_versions_ms', Math.round(performance.now() - t0));
+  c.header('CDN-Cache-Control', 'public, s-maxage=21600, stale-while-revalidate=86400');
+  c.header('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
+  return c.json(result);
+});
+
+app.get('/api/packages/:id/manifest', async (c) => {
+  const pkgId = c.req.param('id');
+  const version = (c.req.query('version') ?? '').trim();
+  if (!version) {
+    return c.json({ error: 'Missing ?version= parameter' }, 400);
+  }
+  const manifest = await getPackageVersionManifest(pkgId, version);
+  if (!manifest) {
+    safeMetric('pulse.api.package_version_manifest', 1, { outcome: 'not_found' });
+    return c.json({ error: 'Manifest version not found' }, 404);
+  }
+  safeMetric('pulse.api.package_version_manifest', 1, { outcome: 'ok' });
+  c.header('CDN-Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=604800');
+  c.header('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+  return c.json({ packageId: pkgId, version, manifest });
 });
 
 app.get('/api/packages/:id', async (c) => {
@@ -292,11 +329,29 @@ app.get('/api/author/:handle', async (c) => {
   return c.json(profile);
 });
 
-async function handlePrBadge(rawParam: string, reqHeaders: Headers): Promise<Response> {
+function extractBadgeStyleQuery(reqUrl: string): BadgeStyleOptions {
+  try {
+    const u = new URL(reqUrl, 'https://winget.zktww.cn');
+    const rawStyle = u.searchParams.get('style')?.trim().toLowerCase();
+    const style = rawStyle === 'flat-square' ? 'flat-square' : 'flat';
+    const label = u.searchParams.get('label')?.trim() || undefined;
+    const color = u.searchParams.get('color')?.trim() || undefined;
+    return { style, label, color };
+  } catch {
+    return {};
+  }
+}
+
+async function handlePrBadge(
+  rawParam: string,
+  reqHeaders: Headers,
+  reqUrl: string
+): Promise<Response> {
+  const styleOpts = extractBadgeStyleQuery(reqUrl);
   const clean = rawParam.replace(/\.svg$/i, '').replace(/^#/, '');
   const prNum = Number(clean);
   if (!Number.isInteger(prNum) || prNum <= 0) {
-    return new Response(renderPrBadgeSvg(null, 0), {
+    return new Response(renderPrBadgeSvg(null, 0, styleOpts), {
       status: 400,
       headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' }
     });
@@ -318,16 +373,23 @@ async function handlePrBadge(rawParam: string, reqHeaders: Headers): Promise<Res
     state: pr ? pr.stage : 'not_found',
     requestHeaders: reqHeaders
   });
-  return buildBadgeSvgResponse(renderPrBadgeSvg(pr, prNum), reqHeaders, isHealthy);
+  return buildBadgeSvgResponse(renderPrBadgeSvg(pr, prNum, styleOpts), reqHeaders, isHealthy);
 }
 
-app.get('/api/badge/pr/:raw', (c) => handlePrBadge(c.req.param('raw'), c.req.raw.headers));
-app.get('/badge/pr/:raw', (c) => handlePrBadge(c.req.param('raw'), c.req.raw.headers));
+app.get('/api/badge/pr/:raw', (c) =>
+  handlePrBadge(c.req.param('raw'), c.req.raw.headers, c.req.url)
+);
+app.get('/badge/pr/:raw', (c) => handlePrBadge(c.req.param('raw'), c.req.raw.headers, c.req.url));
 
-async function handlePackageBadge(rawParam: string, reqHeaders: Headers): Promise<Response> {
+async function handlePackageBadge(
+  rawParam: string,
+  reqHeaders: Headers,
+  reqUrl: string
+): Promise<Response> {
+  const styleOpts = extractBadgeStyleQuery(reqUrl);
   const pkgId = decodeURIComponent(rawParam).replace(/\.svg$/i, '').trim();
   if (!pkgId || pkgId.length > 128) {
-    return new Response(renderPackageBadgeSvg(null, null, 'invalid'), {
+    return new Response(renderPackageBadgeSvg(null, null, 'invalid', styleOpts), {
       status: 400,
       headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' }
     });
@@ -351,13 +413,25 @@ async function handlePackageBadge(rawParam: string, reqHeaders: Headers): Promis
     state,
     requestHeaders: reqHeaders
   });
-  return buildBadgeSvgResponse(renderPackageBadgeSvg(pkg, inflightPr, pkgId), reqHeaders, isHealthy);
+  return buildBadgeSvgResponse(
+    renderPackageBadgeSvg(pkg, inflightPr, pkgId, styleOpts),
+    reqHeaders,
+    isHealthy
+  );
 }
 
-app.get('/api/badge/pkg/:raw', (c) => handlePackageBadge(c.req.param('raw'), c.req.raw.headers));
-app.get('/badge/pkg/:raw', (c) => handlePackageBadge(c.req.param('raw'), c.req.raw.headers));
-app.get('/api/badge/p/:raw', (c) => handlePackageBadge(c.req.param('raw'), c.req.raw.headers));
-app.get('/badge/p/:raw', (c) => handlePackageBadge(c.req.param('raw'), c.req.raw.headers));
+app.get('/api/badge/pkg/:raw', (c) =>
+  handlePackageBadge(c.req.param('raw'), c.req.raw.headers, c.req.url)
+);
+app.get('/badge/pkg/:raw', (c) =>
+  handlePackageBadge(c.req.param('raw'), c.req.raw.headers, c.req.url)
+);
+app.get('/api/badge/p/:raw', (c) =>
+  handlePackageBadge(c.req.param('raw'), c.req.raw.headers, c.req.url)
+);
+app.get('/badge/p/:raw', (c) =>
+  handlePackageBadge(c.req.param('raw'), c.req.raw.headers, c.req.url)
+);
 
 async function handlePrOg(rawParam: string): Promise<Response> {
   const wantsSvg = /\.svg$/i.test(rawParam);

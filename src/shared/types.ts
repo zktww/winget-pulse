@@ -48,13 +48,23 @@ export interface ManifestInstallerItem {
   installerSha256: string | null;
 }
 
+export interface ManifestPackageDependency {
+  packageId: string;
+  minimumVersion?: string | null;
+}
+
 export interface ManifestMetadata {
   shortDescription: string | null;
+  shortDescriptionZh?: string | null;
   description: string | null;
+  descriptionZh?: string | null;
   homepage: string | null;
   license: string | null;
   licenseUrl: string | null;
   releaseNotesUrl: string | null;
+  releaseNotes?: string | null;
+  releaseNotesZh?: string | null;
+  releaseDate?: string | null;
   publisherUrl: string | null;
   installerType: string | null;
   architectures: string[];
@@ -62,6 +72,24 @@ export interface ManifestMetadata {
   sampleInstallerUrl: string | null;
   manifestPath: string | null;
   installers?: ManifestInstallerItem[];
+  elevationRequirement?: string | null;
+  scopes?: string[];
+  upgradeBehavior?: string | null;
+  minimumOsVersion?: string | null;
+  commands?: string[];
+  packageDependencies?: ManifestPackageDependency[];
+}
+
+export interface PackageVersionsResponse {
+  packageId: string;
+  latestVersion: string | null;
+  versions: string[];
+}
+
+export interface BadgeStyleOptions {
+  style?: 'flat' | 'flat-square';
+  label?: string;
+  color?: string;
 }
 
 export interface RecentMergedPrItem {

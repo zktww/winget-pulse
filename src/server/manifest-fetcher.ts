@@ -1,6 +1,10 @@
 import { getCache, metric } from '@vercel/functions';
 import { parse as parseYaml } from 'yaml';
-import type { ManifestInstallerItem, ManifestMetadata } from '../shared/types';
+import type {
+  ManifestInstallerItem,
+  ManifestMetadata,
+  ManifestPackageDependency
+} from '../shared/types';
 
 interface RawLocaleYaml {
   ShortDescription?: string;
@@ -9,24 +13,53 @@ interface RawLocaleYaml {
   PublisherUrl?: string;
   License?: string;
   LicenseUrl?: string;
+  ReleaseNotes?: string;
   ReleaseNotesUrl?: string;
+}
+
+interface RawNestedInstallerFile {
+  RelativeFilePath?: string;
+  PortableCommandAlias?: string;
+}
+
+interface RawDependenciesBlock {
+  PackageDependencies?: Array<{
+    PackageIdentifier?: string;
+    MinimumVersion?: string | number;
+  }>;
 }
 
 interface RawInstallerEntry {
   Architecture?: string;
   InstallerType?: string;
   NestedInstallerType?: string;
+  NestedInstallerFiles?: RawNestedInstallerFile[];
+  PortableCommandAlias?: string;
   Scope?: string;
   InstallerLocale?: string;
   InstallerUrl?: string;
   InstallerSha256?: string;
+  ElevationRequirement?: string;
+  UpgradeBehavior?: string;
+  MinimumOSVersion?: string | number;
+  ReleaseDate?: string | Date;
+  Commands?: string[];
+  Dependencies?: RawDependenciesBlock;
 }
 
 interface RawInstallerYaml extends RawLocaleYaml {
   InstallerType?: string;
   NestedInstallerType?: string;
+  NestedInstallerFiles?: RawNestedInstallerFile[];
+  PortableCommandAlias?: string;
   Scope?: string;
   InstallerLocale?: string;
+  ElevationRequirement?: string;
+  UpgradeBehavior?: string;
+  MinimumOSVersion?: string | number;
+  ReleaseDate?: string | Date;
+  Commands?: string[];
+  Dependencies?: RawDependenciesBlock;
   Installers?: RawInstallerEntry[];
 }
 
@@ -164,6 +197,23 @@ function extractCleanInstallers(installerDoc: RawInstallerYaml): ManifestInstall
   return Array.from(bySlot.values());
 }
 
+function normalizeReleaseDate(raw: unknown): string | null {
+  if (!raw) return null;
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return raw.toISOString().slice(0, 10);
+  }
+  const s = String(raw).trim();
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : null;
+}
+
+function cleanReleaseNotesText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.slice(0, 2400);
+}
+
 export async function fetchManifestMetadata(
   repo: string,
   packageId: string,
@@ -171,7 +221,7 @@ export async function fetchManifestMetadata(
 ): Promise<ManifestMetadata | null> {
   if (!version || !packageId.includes('.')) return null;
 
-  const cacheKey = `manifest:v3:${packageId}@${version}`;
+  const cacheKey = `manifest:v4:${packageId}@${version}`;
   const inMem = memoGetManifest(cacheKey);
   if (inMem) {
     return inMem.miss ? null : (inMem.data ?? null);
@@ -208,15 +258,17 @@ export async function fetchManifestMetadata(
     }
   };
 
-  const [localeRaw, installerRaw] = await Promise.all([
+  const [localeRaw, zhLocaleRaw, installerRaw] = await Promise.all([
     fetchManifestFileWithMirrors(repo, packageId, version, `${packageId}.locale.en-US.yaml`),
+    fetchManifestFileWithMirrors(repo, packageId, version, `${packageId}.locale.zh-CN.yaml`),
     fetchManifestFileWithMirrors(repo, packageId, version, `${packageId}.installer.yaml`)
   ]);
 
   let localeDoc: RawLocaleYaml = {};
+  let zhLocaleDoc: RawLocaleYaml = {};
   let installerDoc: RawInstallerYaml = {};
 
-  if (!localeRaw && !installerRaw) {
+  if (!localeRaw && !zhLocaleRaw && !installerRaw) {
     const singleRaw = await fetchManifestFileWithMirrors(
       repo,
       packageId,
@@ -239,6 +291,7 @@ export async function fetchManifestMetadata(
   } else {
     try {
       if (localeRaw) localeDoc = (parseYaml(localeRaw) as RawLocaleYaml) ?? {};
+      if (zhLocaleRaw) zhLocaleDoc = (parseYaml(zhLocaleRaw) as RawLocaleYaml) ?? {};
       if (installerRaw) installerDoc = (parseYaml(installerRaw) as RawInstallerYaml) ?? {};
     } catch {
       await persistEnvelope({ miss: true }, 900);
@@ -248,8 +301,68 @@ export async function fetchManifestMetadata(
 
   const installers = Array.isArray(installerDoc.Installers) ? installerDoc.Installers : [];
   const archSet = new Set<string>();
+  const scopeSet = new Set<string>();
+  const cmdSet = new Set<string>();
+  const depMap = new Map<string, ManifestPackageDependency>();
+
+  const addCmd = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const c = raw.trim();
+    if (c && c.length <= 48 && cmdSet.size < 16) cmdSet.add(c);
+  };
+  const addDeps = (block: RawDependenciesBlock | undefined) => {
+    for (const d of block?.PackageDependencies ?? []) {
+      const id = (d?.PackageIdentifier ?? '').trim();
+      if (!id || !id.includes('.') || depMap.size >= 12) continue;
+      if (!depMap.has(id.toLowerCase())) {
+        depMap.set(id.toLowerCase(), {
+          packageId: id,
+          minimumVersion:
+            d?.MinimumVersion !== undefined && d?.MinimumVersion !== null
+              ? String(d.MinimumVersion).trim() || null
+              : null
+        });
+      }
+    }
+  };
+
+  if (installerDoc.Scope) scopeSet.add(String(installerDoc.Scope).trim().toLowerCase());
+  for (const c of installerDoc.Commands ?? []) addCmd(c);
+  addCmd(installerDoc.PortableCommandAlias);
+  for (const nf of installerDoc.NestedInstallerFiles ?? []) addCmd(nf?.PortableCommandAlias);
+  addDeps(installerDoc.Dependencies);
+
+  let firstElevation: string | null = installerDoc.ElevationRequirement
+    ? String(installerDoc.ElevationRequirement).trim()
+    : null;
+  let firstUpgradeBehavior: string | null = installerDoc.UpgradeBehavior
+    ? String(installerDoc.UpgradeBehavior).trim()
+    : null;
+  let firstMinOs: string | null =
+    installerDoc.MinimumOSVersion !== undefined && installerDoc.MinimumOSVersion !== null
+      ? String(installerDoc.MinimumOSVersion).trim() || null
+      : null;
+  let firstReleaseDate: string | null = normalizeReleaseDate(installerDoc.ReleaseDate);
+
   for (const inst of installers) {
     if (inst?.Architecture) archSet.add(inst.Architecture);
+    if (inst?.Scope) scopeSet.add(String(inst.Scope).trim().toLowerCase());
+    if (!firstElevation && inst?.ElevationRequirement) {
+      firstElevation = String(inst.ElevationRequirement).trim();
+    }
+    if (!firstUpgradeBehavior && inst?.UpgradeBehavior) {
+      firstUpgradeBehavior = String(inst.UpgradeBehavior).trim();
+    }
+    if (!firstMinOs && inst?.MinimumOSVersion !== undefined && inst?.MinimumOSVersion !== null) {
+      firstMinOs = String(inst.MinimumOSVersion).trim() || null;
+    }
+    if (!firstReleaseDate && inst?.ReleaseDate) {
+      firstReleaseDate = normalizeReleaseDate(inst.ReleaseDate);
+    }
+    for (const c of inst?.Commands ?? []) addCmd(c);
+    addCmd(inst?.PortableCommandAlias);
+    for (const nf of inst?.NestedInstallerFiles ?? []) addCmd(nf?.PortableCommandAlias);
+    addDeps(inst?.Dependencies);
   }
 
   const cleanInstallers = extractCleanInstallers(installerDoc);
@@ -267,24 +380,42 @@ export async function fetchManifestMetadata(
   const manifestPath = `manifests/${firstLetter}/${packageId.split('.').join('/')}/${version}`;
 
   const metadata: ManifestMetadata = {
-    shortDescription: localeDoc.ShortDescription ?? installerDoc.ShortDescription ?? null,
-    description: localeDoc.Description ?? installerDoc.Description ?? null,
+    shortDescription:
+      localeDoc.ShortDescription ??
+      zhLocaleDoc.ShortDescription ??
+      installerDoc.ShortDescription ??
+      null,
+    shortDescriptionZh: zhLocaleDoc.ShortDescription ?? null,
+    description:
+      localeDoc.Description ?? zhLocaleDoc.Description ?? installerDoc.Description ?? null,
+    descriptionZh: zhLocaleDoc.Description ?? null,
     homepage:
       localeDoc.PackageUrl ??
+      zhLocaleDoc.PackageUrl ??
       localeDoc.PublisherUrl ??
       installerDoc.PackageUrl ??
       installerDoc.PublisherUrl ??
       null,
-    license: localeDoc.License ?? installerDoc.License ?? null,
-    licenseUrl: localeDoc.LicenseUrl ?? null,
-    releaseNotesUrl: localeDoc.ReleaseNotesUrl ?? null,
-    publisherUrl: localeDoc.PublisherUrl ?? installerDoc.PublisherUrl ?? null,
+    license: localeDoc.License ?? zhLocaleDoc.License ?? installerDoc.License ?? null,
+    licenseUrl: localeDoc.LicenseUrl ?? zhLocaleDoc.LicenseUrl ?? null,
+    releaseNotesUrl: localeDoc.ReleaseNotesUrl ?? zhLocaleDoc.ReleaseNotesUrl ?? null,
+    releaseNotes: cleanReleaseNotesText(localeDoc.ReleaseNotes ?? installerDoc.ReleaseNotes),
+    releaseNotesZh: cleanReleaseNotesText(zhLocaleDoc.ReleaseNotes),
+    releaseDate: firstReleaseDate,
+    publisherUrl:
+      localeDoc.PublisherUrl ?? zhLocaleDoc.PublisherUrl ?? installerDoc.PublisherUrl ?? null,
     installerType: rawType ? rawType.toUpperCase() : null,
     architectures: Array.from(archSet),
     sampleSha256: primaryInstaller?.installerSha256 ?? rawFirst?.InstallerSha256 ?? null,
     sampleInstallerUrl: primaryInstaller?.installerUrl ?? rawFirst?.InstallerUrl ?? null,
     manifestPath,
-    installers: cleanInstallers
+    installers: cleanInstallers,
+    elevationRequirement: firstElevation,
+    scopes: Array.from(scopeSet).filter(Boolean),
+    upgradeBehavior: firstUpgradeBehavior,
+    minimumOsVersion: firstMinOs,
+    commands: Array.from(cmdSet),
+    packageDependencies: Array.from(depMap.values())
   };
 
   metric('pulse.manifest_fetch', 1, { outcome: 'fetched' });

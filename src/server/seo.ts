@@ -13,6 +13,7 @@ import {
   resolveBundledDataDir
 } from './store.js';
 import { formatEtaRangeZh } from './svg-cards.js';
+import { findPresetPackByKey, PRESET_PACKS } from '../shared/presetPacks.js';
 
 const SITE_ORIGIN = (process.env.SITE_ORIGIN || 'https://winget.zktww.cn').replace(/\/+$/, '');
 const SITEMAP_SHARD_SIZE = 5000;
@@ -618,42 +619,62 @@ export async function renderSeoHtml(
   } else if (cleanPath === '/pack') {
     activeNav = 'pack';
     const rawIds = searchParams.get('ids') ?? '';
-    const ids = rawIds
+    let ids = rawIds
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const customPackTitle = (searchParams.get('title') ?? '').trim().slice(0, 48);
+    const matchedPreset = findPresetPackByKey(searchParams.get('preset'));
+    if (ids.length === 0 && matchedPreset) {
+      ids = [...matchedPreset.ids];
+    }
+    const customPackTitle = (
+      searchParams.get('title') ??
+      (matchedPreset ? (isEn ? matchedPreset.titleEn : matchedPreset.titleZh) : '')
+    )
+      .trim()
+      .slice(0, 48);
     const isUpgradePack = searchParams.get('mode') === 'upgrade';
     if (ids.length > 0) {
       const sample = ids.slice(0, 4).join(' · ');
       const actionLabelZh = isUpgradePack ? '批量升级清单' : '批量装机单';
       const actionLabelEn = isUpgradePack ? 'Batch Upgrade Pack' : 'Windows Setup Pack';
       title = customPackTitle
-        ? `${customPackTitle} (${ids.length} ${isEn ? 'Apps' : '款软件'}) | WinGet Pulse`
+        ? `${customPackTitle} (${ids.length} ${isEn ? 'Apps' : '款软件'}) — WinGet 一键装机单 | WinGet Pulse`
         : isEn
-          ? `${actionLabelEn} (${ids.length} Apps) — .winget DSC & PowerShell | WinGet Pulse`
+          ? `${actionLabelEn} (${ids.length} Apps) — .winget DSC, UniGetUI & PowerShell | WinGet Pulse`
           : `Windows ${actionLabelZh} (${ids.length} 款软件) | WinGet Pulse`;
-      description = isEn
-        ? `Shareable Windows ${isUpgradePack ? 'upgrade' : 'install'} pack${customPackTitle ? ` "${customPackTitle}"` : ''} with ${sample}${ids.length > 4 ? ' and more' : ''}. ${isUpgradePack ? 'Upgrade installed apps via PowerShell (winget upgrade) or irm | iex.' : 'Run via irm | iex or .winget DSC.'}`
-        : `${customPackTitle ? `「${customPackTitle}」：` : ''}包含 ${sample}${ids.length > 4 ? ' 等' : ''} 共 ${ids.length} 款软件的${actionLabelZh}，${isUpgradePack ? '支持 PowerShell (.ps1) / BAT 仅升级已装软件（winget upgrade）及一行命令执行。' : '支持一行 PowerShell 直装与 .winget DSC 导出。'}`;
-      const canonSp = new URLSearchParams({ ids: ids.join(',') });
-      if (customPackTitle) canonSp.set('title', customPackTitle);
-      if (isUpgradePack) canonSp.set('mode', 'upgrade');
-      canonical = `${SITE_ORIGIN}/pack?${canonSp.toString()}`;
-      ogImage = `${SITE_ORIGIN}/og/pack.png?${canonSp.toString()}`;
+      description = matchedPreset && !rawIds
+        ? isEn
+          ? `${matchedPreset.descEn} Includes ${matchedPreset.summary}. Run via PowerShell irm | iex, .winget DSC, winget import JSON, or UniGetUI .ubundle.`
+          : `${matchedPreset.descZh} 包含 ${matchedPreset.summary} 等 ${ids.length} 款软件，支持一行 PowerShell 直装、官方 .winget DSC、winget import JSON 与 UniGetUI (.ubundle) 导出。`
+        : isEn
+          ? `Shareable Windows ${isUpgradePack ? 'upgrade' : 'install'} pack${customPackTitle ? ` "${customPackTitle}"` : ''} with ${sample}${ids.length > 4 ? ' and more' : ''}. ${isUpgradePack ? 'Upgrade installed apps via PowerShell (winget upgrade) or irm | iex.' : 'Run via irm | iex, .winget DSC, or UniGetUI .ubundle.'}`
+          : `${customPackTitle ? `「${customPackTitle}」：` : ''}包含 ${sample}${ids.length > 4 ? ' 等' : ''} 共 ${ids.length} 款软件的${actionLabelZh}，${isUpgradePack ? '支持 PowerShell (.ps1) / BAT 仅升级已装软件（winget upgrade）及一行命令执行。' : '支持一行 PowerShell 直装、.winget DSC 与 UniGetUI (.ubundle) 导出。'}`;
+      if (matchedPreset && !rawIds && !isUpgradePack) {
+        canonical = `${SITE_ORIGIN}/pack?preset=${encodeURIComponent(matchedPreset.key)}`;
+      } else {
+        const canonSp = new URLSearchParams({ ids: ids.join(',') });
+        if (customPackTitle) canonSp.set('title', customPackTitle);
+        if (isUpgradePack) canonSp.set('mode', 'upgrade');
+        canonical = `${SITE_ORIGIN}/pack?${canonSp.toString()}`;
+      }
+      const ogSp = new URLSearchParams({ ids: ids.join(',') });
+      if (customPackTitle) ogSp.set('title', customPackTitle);
+      if (isUpgradePack) ogSp.set('mode', 'upgrade');
+      ogImage = `${SITE_ORIGIN}/og/pack.png?${ogSp.toString()}`;
     } else {
       title = isEn
-        ? 'WinGet DSC & Batch Install Script Builder | WinGet Pulse'
-        : '批量装机清单生成器 (.winget DSC / PowerShell / CMD) | WinGet Pulse';
+        ? 'Curated Windows Setup Packs & WinGet DSC / UniGetUI Builder | WinGet Pulse'
+        : 'Windows 精选装机广场 & 批量装机单生成器 (.winget DSC / UniGetUI / PowerShell) | WinGet Pulse';
       description = isEn
-        ? 'Combine essential Windows apps into a declarative Microsoft WinGet Configuration (.winget) file or shareable setup URL.'
-        : '自由组合 Windows 必备软件，一键导出微软官方声明式 .winget 配置或生成可分享装机链接。';
+        ? 'Browse 9 curated Windows setup packs (Fresh PC, Full-Stack Dev, Local AI, Gamer, Creator, Open-Source) or build shareable .winget DSC, winget JSON & UniGetUI .ubundle configs.'
+        : '内置新机必装、全栈开发、AI 本地大模型、游戏玩家、纯开源平替等 9 大精选装机方案，支持一行 PowerShell 直装及导出 .winget DSC / winget JSON / UniGetUI (.ubundle)。';
     }
     graphNodes.push({
       '@type': 'BreadcrumbList',
       itemListElement: [
         { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
-        { '@type': 'ListItem', position: 2, name: isEn ? 'Install Pack' : '批量装机清单', item: `${SITE_ORIGIN}/pack` }
+        { '@type': 'ListItem', position: 2, name: isEn ? 'Setup Packs' : '批量装机清单', item: `${SITE_ORIGIN}/pack` }
       ]
     });
     const packItemCards = ids
@@ -662,12 +683,19 @@ export async function renderSeoHtml(
           `<a href="/p/${encodeURIComponent(id)}${langSuffix}" class="rounded-2xl p-3.5 block mono text-[13px]" style="background:var(--s1)">${escHtml(id)}</a>`
       )
       .join('');
+    const presetHubCards = PRESET_PACKS.map(
+      (p) =>
+        `<a href="/pack?preset=${encodeURIComponent(p.key)}${isEn ? '&amp;lang=en' : ''}" class="rounded-2xl p-4 block" style="background:var(--s1)">
+          <div class="font-semibold">${escHtml(p.emoji)} ${escHtml(isEn ? p.titleEn : p.titleZh)} (${p.ids.length})</div>
+          <div class="text-[12px] mt-1" style="color:var(--muted)">${escHtml(isEn ? p.descEn : p.descZh)}</div>
+        </a>`
+    ).join('');
     ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-5">
       <div>
-        <h1 class="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">${isEn ? 'Shareable Install Pack' : '批量装机清单'}</h1>
+        <h1 class="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">${escHtml(customPackTitle || (isEn ? 'Shareable Setup Packs & Curated Gallery' : '批量装机清单 & 精选广场'))}</h1>
         <p class="text-[13px] mt-1" style="color:var(--muted)">${escHtml(description)}</p>
       </div>
-      ${packItemCards ? `<div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">${packItemCards}</div>` : `<div class="h-48 w-full rounded-3xl skeleton"></div>`}
+      ${packItemCards ? `<div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">${packItemCards}</div>` : `<div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">${presetHubCards}</div>`}
     </div>`;
   }
 
@@ -798,10 +826,14 @@ export async function renderRouteMarkdown(
       `- **Publisher**: ${p.publisher}`,
       `- **Latest Published Version**: ${p.latestVersion ? `v${p.latestVersion}` : 'Unlisted (Pending Review)'}`,
       p.moniker ? `- **Moniker**: \`${p.moniker}\`` : '',
+      p.commands.length > 0 ? `- **CLI Commands**: ${p.commands.map((c) => `\`${c}\``).join(', ')}` : '',
       m?.license ? `- **License**: ${m.license}` : '',
       m?.homepage ? `- **Homepage**: ${m.homepage}` : '',
       m?.installerType ? `- **Installer Type**: ${m.installerType}` : '',
       m?.architectures?.length ? `- **Architectures**: ${m.architectures.join(', ')}` : '',
+      m?.scopes?.length ? `- **Install Scopes**: ${m.scopes.join(', ')}` : '',
+      m?.elevationRequirement ? `- **Elevation Requirement**: \`${m.elevationRequirement}\`` : '',
+      m?.minimumOsVersion ? `- **Minimum OS Version**: \`${m.minimumOsVersion}\`` : '',
       m?.sampleSha256 ? `- **Sample Installer SHA256**: \`${m.sampleSha256}\`` : '',
       `- **Canonical URL**: ${SITE_ORIGIN}/p/${encodeURIComponent(p.id)}`,
       `- **README Version Badge**: \`[![WinGet](${SITE_ORIGIN}/badge/pkg/${encodeURIComponent(p.id)}.svg)](${SITE_ORIGIN}/p/${encodeURIComponent(p.id)})\``,
@@ -873,15 +905,24 @@ export async function renderRouteMarkdown(
   }
 
   if (cleanPath === '/pack') {
-    const ids = (searchParams.get('ids') ?? '')
+    const matchedPreset = findPresetPackByKey(searchParams.get('preset'));
+    const rawIds = (searchParams.get('ids') ?? '')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    return `# WinGet Pulse — Batch Install Pack (${ids.length} apps)\n\n${
-      ids.length > 0
-        ? ids.map((id) => `- \`winget install -e --id ${id}\` (${SITE_ORIGIN}/p/${encodeURIComponent(id)})`).join('\n')
-        : 'Visit https://winget.zktww.cn/pack to build a shareable .winget DSC configuration.'
-    }\n`;
+    const ids = rawIds.length > 0 ? rawIds : (matchedPreset?.ids ?? []);
+    if (ids.length > 0) {
+      const heading = matchedPreset
+        ? `${matchedPreset.emoji} ${matchedPreset.titleEn} / ${matchedPreset.titleZh} (${ids.length} apps)`
+        : `WinGet Pulse — Batch Install Pack (${ids.length} apps)`;
+      return `# ${heading}\n\n${ids
+        .map((id) => `- \`winget install -e --id ${id}\` (${SITE_ORIGIN}/p/${encodeURIComponent(id)})`)
+        .join('\n')}\n`;
+    }
+    return `# WinGet Pulse — Curated Windows Setup Packs\n\n${PRESET_PACKS.map(
+      (p) =>
+        `- **${p.emoji} ${p.titleEn} (${p.titleZh})** (${p.ids.length} apps): ${SITE_ORIGIN}/pack?preset=${p.key}`
+    ).join('\n')}\n`;
   }
 
   return renderLlmsTxt();
@@ -980,10 +1021,12 @@ export function renderOpenApiJson(): Record<string, unknown> {
       '/api/packages': {
         get: {
           operationId: 'listPackages',
-          summary: 'Paginated FTS5 search and category filter over all WinGet packages',
+          summary: 'Paginated FTS5 search, category, publisher, and CLI command filter over all WinGet packages',
           parameters: [
             { name: 'q', in: 'query', schema: { type: 'string' } },
             { name: 'category', in: 'query', schema: { type: 'string' } },
+            { name: 'publisher', in: 'query', schema: { type: 'string' } },
+            { name: 'command', in: 'query', schema: { type: 'string', description: 'Exact CLI command binary name (e.g. ffmpeg, rg, git)' } },
             { name: 'mode', in: 'query', schema: { type: 'string', enum: ['all', 'inflight', 'unlisted'] } },
             { name: 'limit', in: 'query', schema: { type: 'integer', default: 24 } },
             { name: 'offset', in: 'query', schema: { type: 'integer', default: 0 } }
@@ -994,11 +1037,36 @@ export function renderOpenApiJson(): Record<string, unknown> {
       '/api/packages/{id}': {
         get: {
           operationId: 'getPackageDetail',
-          summary: 'Get full package details, YAML manifest metadata, active PRs, and related packages',
+          summary: 'Get full package details, YAML manifest metadata, trust signals, active PRs, and related packages',
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
           responses: {
             '200': { description: 'Package detail payload' },
             '404': { description: 'Package not found' }
+          }
+        }
+      },
+      '/api/packages/{id}/versions': {
+        get: {
+          operationId: 'getPackageVersions',
+          summary: 'List historical published versions of a WinGet package from microsoft/winget-pkgs',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': { description: 'Ordered version list (newest first)' },
+            '404': { description: 'Package not found' }
+          }
+        }
+      },
+      '/api/packages/{id}/manifest': {
+        get: {
+          operationId: 'getPackageVersionManifest',
+          summary: 'Fetch verified installer download URLs, SHA256 hashes, and YAML metadata for a specific historical version',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'version', in: 'query', required: true, schema: { type: 'string' } }
+          ],
+          responses: {
+            '200': { description: 'Version-specific YAML manifest metadata' },
+            '404': { description: 'Version manifest not found' }
           }
         }
       },
@@ -1039,7 +1107,12 @@ export function renderOpenApiJson(): Record<string, unknown> {
         get: {
           operationId: 'getPackageBadgeSvg',
           summary: 'Permanent SVG README badge showing published WinGet version (or live PR queue rank for pending new packages)',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'style', in: 'query', schema: { type: 'string', enum: ['flat', 'flat-square'] } },
+            { name: 'label', in: 'query', schema: { type: 'string' } },
+            { name: 'color', in: 'query', schema: { type: 'string' } }
+          ],
           responses: { '200': { description: 'SVG badge image' } }
         }
       },
@@ -1047,7 +1120,12 @@ export function renderOpenApiJson(): Record<string, unknown> {
         get: {
           operationId: 'getPrBadgeSvg',
           summary: 'Live SVG README badge showing FIFO queue rank or CDN publish state for a specific PR',
-          parameters: [{ name: 'num', in: 'path', required: true, schema: { type: 'integer' } }],
+          parameters: [
+            { name: 'num', in: 'path', required: true, schema: { type: 'integer' } },
+            { name: 'style', in: 'query', schema: { type: 'string', enum: ['flat', 'flat-square'] } },
+            { name: 'label', in: 'query', schema: { type: 'string' } },
+            { name: 'color', in: 'query', schema: { type: 'string' } }
+          ],
           responses: { '200': { description: 'SVG badge image' } }
         }
       },
@@ -1103,6 +1181,12 @@ export async function renderCoreSitemapXml(): Promise<string> {
     `  <url><loc>${SITE_ORIGIN}/packages</loc><lastmod>${lastmod}</lastmod><changefreq>daily</changefreq><priority>0.9</priority></url>`,
     `  <url><loc>${SITE_ORIGIN}/pack</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>`
   ];
+
+  for (const preset of PRESET_PACKS) {
+    urls.push(
+      `  <url><loc>${SITE_ORIGIN}/pack?preset=${escHtml(encodeURIComponent(preset.key))}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.75</priority></url>`
+    );
+  }
 
   for (const num of prNumbers) {
     urls.push(

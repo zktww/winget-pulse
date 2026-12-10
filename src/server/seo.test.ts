@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { app } from './app.js';
-import { renderSeoHtml, resetHtmlShellCacheForTests } from './seo.js';
+import { renderCoreSitemapXml, renderSeoHtml, resetHtmlShellCacheForTests } from './seo.js';
 import { parseWingetImportText } from '../shared/packParser.js';
+import { PRESET_PACKS } from '../shared/presetPacks.js';
 
 function extractTagHrefs(html: string, regex: RegExp): string[] {
   const out: string[] = [];
@@ -192,5 +193,47 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     );
     expect(imported.ids).toEqual(['Git.Git', 'Obsidian.Obsidian']);
     expect(imported.skippedSystemCount).toBe(2);
+  });
+
+  it('supports exact CLI command filtering (/api/packages?command=git) and verifies all 9 curated scenario packs exist in catalog & sitemap', async () => {
+    const cmdRes = await app.request('https://winget.zktww.cn/api/packages?command=git&limit=10');
+    expect(cmdRes.status).toBe(200);
+    const cmdJson = (await cmdRes.json()) as {
+      items: Array<{ id: string; commands: string[] }>;
+      total: number;
+    };
+    expect(cmdJson.total).toBeGreaterThan(0);
+    expect(
+      cmdJson.items.every((pkg) =>
+        pkg.commands.some((c) => c.replace(/\.exe$/i, '').toLowerCase() === 'git')
+      )
+    ).toBe(true);
+
+    // Every curated scenario pack must have a dedicated SEO canonical URL & valid catalog package IDs
+    const aiPackSeo = await renderSeoHtml('/pack', new URLSearchParams('preset=ai-local'));
+    expect(aiPackSeo.status).toBe(200);
+    const aiSignals = parseSeoSignals(aiPackSeo.html);
+    expect(aiSignals.canonicals).toEqual(['https://winget.zktww.cn/pack?preset=ai-local']);
+    expect(aiPackSeo.html).toContain('Ollama.Ollama');
+
+    const coreSitemap = await renderCoreSitemapXml();
+    for (const preset of PRESET_PACKS) {
+      expect(coreSitemap).toContain(`https://winget.zktww.cn/pack?preset=${preset.key}`);
+    }
+
+    const allPresetIds = Array.from(new Set(PRESET_PACKS.flatMap((p) => p.ids)));
+    const batchRes = await app.request(
+      `https://winget.zktww.cn/api/packages/batch?ids=${encodeURIComponent(allPresetIds.join(','))}`
+    );
+    expect(batchRes.status).toBe(200);
+    const batchJson = (await batchRes.json()) as {
+      items: Array<{ id: string; latestVersion: string | null }>;
+    };
+    const resolvedPublished = new Set(
+      batchJson.items.filter((i) => Boolean(i.latestVersion)).map((i) => i.id.toLowerCase())
+    );
+    for (const expectedId of allPresetIds) {
+      expect(resolvedPublished.has(expectedId.toLowerCase())).toBe(true);
+    }
   });
 });

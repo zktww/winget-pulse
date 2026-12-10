@@ -11,48 +11,89 @@ const IGNORED_TOKENS = new Set([
   'winget-upgrade.ps1',
   'winget-pack.bat',
   'winget-upgrade.bat',
+  'winget-packages.json',
+  'winget-pack.ubundle',
   'apps.json'
 ]);
 
 const FILE_EXT_RE =
-  /\.(?:exe|msi|msix|appx|zip|json|ya?ml|ps1|bat|cmd|winget|svg|png|html|js|ts|md|txt)$/i;
+  /\.(?:exe|msi|msix|appx|zip|json|ubundle|ya?ml|ps1|bat|cmd|winget|svg|png|html|js|ts|md|txt)$/i;
 const VALID_PKG_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,60}\.[A-Za-z0-9][A-Za-z0-9._+-]{0,80}$/;
 
 export function parseWingetImportText(rawText: string): {
   ids: string[];
   skippedSystemCount: number;
+  skippedOtherManagerCount: number;
+  detectedFormat: 'winget-json' | 'ubundle' | 'text';
 } {
   const trimmed = rawText.trim();
-  if (!trimmed) return { ids: [], skippedSystemCount: 0 };
+  if (!trimmed) {
+    return { ids: [], skippedSystemCount: 0, skippedOtherManagerCount: 0, detectedFormat: 'text' };
+  }
 
   const candidates: string[] = [];
+  let skippedOtherManagerCount = 0;
+  let detectedFormat: 'winget-json' | 'ubundle' | 'text' = 'text';
+  let parsedStructuredJson = false;
 
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       const parsed = JSON.parse(trimmed) as {
+        export_version?: number;
         Sources?: Array<{ Packages?: Array<{ PackageIdentifier?: string; Id?: string }> }>;
-        Packages?: Array<{ PackageIdentifier?: string; Id?: string }>;
+        Packages?: Array<{ PackageIdentifier?: string; Id?: string; ManagerName?: string }>;
+        packages?: Array<{
+          Id?: string;
+          PackageIdentifier?: string;
+          ManagerName?: string;
+          Source?: string;
+        }>;
       };
       if (Array.isArray(parsed)) {
+        parsedStructuredJson = true;
+        detectedFormat = 'winget-json';
         for (const item of parsed) {
           if (typeof item === 'string') candidates.push(item);
           else if (item && typeof item === 'object') {
             const id =
-              (item as { PackageIdentifier?: string; id?: string }).PackageIdentifier ??
+              (item as { PackageIdentifier?: string; Id?: string; id?: string }).PackageIdentifier ??
+              (item as { Id?: string; id?: string }).Id ??
               (item as { id?: string }).id;
             if (id) candidates.push(id);
           }
         }
       } else {
-        for (const src of parsed.Sources ?? []) {
-          for (const pkg of src.Packages ?? []) {
+        if (Array.isArray(parsed.packages) || typeof parsed.export_version === 'number') {
+          parsedStructuredJson = true;
+          detectedFormat = 'ubundle';
+          for (const pkg of parsed.packages ?? []) {
+            const mgr = (pkg.ManagerName ?? '').trim().toLowerCase();
+            if (mgr && mgr !== 'winget') {
+              skippedOtherManagerCount++;
+              continue;
+            }
+            const id = pkg.Id ?? pkg.PackageIdentifier;
+            if (id) candidates.push(id);
+          }
+        }
+        if (Array.isArray(parsed.Sources) || Array.isArray(parsed.Packages)) {
+          parsedStructuredJson = true;
+          if (detectedFormat === 'text') detectedFormat = 'winget-json';
+          for (const src of parsed.Sources ?? []) {
+            for (const pkg of src.Packages ?? []) {
+              if (pkg.PackageIdentifier) candidates.push(pkg.PackageIdentifier);
+              else if (pkg.Id) candidates.push(pkg.Id);
+            }
+          }
+          for (const pkg of parsed.Packages ?? []) {
+            const mgr = (pkg.ManagerName ?? '').trim().toLowerCase();
+            if (mgr && mgr !== 'winget') {
+              skippedOtherManagerCount++;
+              continue;
+            }
             if (pkg.PackageIdentifier) candidates.push(pkg.PackageIdentifier);
             else if (pkg.Id) candidates.push(pkg.Id);
           }
-        }
-        for (const pkg of parsed.Packages ?? []) {
-          if (pkg.PackageIdentifier) candidates.push(pkg.PackageIdentifier);
-          else if (pkg.Id) candidates.push(pkg.Id);
         }
       }
     } catch {
@@ -60,7 +101,7 @@ export function parseWingetImportText(rawText: string): {
     }
   }
 
-  if (candidates.length === 0) {
+  if (candidates.length === 0 && !parsedStructuredJson) {
     const tokens = trimmed.split(/[\s,;'"`()[\]{}]+/);
     for (const tok of tokens) {
       const clean = tok.trim();
@@ -93,10 +134,15 @@ export function parseWingetImportText(rawText: string): {
     ids.push(id);
   }
 
-  return { ids: ids.slice(0, 80), skippedSystemCount };
+  return {
+    ids: ids.slice(0, 80),
+    skippedSystemCount,
+    skippedOtherManagerCount,
+    detectedFormat
+  };
 }
 
-export type PackExportFormat = 'dsc' | 'ps1' | 'cmd';
+export type PackExportFormat = 'dsc' | 'ps1' | 'cmd' | 'json' | 'ubundle';
 export type PackActionMode = 'install' | 'upgrade';
 
 export function generatePackScript(
@@ -104,7 +150,11 @@ export function generatePackScript(
   format: PackExportFormat,
   silent: boolean,
   shareUrl?: string,
-  opts?: { actionMode?: PackActionMode; packTitle?: string }
+  opts?: {
+    actionMode?: PackActionMode;
+    packTitle?: string;
+    resolvedPackages?: Array<{ id: string; name?: string | null }>;
+  }
 ): { code: string; filename: string; usageHintZh: string; usageHintEn: string } {
   const actionMode: PackActionMode = opts?.actionMode ?? 'install';
   const isUpgrade = actionMode === 'upgrade';
@@ -176,6 +226,78 @@ export function generatePackScript(
       filename: fileBase,
       usageHintZh: `运行方式: 在 PowerShell 终端粘贴执行或保存为 ${fileBase}`,
       usageHintEn: `Run in PowerShell terminal or save as ${fileBase}`
+    };
+  }
+
+  if (format === 'json') {
+    const payload = {
+      $schema: 'https://aka.ms/winget-packages.schema.2.0.json',
+      CreationDate: new Date().toISOString(),
+      Sources: [
+        {
+          Packages: packageIds.map((id) => ({ PackageIdentifier: id })),
+          SourceDetails: {
+            Argument: 'https://cdn.winget.microsoft.com/cache',
+            Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe',
+            Name: 'winget',
+            Type: 'Microsoft.PreIndexed.Package'
+          }
+        }
+      ],
+      WinGetVersion: '1.9.25200'
+    };
+    return {
+      code: `${JSON.stringify(payload, null, 2)}\n`,
+      filename: 'winget-packages.json',
+      usageHintZh: isUpgrade
+        ? '提示: winget import 遇到未装软件也会安装 · 运行: winget import -i winget-packages.json --ignore-unavailable --accept-package-agreements --accept-source-agreements'
+        : '运行命令: winget import -i winget-packages.json --ignore-unavailable --accept-package-agreements --accept-source-agreements',
+      usageHintEn: isUpgrade
+        ? 'Note: winget import also installs missing apps · Run: winget import -i winget-packages.json --ignore-unavailable --accept-package-agreements --accept-source-agreements'
+        : 'Run: winget import -i winget-packages.json --ignore-unavailable --accept-package-agreements --accept-source-agreements'
+    };
+  }
+
+  if (format === 'ubundle') {
+    const nameMap = new Map<string, string>();
+    for (const item of opts?.resolvedPackages ?? []) {
+      if (item.id && item.name) nameMap.set(item.id.toLowerCase(), item.name);
+    }
+    const bundlePayload = {
+      export_version: 3,
+      packages: packageIds.map((id) => ({
+        Id: id,
+        Name: nameMap.get(id.toLowerCase()) ?? (id.split('.').slice(1).join(' ') || id),
+        Version: '',
+        Source: 'winget',
+        ManagerName: 'Winget',
+        InstallationOptions: {
+          SkipHashCheck: false,
+          InteractiveInstallation: !silent,
+          RunAsAdministrator: false,
+          Architecture: '',
+          InstallationScope: '',
+          CustomParameters: [],
+          PreRelease: false,
+          CustomInstallLocation: '',
+          Version: ''
+        },
+        Updates: {
+          UpdatesIgnored: false,
+          IgnoredVersion: ''
+        }
+      })),
+      incompatible_packages_info:
+        'Generated by WinGet Pulse — compatible with UniGetUI (formerly WingetUI) 3.x',
+      incompatible_packages: []
+    };
+    return {
+      code: `${JSON.stringify(bundlePayload, null, 2)}\n`,
+      filename: 'winget-pack.ubundle',
+      usageHintZh:
+        '运行方式: 下载 winget-pack.ubundle 后，用桌面端 UniGetUI (原 WingetUI) 打开软件包束即可图形化勾选安装或更新',
+      usageHintEn:
+        'Open winget-pack.ubundle in UniGetUI (formerly WingetUI) -> Package Bundles -> Open Bundle'
     };
   }
 

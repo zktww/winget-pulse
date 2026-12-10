@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { findPresetPackByKey } from '../../shared/presetPacks';
 
 export type RouteState =
   | { name: 'home' }
@@ -8,13 +9,20 @@ export type RouteState =
       category?: string;
       mode?: string;
       publisher?: string;
+      command?: string;
       page?: number;
     }
   | { name: 'package'; id: string }
   | { name: 'pr'; num: number }
   | { name: 'queue'; filter?: string; sort?: string; q?: string; page?: number }
   | { name: 'author'; handle: string }
-  | { name: 'pack'; ids: string[]; title?: string; mode?: 'install' | 'upgrade' };
+  | {
+      name: 'pack';
+      ids: string[];
+      title?: string;
+      mode?: 'install' | 'upgrade';
+      preset?: string;
+    };
 
 export function parseCurrentRoute(pathname: string, search: string): RouteState {
   const clean = pathname.replace(/\/+$/, '') || '/';
@@ -55,23 +63,37 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
       category: params.get('category') ?? undefined,
       mode: params.get('mode') ?? undefined,
       publisher: params.get('publisher') ?? undefined,
+      command: params.get('command') ?? undefined,
       page: Number.isInteger(rawPage) && rawPage > 1 ? rawPage : undefined
     };
   }
 
   if (clean === '/pack') {
     const rawIds = params.get('ids') ?? '';
-    const ids = rawIds
+    let ids = rawIds
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const rawPreset = (params.get('preset') ?? '').trim() || undefined;
+    const matchedPreset = findPresetPackByKey(rawPreset);
+    if (ids.length === 0 && matchedPreset) {
+      ids = [...matchedPreset.ids];
+    }
     const rawTitle = (params.get('title') ?? '').trim();
+    const effectiveTitle =
+      rawTitle ||
+      (matchedPreset
+        ? params.get('lang')?.toLowerCase() === 'en'
+          ? matchedPreset.titleEn
+          : matchedPreset.titleZh
+        : '');
     const rawMode = params.get('mode') === 'upgrade' ? 'upgrade' : undefined;
     return {
       name: 'pack',
       ids,
-      title: rawTitle ? rawTitle.slice(0, 48) : undefined,
-      mode: rawMode
+      title: effectiveTitle ? effectiveTitle.slice(0, 48) : undefined,
+      mode: rawMode,
+      preset: matchedPreset?.key
     };
   }
 
@@ -103,14 +125,30 @@ export function buildHref(route: RouteState): string {
       if (route.category && route.category !== 'all') sp.set('category', route.category);
       if (route.mode && route.mode !== 'all') sp.set('mode', route.mode);
       if (route.publisher) sp.set('publisher', route.publisher);
+      if (route.command) sp.set('command', route.command);
       if (route.page && route.page > 1) sp.set('page', String(route.page));
       const qs = sp.toString();
       return qs ? `/packages?${qs}` : '/packages';
     }
     case 'pack': {
       const sp = new URLSearchParams();
-      if (route.ids.length > 0) sp.set('ids', route.ids.join(','));
-      if (route.title && route.title.trim()) sp.set('title', route.title.trim().slice(0, 48));
+      if (route.preset && route.ids.length === 0) {
+        sp.set('preset', route.preset);
+      } else if (route.ids.length > 0) {
+        const presetObj = route.preset ? findPresetPackByKey(route.preset) : null;
+        if (
+          presetObj &&
+          presetObj.ids.join(',') === route.ids.join(',') &&
+          route.mode !== 'upgrade'
+        ) {
+          sp.set('preset', presetObj.key);
+        } else {
+          sp.set('ids', route.ids.join(','));
+          if (route.title && route.title.trim()) sp.set('title', route.title.trim().slice(0, 48));
+        }
+      } else if (route.title && route.title.trim()) {
+        sp.set('title', route.title.trim().slice(0, 48));
+      }
       if (route.mode === 'upgrade') sp.set('mode', 'upgrade');
       const qs = sp.toString();
       return qs ? `/pack?${qs}` : '/pack';

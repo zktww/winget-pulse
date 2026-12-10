@@ -1,68 +1,12 @@
 import type { InflightPrItem, PackageCategory } from '../shared/types';
+export {
+  findPresetPackByKey,
+  PRESET_PACKS,
+  type PresetPack,
+  type PresetPackGroup
+} from '../shared/presetPacks';
 
 export type Locale = 'zh' | 'en';
-
-export interface PresetPack {
-  key: string;
-  emoji: string;
-  titleZh: string;
-  titleEn: string;
-  usesLabelZh: string;
-  usesLabelEn: string;
-  summary: string;
-  ids: string[];
-}
-
-export const PRESET_PACKS: PresetPack[] = [
-  {
-    key: 'dev',
-    emoji: '🧑‍💻',
-    titleZh: '开发者必备',
-    titleEn: 'Developer Essentials',
-    usesLabelZh: '5 款核心工具',
-    usesLabelEn: '5 core apps',
-    summary: 'VS Code · Git · Node.js LTS · Windows Terminal · PowerToys',
-    ids: [
-      'Microsoft.VisualStudioCode',
-      'Git.Git',
-      'OpenJS.NodeJS.LTS',
-      'Microsoft.WindowsTerminal',
-      'Microsoft.PowerToys'
-    ]
-  },
-  {
-    key: 'design',
-    emoji: '🎨',
-    titleZh: '设计与创作套装',
-    titleEn: 'Creator & Design Suite',
-    usesLabelZh: '5 款创作利器',
-    usesLabelEn: '5 creative apps',
-    summary: 'Figma · Blender · Inkscape · OBS Studio · ShareX',
-    ids: [
-      'Figma.Figma',
-      'BlenderFoundation.Blender',
-      'Inkscape.Inkscape',
-      'OBSProject.OBSStudio',
-      'ShareX.ShareX'
-    ]
-  },
-  {
-    key: 'fresh-pc',
-    emoji: '🚀',
-    titleZh: '新电脑一键装',
-    titleEn: 'Fresh PC Starter',
-    usesLabelZh: '5 款装机常备',
-    usesLabelEn: '5 daily essentials',
-    summary: 'Chrome · 7-Zip · VLC · Everything · Obsidian',
-    ids: [
-      'Google.Chrome',
-      '7zip.7zip',
-      'VideoLAN.VLC',
-      'voidtools.Everything',
-      'Obsidian.Obsidian'
-    ]
-  }
-];
 
 export function detectInitialLocale(): Locale {
   if (typeof window === 'undefined') return 'zh';
