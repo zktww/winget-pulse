@@ -299,17 +299,14 @@ export function PackageDetailView({
     selectedVersion && pkg.latestVersion && selectedVersion !== pkg.latestVersion
   );
   const activeVersion = selectedVersion ?? pkg.latestVersion;
-  const activeManifest = isHistorical ? (historicalManifest ?? manifest) : manifest;
+  // Version-specific assets (direct download URLs, SHA256, YAML path, release notes) come strictly
+  // from historicalManifest when viewing an older version so latest hashes never bleed into historical views.
+  const versionManifest = isHistorical ? historicalManifest : manifest;
+  const activeManifest = versionManifest ?? manifest;
 
-  // Fallback candidate versions before lazy API loads (from latestVersion + recentMergedPrs)
+  // Use authoritative Git directory tree versions (plus published latestVersion before lazy fetch resolves)
   const mergedCandidateVersions = Array.from(
-    new Set(
-      [
-        pkg.latestVersion,
-        ...(versionList ?? []),
-        ...recentMergedPrs.map((m) => m.targetVersion)
-      ].filter((v): v is string => Boolean(v))
-    )
+    new Set([pkg.latestVersion, ...(versionList ?? [])].filter((v): v is string => Boolean(v)))
   );
   const filteredVersions = versionFilter.trim()
     ? mergedCandidateVersions.filter((v) =>
@@ -351,8 +348,8 @@ export function PackageDetailView({
 
   const activeReleaseNotes =
     locale === 'zh'
-      ? (activeManifest?.releaseNotesZh ?? activeManifest?.releaseNotes ?? null)
-      : (activeManifest?.releaseNotes ?? activeManifest?.releaseNotesZh ?? null);
+      ? (versionManifest?.releaseNotesZh ?? versionManifest?.releaseNotes ?? null)
+      : (versionManifest?.releaseNotes ?? versionManifest?.releaseNotesZh ?? null);
 
   // Merge SQLite commands2 + YAML Commands/PortableCommandAlias
   const allCommands = (() => {
@@ -471,8 +468,8 @@ export function PackageDetailView({
     }
   })();
 
-  const shaShort = activeManifest?.sampleSha256
-    ? `${activeManifest.sampleSha256.slice(0, 8)}…${activeManifest.sampleSha256.slice(-4)}`
+  const shaShort = versionManifest?.sampleSha256
+    ? `${versionManifest.sampleSha256.slice(0, 8)}…${versionManifest.sampleSha256.slice(-4)}`
     : '—';
 
   return (
@@ -873,16 +870,16 @@ export function PackageDetailView({
             <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
               SHA256 {isHistorical ? `(v${activeVersion})` : ''}
             </span>
-            {activeManifest?.sampleSha256 ? (
+            {!historicalLoading && versionManifest?.sampleSha256 ? (
               <CopyButton
-                text={activeManifest.sampleSha256}
+                text={versionManifest.sampleSha256}
                 label={locale === 'zh' ? '复制' : 'Copy'}
                 locale={locale}
                 className="text-[11px] font-medium text-[var(--brand)] hover:underline"
               />
             ) : null}
           </div>
-          <div className="mt-1 font-semibold mono text-[13px] truncate" title={activeManifest?.sampleSha256 ?? ''}>
+          <div className="mt-1 font-semibold mono text-[13px] truncate" title={versionManifest?.sampleSha256 ?? ''}>
             {historicalLoading ? (locale === 'zh' ? '加载中…' : 'Loading…') : shaShort}
           </div>
         </div>
@@ -972,22 +969,22 @@ export function PackageDetailView({
       {/* Official Direct Installer Downloads & Multi-Arch SHA256 Table */}
       {(() => {
         const installerRows: ManifestInstallerItem[] =
-          activeManifest?.installers && activeManifest.installers.length > 0
-            ? activeManifest.installers
-            : activeManifest?.sampleInstallerUrl
+          versionManifest?.installers && versionManifest.installers.length > 0
+            ? versionManifest.installers
+            : versionManifest?.sampleInstallerUrl
               ? [
                   {
-                    architecture: activeManifest.architectures?.[0] ?? 'x64',
-                    installerType: activeManifest.installerType,
+                    architecture: versionManifest.architectures?.[0] ?? 'x64',
+                    installerType: versionManifest.installerType,
                     scope: null,
                     installerLocale: null,
-                    installerUrl: activeManifest.sampleInstallerUrl,
-                    installerSha256: activeManifest.sampleSha256
+                    installerUrl: versionManifest.sampleInstallerUrl,
+                    installerSha256: versionManifest.sampleSha256
                   }
                 ]
               : [];
 
-        if (installerRows.length === 0) return null;
+        if (installerRows.length === 0 && !historicalLoading) return null;
 
         const parseDownloadMeta = (rawUrl: string) => {
           try {
@@ -1016,9 +1013,9 @@ export function PackageDetailView({
                     : 'Verified upstream vendor URLs & SHA256 from winget-pkgs'}
                 </span>
               </h2>
-              {activeManifest?.manifestPath ? (
+              {versionManifest?.manifestPath ? (
                 <a
-                  href={`https://github.com/microsoft/winget-pkgs/tree/master/${activeManifest.manifestPath}`}
+                  href={`https://github.com/microsoft/winget-pkgs/tree/master/${versionManifest.manifestPath}`}
                   target="_blank"
                   rel="noreferrer"
                   className="text-[12px] font-medium hover:underline"

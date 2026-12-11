@@ -32,6 +32,22 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
       targetVersion: '0.9.1',
       inferredLane: 'update'
     });
+
+    // Strips trailing Git tag remarks like "(2.56.1.windows.2)" while preserving real versions like "2.13.2 (07-06-2024)"
+    expect(
+      parsePrTitleAndPaths('New version: Git.Git version 2.56.1.2 (2.56.1.windows.2)')
+    ).toEqual({
+      packageId: 'Git.Git',
+      targetVersion: '2.56.1.2',
+      inferredLane: 'update'
+    });
+    expect(
+      parsePrTitleAndPaths('New version: CloudCompare.CloudCompare version 2.13.2 (07-06-2024)')
+    ).toEqual({
+      packageId: 'CloudCompare.CloudCompare',
+      targetVersion: '2.13.2 (07-06-2024)',
+      inferredLane: 'update'
+    });
   });
 
   it('falls back to deterministic manifest path extraction when PR title is free-form', () => {
@@ -103,6 +119,15 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
       false
     );
     expect(waivedPr.stage).toBe('moderator');
+
+    // Stage-2 Sandbox VM validation (Azure-Pipeline-Passed without Validation-Completed) remains in validating
+    const stage2SandboxPr = classifyPrLabels(
+      ['Azure-Pipeline-Passed', 'New-Manifest'],
+      'New version: Foo.Bar version 1.0.3',
+      'update',
+      false
+    );
+    expect(stage2SandboxPr.stage).toBe('validating');
   });
 
   it('assigns separate FIFO queue ranks for update lane vs newpkg lane', () => {

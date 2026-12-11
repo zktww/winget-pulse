@@ -24,6 +24,28 @@ const TITLE_PATTERNS: Array<{ regex: RegExp; lane?: PrLane }> = [
   { regex: /^\[?([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_+-]+)+)\]?\s*[:\-–]\s*v?([0-9][^\s]*)$/i }
 ];
 
+function cleanParsedTitleVersion(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Strip trailing PR-title remarks that repeat the version or annotate upstream Git tags,
+  // e.g. "2.56.1.2 (2.56.1.windows.2)" -> "2.56.1.2", while preserving real versions like "2.13.2 (07-06-2024)"
+  const parenMatch = trimmed.match(/^([^\s()]+)\s+\(([^)]+)\)$/);
+  if (parenMatch) {
+    const [, baseVer, note] = parenMatch;
+    const majorMinor = baseVer.split('.').slice(0, 2).join('.');
+    const cleanNote = note.trim().replace(/^v/i, '');
+    if (
+      (majorMinor.includes('.') && cleanNote.startsWith(`${majorMinor}.`)) ||
+      /\b(?:windows|tag|commit|sha|release)\b/i.test(note)
+    ) {
+      return baseVer;
+    }
+  }
+  return trimmed;
+}
+
 export function parsePrTitleAndPaths(title: string, filePaths?: string[]): ParsedPrTarget {
   const trimmed = title.trim();
 
@@ -32,7 +54,7 @@ export function parsePrTitleAndPaths(title: string, filePaths?: string[]): Parse
     if (match && match[1]?.includes('.')) {
       return {
         packageId: match[1].trim(),
-        targetVersion: match[2] ? match[2].trim() : null,
+        targetVersion: cleanParsedTitleVersion(match[2]),
         inferredLane: lane ?? 'update'
       };
     }
@@ -183,7 +205,7 @@ export function classifyPrLabels(
     return { stage: 'publishing', lane, blockingReason: null };
   }
 
-  if (set.has('Validation-Completed') || set.has('Azure-Pipeline-Passed')) {
+  if (set.has('Validation-Completed') || set.has('Manual-Validation-Completed')) {
     return { stage: 'moderator', lane, blockingReason: null };
   }
 

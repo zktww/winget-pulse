@@ -296,7 +296,7 @@ export function PackagesCatalogView({
                       <>
                         <CopyButton
                           text={cmd}
-                          label={`$ winget install ${pkg.moniker ?? pkg.name.slice(0, 12)}`}
+                          label={`$ winget install ${pkg.moniker ?? pkg.id}`}
                           locale={locale}
                           title={cmd}
                           onCopied={() =>

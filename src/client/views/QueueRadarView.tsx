@@ -132,6 +132,17 @@ export function QueueRadarView({
 
   const funnel = overview?.funnel;
   const totalOpen = Math.max(1, funnel?.totalOpen ?? 6380);
+  const pendingCdnCount = funnel
+    ? Math.max(
+        0,
+        funnel.validating +
+          funnel.moderatorUpdate +
+          funnel.moderatorNewPkg +
+          funnel.publishing +
+          funnel.blocked -
+          funnel.totalOpen
+      )
+    : 0;
 
   const segPct = useMemo(() => {
     if (!funnel) {
@@ -187,8 +198,8 @@ export function QueueRadarView({
           </h1>
           <p className="text-[13px] mt-1" style={{ color: 'var(--muted)' }}>
             {locale === 'zh'
-              ? `microsoft/winget-pkgs 全部 ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} 个在审 PR 的实时闯关分布与全量检索`
-              : `Live pipeline breakdown & full search across ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} open PRs`}
+              ? `microsoft/winget-pkgs 全部 ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} 个在审 PR${pendingCdnCount > 0 ? `（另含 ${pendingCdnCount} 个刚合并待刷 CDN）` : ''}的实时闯关分布与全量检索`
+              : `Live pipeline breakdown across ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} open PRs${pendingCdnCount > 0 ? ` (+${pendingCdnCount} merged syncing to CDN)` : ''}`}
           </p>
         </div>
 

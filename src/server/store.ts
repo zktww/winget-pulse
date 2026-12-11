@@ -62,9 +62,7 @@ const BLOCKING_LABEL_LIST = [
   'Error-Installer-Availability'
 ];
 
-const NO_BLOCKING_FILTER = `-draft:true ${BLOCKING_LABEL_LIST.slice(0, 16)
-  .map((l) => `-label:${l}`)
-  .join(' ')}`;
+const NO_BLOCKING_FILTER = `-draft:true ${BLOCKING_LABEL_LIST.map((l) => `-label:${l}`).join(' ')}`;
 
 const BLOCKING_LABELS_CSV = BLOCKING_LABEL_LIST.join(',');
 
@@ -594,7 +592,7 @@ async function fetchGlobalTelemetry(): Promise<{
         modNewPkg: search(query: "repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} label:New-Package", type: ISSUE) { issueCount }
         modUpdate: search(query: "repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} -label:New-Package", type: ISSUE) { issueCount }
         openApproved: search(query: "repo:${WINGET_REPO} is:pr is:open label:Moderator-Approved ${NO_BLOCKING_FILTER}", type: ISSUE) { issueCount }
-        validating: search(query: "repo:${WINGET_REPO} is:pr is:open -label:Validation-Completed -label:Azure-Pipeline-Passed -label:Moderator-Approved ${NO_BLOCKING_FILTER}", type: ISSUE) { issueCount }
+        validating: search(query: "repo:${WINGET_REPO} is:pr is:open -label:Validation-Completed -label:Moderator-Approved ${NO_BLOCKING_FILTER}", type: ISSUE) { issueCount }
         merged24h: search(query: "repo:${WINGET_REPO} is:pr is:merged merged:>=${since24hIso}", type: ISSUE) { issueCount }
         mergedNewPkg24h: search(query: "repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since24hIso}", type: ISSUE) { issueCount }
         mergedNewPkg7d: search(query: "repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since7dIso}", type: ISSUE) { issueCount }
@@ -1086,8 +1084,8 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     metric('pulse.pr_sync.duration_ms', Math.round(performance.now() - startedAt));
 
     await Promise.all([
-      cacheSet('pr-snapshot:v7', snapshot, 600),
-      cacheSet('pr-snapshot:backup:v7', snapshot, 7 * 86400)
+      cacheSet('pr-snapshot:v8', snapshot, 600),
+      cacheSet('pr-snapshot:backup:v8', snapshot, 7 * 86400)
     ]);
     return snapshot;
   } catch (err) {
@@ -1100,6 +1098,7 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     );
     if (prSnapshotState) return prSnapshotState;
     const backup =
+      (await cacheGet<PrSnapshot>('pr-snapshot:backup:v8')) ??
       (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7')) ??
       (await cacheGet<PrSnapshot>('pr-snapshot:backup:v6'));
     if (backup && backup.globalCounts) {
@@ -1141,13 +1140,14 @@ async function peekPrSnapshotNonBlocking(cat?: CatalogState): Promise<PrSnapshot
     return prSnapshotState;
   }
 
-  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v7');
+  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v8');
   if (cached && cached.globalCounts) {
     prSnapshotState = cached;
     return cached;
   }
 
   const backup =
+    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v8')) ??
     (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7')) ??
     (await cacheGet<PrSnapshot>('pr-snapshot:backup:v6'));
   triggerBackgroundPrRefresh(cat);
@@ -1166,7 +1166,7 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     return prSnapshotState;
   }
 
-  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v7');
+  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v8');
   if (cached && cached.globalCounts) {
     prSnapshotState = cached;
     return cached;
@@ -1174,6 +1174,7 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
 
   // Serve warm 7-day backup immediately (SWR) while refreshing fresh telemetry in background
   const backup =
+    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v8')) ??
     (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7')) ??
     (await cacheGet<PrSnapshot>('pr-snapshot:backup:v6'));
   if (backup && backup.globalCounts) {
@@ -2382,7 +2383,7 @@ export async function getPackageDetail(
 
   const resolveMergedPrs = async (): Promise<RecentMergedPrItem[]> => {
     if (snapMerged.length > 0 || !pkgRow) return snapMerged;
-    const pkgHistKey = `pkg-merged:v4:${lowerId}`;
+    const pkgHistKey = `pkg-merged:v5:${lowerId}`;
     const cachedHist = await cacheGet<RecentMergedPrItem[]>(pkgHistKey);
     if (cachedHist !== null) {
       return cachedHist;
@@ -2447,7 +2448,7 @@ export async function getPackageDetail(
   };
 }
 
-const SAFE_VERSION_DIR_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+const SAFE_VERSION_DIR_RE = /^(?!\.\.?$)[A-Za-z0-9][A-Za-z0-9 ._+,()#@-]{0,79}$/;
 
 export function compareVersionsDesc(a: string, b: string): number {
   if (a === b) return 0;
@@ -2805,7 +2806,7 @@ export async function queryQueuePage(opts: {
     };
   }
 
-  const cacheKey = `queue-page:v3:${filter}:${sort}:${q.toLowerCase()}:${requestedPage}:${perPage}`;
+  const cacheKey = `queue-page:v4:${filter}:${sort}:${q.toLowerCase()}:${requestedPage}:${perPage}`;
   const cached = await cacheGet<PaginatedQueueResponse>(cacheKey);
   if (cached) return cached;
 
@@ -2905,7 +2906,7 @@ export async function queryQueuePage(opts: {
   } else if (filter === 'newpkg') {
     filterClause = `${GREEN_MOD_FILTER} label:New-Package`;
   } else if (filter === 'validating') {
-    filterClause = `-label:Validation-Completed -label:Azure-Pipeline-Passed -label:Moderator-Approved ${NO_BLOCKING_FILTER}`;
+    filterClause = `-label:Validation-Completed -label:Moderator-Approved ${NO_BLOCKING_FILTER}`;
   } else if (filter === 'publishing') {
     filterClause = `label:Moderator-Approved ${NO_BLOCKING_FILTER}`;
   } else if (filter === 'blocked') {
