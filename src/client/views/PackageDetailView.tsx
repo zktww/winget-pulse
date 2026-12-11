@@ -1080,7 +1080,10 @@ export function PackageDetailView({
                       <div className="min-w-0 truncate ml-1" title={inst.installerUrl}>
                         <span className="font-medium truncate">{fileName}</span>
                         {host && host !== fileName ? (
-                          <span className="mono text-[11px] ml-1.5" style={{ color: 'var(--muted)' }}>
+                          <span
+                            className="hidden sm:inline mono text-[11px] ml-1.5"
+                            style={{ color: 'var(--muted)' }}
+                          >
                             ({host})
                           </span>
                         ) : null}

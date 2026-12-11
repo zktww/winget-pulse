@@ -103,33 +103,75 @@ export function classifyPrLabels(
   }
 
   let blockingReason: string | null = null;
+  const hasUnwaived = (lbl: string): boolean => set.has(lbl) && !set.has(`Waived-${lbl}`);
 
-  if (set.has('Error-Hash-Mismatch') || set.has('Installer-Hash-Mismatch')) {
+  if (set.has('Draft')) {
+    blockingReason = '当前处于草稿状态 (Draft PR)，转为 Ready for review 后才会进入审核队列';
+  } else if (hasUnwaived('Error-Hash-Mismatch') || hasUnwaived('Installer-Hash-Mismatch')) {
     blockingReason = '安装包 SHA256 哈希与上游下载文件不一致 (Error-Hash-Mismatch)';
-  } else if (set.has('Validation-404-Error')) {
-    blockingReason = '安装包下载链接返回 404 Not Found (Validation-404-Error)';
-  } else if (set.has('Validation-Defender-Error') || set.has('Validation-SmartScreen-Error')) {
+  } else if (hasUnwaived('Validation-404-Error') || hasUnwaived('Error-Installer-Availability')) {
+    blockingReason = '安装包下载链接不可用或返回 404 (Validation-404-Error)';
+  } else if (
+    hasUnwaived('Validation-Defender-Error') ||
+    hasUnwaived('Validation-SmartScreen-Error') ||
+    hasUnwaived('Validation-Virus-Scan-Error') ||
+    hasUnwaived('PUA-Detection')
+  ) {
     blockingReason = '触发 Defender / SmartScreen 安全信誉告警，需人工豁免或申诉';
   } else if (
-    set.has('Binary-Validation-Error') ||
-    set.has('Validation-Executable-Error') ||
-    set.has('Validation-Unattended-Failed')
+    hasUnwaived('Binary-Validation-Error') ||
+    hasUnwaived('Validation-Executable-Error') ||
+    hasUnwaived('Validation-Unattended-Failed') ||
+    hasUnwaived('Validation-Installation-Error') ||
+    hasUnwaived('Installation-Validation-Error')
   ) {
     blockingReason = '沙箱静默安装测试失败 (Binary / Unattended Validation Error)';
-  } else if (set.has('Manifest-Validation-Error') || set.has('Manifest-Version-Deprecated')) {
+  } else if (
+    hasUnwaived('Manifest-Validation-Error') ||
+    hasUnwaived('Manifest-Version-Deprecated') ||
+    hasUnwaived('Manifest-Installer-Validation-Error') ||
+    hasUnwaived('Package-Metadata-Invalid')
+  ) {
     blockingReason = 'YAML 清单格式校验失败或使用了已废弃的 Schema 版本';
-  } else if (set.has('Validation-Domain') && !set.has('Waived-Validation-Domain')) {
+  } else if (hasUnwaived('Validation-Merge-Conflict')) {
+    blockingReason = '存在分支合并冲突，需同步上游 master 分支 (Validation-Merge-Conflict)';
+  } else if (hasUnwaived('Validation-Domain')) {
     blockingReason = '下载源域名变更，待核验官方域名归属 (Validation-Domain)';
   } else if (set.has('Needs-CLA')) {
     blockingReason = '提交者尚未签署微软贡献者许可协议 (Needs-CLA)';
   } else if (set.has('Possible-Duplicate')) {
     blockingReason = '疑似与现有在途 PR 或已收录软件包重复 (Possible-Duplicate)';
+  } else if (set.has('Changes-Requested')) {
+    blockingReason = '审核员已提出修改意见，等待作者更新提交 (Changes-Requested)';
   } else if (set.has('Blocking-Issue') || set.has('Needs-Author-Feedback')) {
     blockingReason = '存在阻塞项，等待作者补充反馈或修改提交 (Needs-Author-Feedback)';
   } else {
-    const genericErr = labels.find((l) => /Error$|Failed$/i.test(l));
-    if (genericErr) {
-      blockingReason = `自动化流水线检测异常 (${genericErr})`;
+    const internalErr = labels.find(
+      (l) => /^Internal-Error(?:-|$)/i.test(l) && !set.has(`Waived-${l}`)
+    );
+    if (internalErr) {
+      blockingReason = `微软沙箱扫描或流水线内部校验异常 (${internalErr})`;
+    } else if (
+      set.has('Needs-Attention') ||
+      set.has('Author-Not-Authorized') ||
+      set.has('Blocked-InstallerType') ||
+      set.has('License-Blocks-Install')
+    ) {
+      const attnLbl =
+        labels.find((l) =>
+          ['Author-Not-Authorized', 'Blocked-InstallerType', 'License-Blocks-Install', 'Needs-Attention'].includes(l)
+        ) ?? 'Needs-Attention';
+      blockingReason = `自动化校验标记需人工或作者关注处理 (${attnLbl})`;
+    } else {
+      const genericErr = labels.find(
+        (l) =>
+          !/^Waived-/i.test(l) &&
+          !set.has(`Waived-${l}`) &&
+          /(?:^|-)Error(?:-|$)|Failed$|Timeout$|Mismatch$|Invalid$|Conflict$|Expired$/i.test(l)
+      );
+      if (genericErr) {
+        blockingReason = `自动化流水线检测异常 (${genericErr})`;
+      }
     }
   }
 

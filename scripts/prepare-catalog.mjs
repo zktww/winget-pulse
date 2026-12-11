@@ -221,12 +221,23 @@ async function main() {
     ? new Date().toISOString().slice(0, 10)
     : parsedMod.toISOString().slice(0, 10);
 
+  // Auto-extract curated preset keys from src/shared/presetPacks.ts so static core.xml & IndexNow stay 100% synced
+  const presetSrcPath = path.resolve(process.cwd(), 'src', 'shared', 'presetPacks.ts');
+  const presetKeys = [];
+  if (fs.existsSync(presetSrcPath)) {
+    const presetSrc = fs.readFileSync(presetSrcPath, 'utf8');
+    for (const m of presetSrc.matchAll(/\bkey:\s*'([^']+)'/g)) {
+      if (m[1]) presetKeys.push(m[1]);
+    }
+  }
+
   const sortedIds = pkgRows.map((p) => p.id).sort((a, b) => a.localeCompare(b));
   const coreUrls = [
     `${SITE_ORIGIN}/`,
     `${SITE_ORIGIN}/queue`,
     `${SITE_ORIGIN}/packages`,
-    `${SITE_ORIGIN}/pack`
+    `${SITE_ORIGIN}/pack`,
+    ...presetKeys.map((k) => `${SITE_ORIGIN}/pack?preset=${encodeURIComponent(k)}`)
   ];
   const packageUrls = sortedIds.map((id) => `${SITE_ORIGIN}/p/${encodeURIComponent(id)}`);
   const allTxtUrls = [...coreUrls, ...packageUrls];
@@ -237,7 +248,11 @@ async function main() {
     `  <url><loc>${SITE_ORIGIN}/</loc><lastmod>${lastmodDate}</lastmod></url>`,
     `  <url><loc>${SITE_ORIGIN}/queue</loc><lastmod>${lastmodDate}</lastmod></url>`,
     `  <url><loc>${SITE_ORIGIN}/packages</loc><lastmod>${lastmodDate}</lastmod></url>`,
-    `  <url><loc>${SITE_ORIGIN}/pack</loc><lastmod>${lastmodDate}</lastmod></url>`
+    `  <url><loc>${SITE_ORIGIN}/pack</loc><lastmod>${lastmodDate}</lastmod></url>`,
+    ...presetKeys.map(
+      (k) =>
+        `  <url><loc>${escXml(`${SITE_ORIGIN}/pack?preset=${encodeURIComponent(k)}`)}</loc><lastmod>${lastmodDate}</lastmod></url>`
+    )
   ];
   fs.writeFileSync(
     path.join(SITEMAPS_DIR, 'core.xml'),

@@ -36,8 +36,37 @@ const CDN_MSIX_URL =
 const CATALOG_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const PR_STALE_INTERVAL_MS = 5 * 60 * 1000;
 
-const NO_BLOCKING_FILTER =
-  '-label:Needs-Author-Feedback -label:Needs-CLA -label:Blocking-Issue -label:Error-Hash-Mismatch -label:Installer-Hash-Mismatch -label:Validation-404-Error -label:Possible-Duplicate -label:Binary-Validation-Error -label:Manifest-Validation-Error';
+const BLOCKING_LABEL_LIST = [
+  'Needs-Author-Feedback',
+  'Needs-CLA',
+  'Blocking-Issue',
+  'Needs-Attention',
+  'Changes-Requested',
+  'Error-Hash-Mismatch',
+  'Installer-Hash-Mismatch',
+  'Validation-404-Error',
+  'Possible-Duplicate',
+  'Binary-Validation-Error',
+  'Manifest-Validation-Error',
+  'Internal-Error-Dynamic-Scan',
+  'Internal-Error-Static-Scan',
+  'Internal-Error',
+  'Validation-Defender-Error',
+  'Validation-SmartScreen-Error',
+  'Validation-Executable-Error',
+  'Validation-Unattended-Failed',
+  'Validation-Installation-Error',
+  'Installation-Validation-Error',
+  'Validation-Merge-Conflict',
+  'Error-Analysis-Timeout',
+  'Error-Installer-Availability'
+];
+
+const NO_BLOCKING_FILTER = `-draft:true ${BLOCKING_LABEL_LIST.slice(0, 16)
+  .map((l) => `-label:${l}`)
+  .join(' ')}`;
+
+const BLOCKING_LABELS_CSV = BLOCKING_LABEL_LIST.join(',');
 
 const GREEN_MOD_FILTER = `label:Validation-Completed -label:Moderator-Approved ${NO_BLOCKING_FILTER}`;
 
@@ -118,6 +147,7 @@ interface GitHubRestPr {
   number: number;
   title: string;
   state: string;
+  draft?: boolean;
   html_url: string;
   created_at: string;
   updated_at: string;
@@ -692,6 +722,9 @@ function mapRawRestPrToItem(
 ): InflightPrItem {
   const parsed = parsePrTitleAndPaths(pr.title);
   const labelNames = (pr.labels ?? []).map((l) => l.name);
+  if (pr.draft && !labelNames.includes('Draft')) {
+    labelNames.push('Draft');
+  }
   const pub = lookupPublished(parsed.packageId);
   const classified = classifyPrLabels(labelNames, pr.title, parsed.inferredLane, forceMerged);
 
@@ -1053,8 +1086,8 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     metric('pulse.pr_sync.duration_ms', Math.round(performance.now() - startedAt));
 
     await Promise.all([
-      cacheSet('pr-snapshot:v6', snapshot, 600),
-      cacheSet('pr-snapshot:backup:v6', snapshot, 7 * 86400)
+      cacheSet('pr-snapshot:v7', snapshot, 600),
+      cacheSet('pr-snapshot:backup:v7', snapshot, 7 * 86400)
     ]);
     return snapshot;
   } catch (err) {
@@ -1066,7 +1099,9 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
       })
     );
     if (prSnapshotState) return prSnapshotState;
-    const backup = await cacheGet<PrSnapshot>('pr-snapshot:backup:v6');
+    const backup =
+      (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7')) ??
+      (await cacheGet<PrSnapshot>('pr-snapshot:backup:v6'));
     if (backup && backup.globalCounts) {
       prSnapshotState = backup;
       return backup;
@@ -1106,13 +1141,15 @@ async function peekPrSnapshotNonBlocking(cat?: CatalogState): Promise<PrSnapshot
     return prSnapshotState;
   }
 
-  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v6');
+  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v7');
   if (cached && cached.globalCounts) {
     prSnapshotState = cached;
     return cached;
   }
 
-  const backup = await cacheGet<PrSnapshot>('pr-snapshot:backup:v6');
+  const backup =
+    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7')) ??
+    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v6'));
   triggerBackgroundPrRefresh(cat);
   if (backup && backup.globalCounts) {
     prSnapshotState = backup;
@@ -1129,14 +1166,16 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     return prSnapshotState;
   }
 
-  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v6');
+  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v7');
   if (cached && cached.globalCounts) {
     prSnapshotState = cached;
     return cached;
   }
 
   // Serve warm 7-day backup immediately (SWR) while refreshing fresh telemetry in background
-  const backup = await cacheGet<PrSnapshot>('pr-snapshot:backup:v6');
+  const backup =
+    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7')) ??
+    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v6'));
   if (backup && backup.globalCounts) {
     prSnapshotState = backup;
     triggerBackgroundPrRefresh(cat);
@@ -1326,7 +1365,7 @@ async function searchRemoteOpenPrs(
     if (item.queueRank !== null || item.stage !== 'moderator') {
       await cacheSet(`single-pr:v4:${item.prNumber}`, item, 240);
     }
-    const pkgKey = `pkg-prs:v4:${item.packageId.toLowerCase()}`;
+    const pkgKey = `pkg-prs:v5:${item.packageId.toLowerCase()}`;
     const prev = (await cacheGet<InflightPrItem[]>(pkgKey)) ?? [];
     if (!prev.some((p) => p.prNumber === item.prNumber)) {
       await cacheSet(pkgKey, [item, ...prev], 240);
@@ -1568,7 +1607,7 @@ export async function getPackageBadgeTarget(packageId: string): Promise<{
 
   let found = snap ? snap.inflightPrs.filter((p) => p.packageId.toLowerCase() === lowerId) : [];
   if (found.length === 0 && packageId.includes('.')) {
-    const cacheKey = `pkg-prs:v4:${lowerId}`;
+    const cacheKey = `pkg-prs:v5:${lowerId}`;
     const cached = await cacheGet<InflightPrItem[]>(cacheKey);
     if (cached) {
       found = cached;
@@ -2323,7 +2362,7 @@ export async function getPackageDetail(
 
   const resolveInflightPrs = async (): Promise<InflightPrItem[]> => {
     if (snapInflight.length > 0 || !packageId.includes('.')) return snapInflight;
-    const pkgPrKey = `pkg-prs:v4:${lowerId}`;
+    const pkgPrKey = `pkg-prs:v5:${lowerId}`;
     const cachedPkgPrs = await cacheGet<InflightPrItem[]>(pkgPrKey);
     // Crucial: honor cached empty arrays (`[]`) too so 99% of packages don't re-burn GitHub's 30/min Search quota
     if (cachedPkgPrs !== null) {
@@ -2766,7 +2805,7 @@ export async function queryQueuePage(opts: {
     };
   }
 
-  const cacheKey = `queue-page:v2:${filter}:${sort}:${q.toLowerCase()}:${requestedPage}:${perPage}`;
+  const cacheKey = `queue-page:v3:${filter}:${sort}:${q.toLowerCase()}:${requestedPage}:${perPage}`;
   const cached = await cacheGet<PaginatedQueueResponse>(cacheKey);
   if (cached) return cached;
 
@@ -2870,8 +2909,7 @@ export async function queryQueuePage(opts: {
   } else if (filter === 'publishing') {
     filterClause = `label:Moderator-Approved ${NO_BLOCKING_FILTER}`;
   } else if (filter === 'blocked') {
-    filterClause =
-      'label:Needs-Author-Feedback,Needs-CLA,Blocking-Issue,Error-Hash-Mismatch,Installer-Hash-Mismatch,Validation-404-Error,Possible-Duplicate,Binary-Validation-Error,Manifest-Validation-Error';
+    filterClause = `label:${BLOCKING_LABELS_CSV}`;
   }
 
   let qClause = '';

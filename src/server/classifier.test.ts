@@ -81,6 +81,28 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
     );
     expect(approvedThenHeld.stage).toBe('blocked');
     expect(approvedThenHeld.blockingReason).toContain('Needs-Author-Feedback');
+
+    // Stalled Internal-Error-* / Needs-Attention / Draft PRs must classify as blocked, while Waived-* passes through
+    const stalledScanPr = classifyPrLabels(
+      ['Internal-Error-Dynamic-Scan', 'Retry-1', 'Needs-Attention', 'New-Manifest', 'Validation-Guide'],
+      'New package: Git.Git version 2.47.0.2',
+      'newpkg',
+      false
+    );
+    expect(stalledScanPr.stage).toBe('blocked');
+    expect(stalledScanPr.blockingReason).toContain('Internal-Error-Dynamic-Scan');
+
+    const draftPr = classifyPrLabels(['Draft', 'New-Package'], 'New package: Foo.Bar version 1.0.0', 'newpkg', false);
+    expect(draftPr.stage).toBe('blocked');
+    expect(draftPr.blockingReason).toContain('Draft');
+
+    const waivedPr = classifyPrLabels(
+      ['Internal-Error-NoArchitectures', 'Waived-Internal-Error-NoArchitectures', 'Validation-Completed', 'New-Manifest'],
+      'New version: Foo.Bar version 1.0.2',
+      'update',
+      false
+    );
+    expect(waivedPr.stage).toBe('moderator');
   });
 
   it('assigns separate FIFO queue ranks for update lane vs newpkg lane', () => {
