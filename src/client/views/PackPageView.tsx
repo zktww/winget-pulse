@@ -16,6 +16,7 @@ import {
 } from '../i18n';
 import { AppAvatar } from '../components/AppAvatar';
 import { CopyButton } from '../components/CopyButton';
+import { trackEvent } from '../lib/analytics';
 import { buildHref, withLocaleParam, type RouteState } from '../lib/router';
 
 interface PackPageViewProps {
@@ -192,6 +193,11 @@ export function PackPageView({
 
   const applyPresetPack = (preset: PresetPack) => {
     const title = locale === 'zh' ? preset.titleZh : preset.titleEn;
+    trackEvent('load_preset_pack', {
+      preset_key: preset.key,
+      count: preset.ids.length,
+      source: 'pack_gallery'
+    });
     applyIds(preset.ids, title, preset.key);
     onToast(
       locale === 'zh'
@@ -217,6 +223,11 @@ export function PackPageView({
     const merged = mergeWithExisting
       ? Array.from(new Set([...activeIds, ...ids])).slice(0, 80)
       : ids;
+    trackEvent('import_pack_file', {
+      detected_format: detectedFormat,
+      count: ids.length,
+      merged: mergeWithExisting
+    });
     applyIds(merged, mergeWithExisting ? cleanTitle : '', undefined);
     setImportOpen(false);
     setImportText('');
@@ -553,6 +564,12 @@ export function PackPageView({
                       label={locale === 'zh' ? '⚡ 一行直装' : '⚡ One-Liner'}
                       locale={locale}
                       title={presetOneLiner}
+                      analyticsEvent="copy_pack_oneliner"
+                      analyticsParams={{
+                        source: 'preset_card',
+                        preset_key: preset.key,
+                        count: preset.ids.length
+                      }}
                       onCopied={() =>
                         onToast(
                           locale === 'zh'
@@ -752,6 +769,12 @@ export function PackPageView({
                   text={oneLinerCmd}
                   label={locale === 'zh' ? '复制命令' : 'Copy'}
                   locale={locale}
+                  analyticsEvent="copy_pack_oneliner"
+                  analyticsParams={{
+                    source: 'editor',
+                    mode: actionMode,
+                    count: activeIds.length
+                  }}
                   onCopied={() =>
                     onToast(
                       actionMode === 'upgrade'
@@ -848,7 +871,15 @@ export function PackPageView({
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => triggerTextDownload(generated.filename, generated.code)}
+                    onClick={() => {
+                      triggerTextDownload(generated.filename, generated.code);
+                      trackEvent('export_pack_file', {
+                        format,
+                        mode: actionMode,
+                        action: 'download',
+                        count: activeIds.length
+                      });
+                    }}
                     className="h-10 px-4 rounded-xl text-[13px] font-semibold cursor-pointer"
                     style={{ background: 'var(--s0)' }}
                   >
@@ -866,6 +897,13 @@ export function PackPageView({
                           : 'Copy Script'
                     }
                     locale={locale}
+                    analyticsEvent="export_pack_file"
+                    analyticsParams={{
+                      format,
+                      mode: actionMode,
+                      action: 'copy',
+                      count: activeIds.length
+                    }}
                     onCopied={() =>
                       onToast(locale === 'zh' ? '配置内容已复制' : 'Configuration copied')
                     }

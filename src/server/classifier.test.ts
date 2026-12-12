@@ -3,6 +3,7 @@ import {
   assignFifoRanksAndEtas,
   classifyPrLabels,
   computeEtaRange,
+  isValidWinGetPackageId,
   parsePrTitleAndPaths
 } from './classifier';
 import { classifyBadgeEmbedRequest } from './badge-telemetry';
@@ -382,5 +383,45 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
     const raw = ['1.2.0', '1.10.0', '2.0.0-rc1', '2.0.0', '1.9.4'];
     const sorted = [...raw].sort(compareVersionsDesc);
     expect(sorted).toEqual(['2.0.0', '2.0.0-rc1', '1.10.0', '1.9.4', '1.2.0']);
+  });
+
+  it('rejects numeric version tokens as packageId while preserving edge-case catalog IDs and classifying removal PRs', () => {
+    expect(isValidWinGetPackageId('2.9.0.9')).toBe(false);
+    expect(isValidWinGetPackageId('2.1.0.72')).toBe(false);
+    expect(isValidWinGetPackageId('v1.4.2')).toBe(false);
+    expect(isValidWinGetPackageId('1.0.0-beta.1')).toBe(false);
+
+    // Real catalog IDs that look like file extensions or numeric publishers must remain valid
+    expect(isValidWinGetPackageId('sharkdp.bat')).toBe(true);
+    expect(isValidWinGetPackageId('k3d.k3d')).toBe(true);
+    expect(isValidWinGetPackageId('Google.Chrome.EXE')).toBe(true);
+    expect(isValidWinGetPackageId('3899.ncmm')).toBe(true);
+
+    expect(parsePrTitleAndPaths('Remove XMLNotepad version 2.9.0.9')).toEqual({
+      packageId: 'Unknown.PRTitle',
+      targetVersion: '2.9.0.9',
+      inferredLane: 'removal'
+    });
+    expect(parsePrTitleAndPaths('Remove: SomeSingleWordApp version 2.1.0.72')).toEqual({
+      packageId: 'Unknown.PRTitle',
+      targetVersion: '2.1.0.72',
+      inferredLane: 'removal'
+    });
+  });
+
+  it('accepts whitelisted first-party UI funnel beacons at POST /api/event with 204', async () => {
+    const okRes = await app.request('https://winget.zktww.cn/api/event', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event: 'copy_install_cmd' })
+    });
+    expect(okRes.status).toBe(204);
+
+    const ignoredRes = await app.request('https://winget.zktww.cn/api/event', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event: 'unlisted_custom_spam' })
+    });
+    expect(ignoredRes.status).toBe(204);
   });
 });

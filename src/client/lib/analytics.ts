@@ -75,10 +75,49 @@ export async function trackPageView(pathname: string, title?: string): Promise<v
   });
 }
 
+const FIRST_PARTY_EVENTS = new Set([
+  'search_query',
+  'search_zero_result',
+  'copy_install_cmd',
+  'copy_badge_code',
+  'copy_pack_oneliner',
+  'download_installer',
+  'switch_version',
+  'load_preset_pack',
+  'export_pack_file',
+  'import_pack_file',
+  'copy_maintainer_ci'
+]);
+
 export function trackEvent(
   eventName: string,
   params?: Record<string, string | number | boolean>
 ): void {
-  if (typeof window === 'undefined' || !window.gtag || !initializedGaId) return;
-  window.gtag('event', eventName, params ?? {});
+  if (typeof window === 'undefined') return;
+
+  if (FIRST_PARTY_EVENTS.has(eventName) && typeof navigator !== 'undefined' && !navigator.webdriver) {
+    try {
+      const payload = JSON.stringify({ event: eventName });
+      if (typeof navigator.sendBeacon === 'function') {
+        const blob = new Blob([payload], { type: 'application/json' });
+        navigator.sendBeacon('/api/event', blob);
+      } else {
+        fetch('/api/event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true
+        }).catch(() => {});
+      }
+    } catch {
+      // Never block UI interaction
+    }
+  }
+
+  void (async () => {
+    const gaId = initializedGaId ?? (await ensureAnalyticsReady());
+    if (gaId && window.gtag) {
+      window.gtag('event', eventName, params ?? {});
+    }
+  })();
 }

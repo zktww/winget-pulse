@@ -3,6 +3,7 @@ import type { InflightPrItem, PackageSummary, UnifiedSearchResponse } from '../.
 import { AppAvatar } from './AppAvatar';
 import { InflightStatusPill } from './StatusPill';
 import type { Locale } from '../i18n';
+import { trackEvent } from '../lib/analytics';
 import type { RouteState } from '../lib/router';
 
 interface CommandPaletteProps {
@@ -67,6 +68,14 @@ export function CommandPalette({
         if (!cancelled) {
           setResults(json);
           setActiveIndex(0);
+          if (trimmed.length >= 2) {
+            const totalHits = json.packages.length + json.prs.length;
+            trackEvent(totalHits === 0 ? 'search_zero_result' : 'search_query', {
+              query_term: trimmed.slice(0, 48),
+              intent: json.intent,
+              result_count: totalHits
+            });
+          }
         }
       } catch {
         if (!cancelled) setResults(null);

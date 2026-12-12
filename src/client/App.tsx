@@ -548,9 +548,9 @@ export function App() {
             watchedPrs={watchedPrs}
             onOpenPalette={openPalette}
             onNavigate={navigate}
-            onSelectPresetPack={(ids) => {
+            onSelectPresetPack={(ids, presetKey) => {
               handleReplacePack(ids);
-              navigate({ name: 'pack', ids });
+              navigate({ name: 'pack', ids, preset: presetKey });
             }}
             onToast={showToast}
           />

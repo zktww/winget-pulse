@@ -1,4 +1,4 @@
-import { waitUntil } from '@vercel/functions';
+import { metric, waitUntil } from '@vercel/functions';
 
 export type BadgeKind = 'pr' | 'pkg';
 
@@ -110,12 +110,22 @@ export function trackBadgeImpression(opts: {
 
   const task = (async () => {
     try {
+      try {
+        metric('pulse.badge.external_embed', 1, {
+          kind: opts.kind,
+          source: classified.source
+        });
+      } catch {
+        // Ignore outside Vercel runtime
+      }
+
       const clientId = await deriveAnonymousClientId(`${ipHint}:${classified.source}`);
-      const sessionId = Math.floor(Date.now() / 1800_000);
       const endpoint = `https://www.google-analytics.com/mp/collect?measurement_id=${encodeURIComponent(
         measurementId
       )}&api_secret=${encodeURIComponent(apiSecret)}`;
 
+      // Omit session_id & engagement_time_msec on passive external README <img> loads so GA4
+      // records badge_view events, users, and custom dimensions without creating Unassigned web sessions.
       await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -130,9 +140,7 @@ export function trackBadgeImpression(opts: {
                 badge_target: opts.target,
                 badge_key: `${opts.kind}:${opts.target}`,
                 badge_source: classified.source,
-                badge_state: opts.state,
-                session_id: sessionId,
-                engagement_time_msec: 1
+                badge_state: opts.state
               }
             }
           ]

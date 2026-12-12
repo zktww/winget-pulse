@@ -24,6 +24,21 @@ const TITLE_PATTERNS: Array<{ regex: RegExp; lane?: PrLane }> = [
   { regex: /^\[?([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_+-]+)+)\]?\s*[:\-–]\s*v?([0-9][^\s]*)$/i }
 ];
 
+export function isValidWinGetPackageId(raw: string | undefined | null): boolean {
+  if (!raw) return false;
+  const s = raw.trim();
+  if (s.length < 3 || s.length > 128 || !s.includes('.')) return false;
+  if (/[\s/\\:()<>|"?*]/.test(s)) return false;
+  if (/\.(?:installer|version|locale\.[A-Za-z0-9-]+)\.ya?ml$/i.test(s)) return false;
+  // Reject pure semver / numeric version tokens such as "2.9.0.9", "v1.2.3", or "1.0.0-beta.1"
+  if (/^v?\d+(?:\.\d+)+(?:[-+_][A-Za-z0-9._-]+)?$/i.test(s)) return false;
+  const segs = s.split('.');
+  if (segs.length < 2 || segs.some((seg) => !seg)) return false;
+  if ((s.match(/[A-Za-z]/g)?.length ?? 0) < 2) return false;
+  if (/^\d+$/.test(segs[0]) && /^\d+$/.test(segs[1])) return false;
+  return true;
+}
+
 function cleanParsedTitleVersion(raw: string | undefined | null): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -51,7 +66,7 @@ export function parsePrTitleAndPaths(title: string, filePaths?: string[]): Parse
 
   for (const { regex, lane } of TITLE_PATTERNS) {
     const match = trimmed.match(regex);
-    if (match && match[1]?.includes('.')) {
+    if (match && isValidWinGetPackageId(match[1])) {
       return {
         packageId: match[1].trim(),
         targetVersion: cleanParsedTitleVersion(match[2]),
@@ -70,7 +85,7 @@ export function parsePrTitleAndPaths(title: string, filePaths?: string[]): Parse
         const pkgFromFile = fileName
           .replace(/\.(?:installer|version|locale\.[A-Za-z0-9-]+)\.ya?ml$/i, '')
           .replace(/\.ya?ml$/i, '');
-        if (pkgFromFile.includes('.')) {
+        if (isValidWinGetPackageId(pkgFromFile)) {
           return {
             packageId: pkgFromFile,
             targetVersion: versionSegment || null,
@@ -78,7 +93,7 @@ export function parsePrTitleAndPaths(title: string, filePaths?: string[]): Parse
           };
         }
         const dirPkg = parts.slice(2, parts.length - 2).join('.');
-        if (dirPkg.includes('.')) {
+        if (isValidWinGetPackageId(dirPkg)) {
           return {
             packageId: dirPkg,
             targetVersion: versionSegment || null,
@@ -89,13 +104,24 @@ export function parsePrTitleAndPaths(title: string, filePaths?: string[]): Parse
     }
   }
 
-  const tokenMatch = trimmed.match(/\b([A-Za-z0-9][A-Za-z0-9_-]*\.[A-Za-z0-9._-]+)\b/);
+  let matchedPkgId: string | null = null;
+  for (const m of trimmed.matchAll(/\b([A-Za-z0-9][A-Za-z0-9_-]*\.[A-Za-z0-9._+-]+)\b/g)) {
+    if (isValidWinGetPackageId(m[1])) {
+      matchedPkgId = m[1];
+      break;
+    }
+  }
   const verMatch = trimmed.match(/\bv?(\d+\.\d+(?:\.[A-Za-z0-9._-]+)?)\b/);
+  const inferredLane: PrLane = /^(?:remove|delete|automatic deletion)\b/i.test(trimmed)
+    ? 'removal'
+    : /^add\b|new\s+package/i.test(trimmed)
+      ? 'newpkg'
+      : 'update';
 
   return {
-    packageId: tokenMatch ? tokenMatch[1] : 'Unknown.PRTitle',
+    packageId: matchedPkgId ?? 'Unknown.PRTitle',
     targetVersion: verMatch ? verMatch[1] : null,
-    inferredLane: /^add\b|new\s+package/i.test(trimmed) ? 'newpkg' : 'update'
+    inferredLane
   };
 }
 

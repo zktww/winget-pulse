@@ -171,11 +171,41 @@ app.get('/api/overview', async (c) => {
   return c.json(overview);
 });
 
+const ALLOWED_UI_EVENTS = new Set([
+  'search_query',
+  'search_zero_result',
+  'copy_install_cmd',
+  'copy_badge_code',
+  'copy_pack_oneliner',
+  'download_installer',
+  'switch_version',
+  'load_preset_pack',
+  'export_pack_file',
+  'import_pack_file',
+  'copy_maintainer_ci'
+]);
+
+app.post('/api/event', async (c) => {
+  try {
+    const body = (await c.req.json()) as { event?: string };
+    const ev = (body?.event ?? '').trim();
+    if (ALLOWED_UI_EVENTS.has(ev)) {
+      safeMetric('pulse.ui_event', 1, { event: ev });
+    }
+  } catch {
+    // Ignore malformed client beacons
+  }
+  return c.body(null, 204);
+});
+
 app.get('/api/search', async (c) => {
   const q = c.req.query('q') ?? '';
   const limit = Number(c.req.query('limit') ?? '16');
   const result = await searchUnified(q, Number.isFinite(limit) ? limit : 16);
   safeMetric('pulse.api.search', 1, { intent: result.intent });
+  if (q.trim().length >= 2 && result.packages.length === 0 && result.prs.length === 0) {
+    safeMetric('pulse.search_empty', 1, { intent: result.intent });
+  }
   const isCatalogIntent = result.intent === 'package' && result.prs.length === 0;
   c.header('CDN-Cache-Control', isCatalogIntent ? CATALOG_CDN_CACHE : REALTIME_CDN_CACHE);
   c.header('Cache-Control', isCatalogIntent ? CATALOG_BROWSER_CACHE : REALTIME_BROWSER_CACHE);
@@ -765,7 +795,10 @@ app.get('/api/seo', async (c) => {
 
   const cleanRoute = route.replace(/\.md$/i, '');
   const isCatalogRoute =
-    cleanRoute.startsWith('/p/') || cleanRoute === '/packages' || cleanRoute === '/pack';
+    cleanRoute === '/' ||
+    cleanRoute.startsWith('/p/') ||
+    cleanRoute === '/packages' ||
+    cleanRoute === '/pack';
   const cdnCache = isCatalogRoute ? CATALOG_CDN_CACHE : REALTIME_CDN_CACHE;
 
   const accept = c.req.header('accept') ?? '';
@@ -787,12 +820,16 @@ app.get('/api/seo', async (c) => {
   }
 
   const { html, status } = await renderSeoHtml(route, reqUrl.searchParams);
-  safeMetric('pulse.seo_render', 1, { route_prefix: route.split('/')[1] || 'home' });
+  safeMetric('pulse.seo_render', 1, {
+    route_prefix: route.split('/')[1] || 'home',
+    status: String(status)
+  });
   return new Response(html, {
     status,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'CDN-Cache-Control': cdnCache,
+      'CDN-Cache-Control':
+        status === 404 ? 'public, s-maxage=120, stale-while-revalidate=600' : cdnCache,
       'Cache-Control': 'public, max-age=0, must-revalidate',
       Vary: 'Accept',
       Link: DISCOVERY_LINK_HEADER

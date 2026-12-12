@@ -827,6 +827,13 @@ export function PrDetailView({
               text={badgeMd}
               label={locale === 'zh' ? '复制 Markdown' : 'Copy Markdown'}
               locale={locale}
+              analyticsEvent="copy_badge_code"
+              analyticsParams={{
+                scope: effectiveBadgeScope,
+                format: 'markdown',
+                style: badgeStyle,
+                pr_number: pr.prNumber
+              }}
               onCopied={() =>
                 onToast(locale === 'zh' ? 'README 徽章代码已复制' : 'Badge Markdown copied')
               }
@@ -836,6 +843,13 @@ export function PrDetailView({
               text={badgeHtml}
               label={locale === 'zh' ? '复制 HTML' : 'Copy HTML'}
               locale={locale}
+              analyticsEvent="copy_badge_code"
+              analyticsParams={{
+                scope: effectiveBadgeScope,
+                format: 'html',
+                style: badgeStyle,
+                pr_number: pr.prNumber
+              }}
               onCopied={() =>
                 onToast(locale === 'zh' ? '徽章 HTML 已复制' : 'Badge HTML copied')
               }

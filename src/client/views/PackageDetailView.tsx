@@ -17,6 +17,7 @@ import { CopyButton } from '../components/CopyButton';
 import { MaintainerAutomationCard } from '../components/MaintainerAutomationCard';
 import { SpaLink } from '../components/SpaLink';
 import { InflightStatusPill } from '../components/StatusPill';
+import { trackEvent } from '../lib/analytics';
 import type { RouteState } from '../lib/router';
 
 interface PackageDetailViewProps {
@@ -610,6 +611,11 @@ export function PackageDetailView({
                             onClick={() => {
                               setSelectedVersion(isLatest ? null : ver);
                               setVersionPickerOpen(false);
+                              trackEvent('switch_version', {
+                                package_id: pkg.id,
+                                version: ver,
+                                is_latest: isLatest
+                              });
                               if (!isLatest) {
                                 onToast(
                                   locale === 'zh'
@@ -717,6 +723,12 @@ export function PackageDetailView({
             text={installCmd}
             label={locale === 'zh' ? '复制命令' : 'Copy'}
             locale={locale}
+            analyticsEvent="copy_install_cmd"
+            analyticsParams={{
+              package_id: pkg.id,
+              historical: isHistorical,
+              source: 'detail'
+            }}
             onCopied={() =>
               onToast(locale === 'zh' ? '安装命令已复制' : 'Install command copied')
             }
@@ -1104,6 +1116,13 @@ export function PackageDetailView({
                         href={inst.installerUrl}
                         target="_blank"
                         rel="noreferrer"
+                        onClick={() =>
+                          trackEvent('download_installer', {
+                            package_id: pkg.id,
+                            arch: inst.architecture,
+                            version: activeVersion ?? 'latest'
+                          })
+                        }
                         className="h-8 px-3 rounded-lg text-[12px] font-semibold text-white inline-flex items-center gap-1 hover:opacity-95 shrink-0"
                         style={{ background: 'var(--brand)' }}
                       >
@@ -1358,6 +1377,13 @@ export function PackageDetailView({
             text={pkgBadgeMd}
             label={locale === 'zh' ? '复制 Markdown' : 'Copy Markdown'}
             locale={locale}
+            analyticsEvent="copy_badge_code"
+            analyticsParams={{
+              scope: 'pkg',
+              format: 'markdown',
+              style: badgeStyle,
+              target: pkg.id
+            }}
             onCopied={() =>
               onToast(locale === 'zh' ? 'README 徽章 Markdown 已复制' : 'Badge Markdown copied')
             }
@@ -1367,6 +1393,13 @@ export function PackageDetailView({
             text={pkgBadgeHtml}
             label={locale === 'zh' ? '复制 HTML' : 'Copy HTML'}
             locale={locale}
+            analyticsEvent="copy_badge_code"
+            analyticsParams={{
+              scope: 'pkg',
+              format: 'html',
+              style: badgeStyle,
+              target: pkg.id
+            }}
             onCopied={() =>
               onToast(locale === 'zh' ? '徽章 HTML 已复制' : 'Badge HTML copied')
             }

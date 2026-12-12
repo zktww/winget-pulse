@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Locale } from '../i18n';
+import { trackEvent } from '../lib/analytics';
 import { triggerTextDownload } from '../lib/packGenerator';
 import { CopyButton } from './CopyButton';
 
@@ -131,7 +132,13 @@ wingetcreate update ${packageId} --version ${nextVer} --urls https://example.com
               {tab === 'action' ? (
                 <button
                   type="button"
-                  onClick={() => triggerTextDownload('winget.yml', workflowYaml)}
+                  onClick={() => {
+                    trackEvent('copy_maintainer_ci', {
+                      package_id: packageId,
+                      tab: 'download_yml'
+                    });
+                    triggerTextDownload('winget.yml', workflowYaml);
+                  }}
                   className="h-8 px-3 rounded-lg text-[12px] font-semibold cursor-pointer"
                   style={{ background: 'var(--s0)' }}
                 >
@@ -142,6 +149,8 @@ wingetcreate update ${packageId} --version ${nextVer} --urls https://example.com
                 text={activeCode}
                 label={locale === 'zh' ? '复制配置' : 'Copy'}
                 locale={locale}
+                analyticsEvent="copy_maintainer_ci"
+                analyticsParams={{ package_id: packageId, tab }}
                 onCopied={() =>
                   onToast(
                     tab === 'action'

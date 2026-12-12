@@ -299,6 +299,11 @@ export function PackagesCatalogView({
                           label={`$ winget install ${pkg.moniker ?? pkg.id}`}
                           locale={locale}
                           title={cmd}
+                          analyticsEvent="copy_install_cmd"
+                          analyticsParams={{
+                            package_id: pkg.id,
+                            source: 'catalog_card'
+                          }}
                           onCopied={() =>
                             onToast(locale === 'zh' ? '安装命令已复制' : 'Install command copied')
                           }

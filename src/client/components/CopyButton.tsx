@@ -10,6 +10,8 @@ interface CopyButtonProps {
   className?: string;
   onCopied?: (text: string) => void;
   title?: string;
+  analyticsEvent?: string;
+  analyticsParams?: Record<string, string | number | boolean>;
 }
 
 export function CopyButton({
@@ -19,7 +21,9 @@ export function CopyButton({
   locale,
   className = '',
   onCopied,
-  title
+  title,
+  analyticsEvent,
+  analyticsParams
 }: CopyButtonProps) {
   const [done, setDone] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -43,9 +47,13 @@ export function CopyButton({
       ta.remove();
     }
     setDone(true);
-    trackEvent('copy_text', {
-      snippet_prefix: text.slice(0, 32)
-    });
+    if (analyticsEvent) {
+      trackEvent(analyticsEvent, analyticsParams);
+    } else {
+      trackEvent('copy_text', {
+        snippet_prefix: text.slice(0, 32)
+      });
+    }
     onCopied?.(text);
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => setDone(false), 1600);

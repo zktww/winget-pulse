@@ -25,6 +25,7 @@ import {
   computeEtaRange,
   computePercentile,
   inferPackageCategory,
+  isValidWinGetPackageId,
   parsePrTitleAndPaths
 } from './classifier.js';
 import { fetchManifestMetadata } from './manifest-fetcher.js';
@@ -966,8 +967,12 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     }
 
     // Recent Merged PRs + Newly Added Packages
+    // Note: /pulls?state=closed&sort=updated orders by updated_at (so comments on month-old PRs bubble up).
+    // Always re-sort strictly by merged_at DESC so feeds reflect genuine recent merges!
     const nowMs = Date.now();
-    const mergedRaw = closedPrs.filter((p) => Boolean(p.merged_at));
+    const mergedRaw = closedPrs
+      .filter((p) => Boolean(p.merged_at))
+      .sort((a, b) => Date.parse(b.merged_at ?? '') - Date.parse(a.merged_at ?? ''));
     const recentMergedPrs: RecentMergedPrItem[] = [];
 
     for (const pr of mergedRaw) {
@@ -1002,20 +1007,26 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     const newlyAddedMap = new Map<string, RecentMergedPrItem>();
     for (const pr of mergedNewPkg7dItems) {
       const mapped = mapMergedPrItem(pr, lookupPublished, 'newpkg');
-      if (mapped.packageId !== 'Unknown.PRTitle' && !newlyAddedMap.has(mapped.packageId)) {
-        newlyAddedMap.set(mapped.packageId, mapped);
+      if (
+        isValidWinGetPackageId(mapped.packageId) &&
+        mapped.lane !== 'removal' &&
+        !newlyAddedMap.has(mapped.packageId.toLowerCase())
+      ) {
+        newlyAddedMap.set(mapped.packageId.toLowerCase(), mapped);
       }
     }
     for (const item of recentMergedPrs) {
       if (
         item.lane === 'newpkg' &&
-        item.packageId !== 'Unknown.PRTitle' &&
-        !newlyAddedMap.has(item.packageId)
+        isValidWinGetPackageId(item.packageId) &&
+        !newlyAddedMap.has(item.packageId.toLowerCase())
       ) {
-        newlyAddedMap.set(item.packageId, item);
+        newlyAddedMap.set(item.packageId.toLowerCase(), item);
       }
     }
-    const newlyAddedPrs = Array.from(newlyAddedMap.values()).slice(0, 8);
+    const newlyAddedPrs = Array.from(newlyAddedMap.values())
+      .sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt))
+      .slice(0, 8);
 
     let dailySeries = telemetry.dailySeries;
     if (dailySeries.length === 0) {
@@ -1084,8 +1095,8 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     metric('pulse.pr_sync.duration_ms', Math.round(performance.now() - startedAt));
 
     await Promise.all([
-      cacheSet('pr-snapshot:v8', snapshot, 600),
-      cacheSet('pr-snapshot:backup:v8', snapshot, 7 * 86400)
+      cacheSet('pr-snapshot:v9', snapshot, 600),
+      cacheSet('pr-snapshot:backup:v9', snapshot, 7 * 86400)
     ]);
     return snapshot;
   } catch (err) {
@@ -1098,9 +1109,9 @@ async function fetchLivePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     );
     if (prSnapshotState) return prSnapshotState;
     const backup =
+      (await cacheGet<PrSnapshot>('pr-snapshot:backup:v9')) ??
       (await cacheGet<PrSnapshot>('pr-snapshot:backup:v8')) ??
-      (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7')) ??
-      (await cacheGet<PrSnapshot>('pr-snapshot:backup:v6'));
+      (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7'));
     if (backup && backup.globalCounts) {
       prSnapshotState = backup;
       return backup;
@@ -1140,16 +1151,16 @@ async function peekPrSnapshotNonBlocking(cat?: CatalogState): Promise<PrSnapshot
     return prSnapshotState;
   }
 
-  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v8');
+  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v9');
   if (cached && cached.globalCounts) {
     prSnapshotState = cached;
     return cached;
   }
 
   const backup =
+    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v9')) ??
     (await cacheGet<PrSnapshot>('pr-snapshot:backup:v8')) ??
-    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7')) ??
-    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v6'));
+    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7'));
   triggerBackgroundPrRefresh(cat);
   if (backup && backup.globalCounts) {
     prSnapshotState = backup;
@@ -1166,7 +1177,7 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
     return prSnapshotState;
   }
 
-  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v8');
+  const cached = await cacheGet<PrSnapshot>('pr-snapshot:v9');
   if (cached && cached.globalCounts) {
     prSnapshotState = cached;
     return cached;
@@ -1174,9 +1185,9 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
 
   // Serve warm 7-day backup immediately (SWR) while refreshing fresh telemetry in background
   const backup =
+    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v9')) ??
     (await cacheGet<PrSnapshot>('pr-snapshot:backup:v8')) ??
-    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7')) ??
-    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v6'));
+    (await cacheGet<PrSnapshot>('pr-snapshot:backup:v7'));
   if (backup && backup.globalCounts) {
     prSnapshotState = backup;
     triggerBackgroundPrRefresh(cat);
@@ -1897,9 +1908,24 @@ export async function getOverviewData(): Promise<OverviewResponse> {
       weatherStatus
     },
     dailySeries: snap.dailySeries,
-    justPublished: snap.recentMergedPrs
-      .filter((r) => r.packageId !== 'Unknown.PRTitle')
-      .slice(0, 8),
+    justPublished: (() => {
+      const cutoffMs = Date.now() - 72 * 3600_000;
+      const validNonRemoval = [...snap.recentMergedPrs]
+        .filter((r) => isValidWinGetPackageId(r.packageId) && r.lane !== 'removal')
+        .sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt));
+      const recent72h = validNonRemoval.filter((r) => Date.parse(r.mergedAt) >= cutoffMs);
+      const sourceList = recent72h.length >= 4 ? recent72h : validNonRemoval;
+      const seenPkg = new Set<string>();
+      const deduped: RecentMergedPrItem[] = [];
+      for (const item of sourceList) {
+        const key = item.packageId.toLowerCase();
+        if (seenPkg.has(key)) continue;
+        seenPkg.add(key);
+        deduped.push(item);
+        if (deduped.length >= 8) break;
+      }
+      return deduped;
+    })(),
     newlyAdded: snap.newlyAddedPrs.slice(0, 8),
     queueItems: sortedQueue.slice(0, 20)
   };

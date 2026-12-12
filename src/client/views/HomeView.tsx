@@ -9,6 +9,7 @@ import {
 import { CopyButton } from '../components/CopyButton';
 import { AppAvatar } from '../components/AppAvatar';
 import { SpaLink } from '../components/SpaLink';
+import { trackEvent } from '../lib/analytics';
 import type { RouteState } from '../lib/router';
 
 export interface WatchedPrEntry {
@@ -31,7 +32,7 @@ interface HomeViewProps {
   watchedPrs: WatchedPrEntry[];
   onOpenPalette: (initialQuery?: string) => void;
   onNavigate: (route: RouteState) => void;
-  onSelectPresetPack: (ids: string[]) => void;
+  onSelectPresetPack: (ids: string[], presetKey?: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -875,7 +876,14 @@ export function HomeView({
                   key={preset.key}
                   to={{ name: 'pack', ids: preset.ids, preset: preset.key }}
                   locale={locale}
-                  onNavigate={() => onSelectPresetPack(preset.ids)}
+                  onNavigate={() => {
+                    trackEvent('load_preset_pack', {
+                      preset_key: preset.key,
+                      count: preset.ids.length,
+                      source: 'home_column'
+                    });
+                    onSelectPresetPack(preset.ids, preset.key);
+                  }}
                   className="block w-full text-left rounded-2xl p-3.5 card-hover cursor-pointer"
                   style={{ background: 'var(--s1)' }}
                 >
@@ -1098,6 +1106,13 @@ export function HomeView({
                     : 'Copy PR Badge Markdown'
               }
               locale={locale}
+              analyticsEvent="copy_badge_code"
+              analyticsParams={{
+                scope: badgeMode,
+                format: 'markdown',
+                style: badgeStyle,
+                source: 'home_cta'
+              }}
               onCopied={() =>
                 onToast(locale === 'zh' ? 'README 徽章代码已复制' : 'Badge Markdown copied')
               }

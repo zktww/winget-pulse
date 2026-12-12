@@ -244,4 +244,32 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
       expect(resolvedPublished.has(expectedId.toLowerCase())).toBe(true);
     }
   });
+
+  it('renders rich crawlable homepage & package detail SSR HTML while returning true HTTP 404 + noindex on non-existent packages', async () => {
+    const homeRes = await renderSeoHtml('/', new URLSearchParams());
+    expect(homeRes.status).toBe(200);
+    expect(homeRes.html.length).toBeGreaterThan(5000);
+    expect(homeRes.html).toContain('"/p/Git.Git"');
+    expect(homeRes.html).toContain('"/p/Microsoft.VisualStudioCode"');
+    expect(homeRes.html).toContain('"/pack?preset=ai-local"');
+    expect(homeRes.html).toContain('"@type":"FAQPage"');
+
+    const gitDetail = await renderSeoHtml('/p/Git.Git', new URLSearchParams());
+    expect(gitDetail.status).toBe(200);
+    expect(gitDetail.html).toContain('/packages?publisher=Git');
+    expect(gitDetail.html).toContain('winget upgrade -e --id Git.Git');
+    expect(gitDetail.html).not.toContain('noindex');
+
+    // Non-existent packages & misparsed numeric version paths must return true 404 + noindex (no Soft 404s)
+    const bogusVer = await renderSeoHtml('/p/2.9.0.9', new URLSearchParams());
+    expect(bogusVer.status).toBe(404);
+    expect(bogusVer.html).toContain('content="noindex, follow"');
+
+    const missingPkg = await renderSeoHtml(
+      '/p/NonExistentPublisher.FakePackage99999',
+      new URLSearchParams()
+    );
+    expect(missingPkg.status).toBe(404);
+    expect(missingPkg.html).toContain('content="noindex, follow"');
+  });
 });
