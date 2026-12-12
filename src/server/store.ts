@@ -1597,6 +1597,9 @@ export async function getPackageBadgeTarget(packageId: string): Promise<{
   pkg: PackageSummary | null;
   inflightPr: InflightPrItem | null;
 }> {
+  if (!isValidWinGetPackageId(packageId)) {
+    return { pkg: null, inflightPr: null };
+  }
   const fastPkg = await getPackageSummaryFast(packageId);
   if (fastPkg?.latestVersion) {
     return { pkg: fastPkg, inflightPr: fastPkg.inflight ?? null };
@@ -2093,7 +2096,7 @@ export async function listCatalogPackages(opts: {
     const unlisted: PackageSummary[] = [];
     const seen = new Set<string>();
     for (const pr of snap?.inflightPrs ?? []) {
-      if (pr.publishedVersion || !pr.packageId.includes('.') || seen.has(pr.packageId)) continue;
+      if (pr.publishedVersion || !isValidWinGetPackageId(pr.packageId) || seen.has(pr.packageId)) continue;
       const parts = pr.packageId.split('.');
       if (publisher && parts[0].toLowerCase() !== publisher.toLowerCase()) continue;
       if (
@@ -2388,7 +2391,7 @@ export async function getPackageDetail(
     .slice(0, 8);
 
   const resolveInflightPrs = async (): Promise<InflightPrItem[]> => {
-    if (snapInflight.length > 0 || !packageId.includes('.')) return snapInflight;
+    if (snapInflight.length > 0 || !isValidWinGetPackageId(packageId)) return snapInflight;
     const pkgPrKey = `pkg-prs:v5:${lowerId}`;
     const cachedPkgPrs = await cacheGet<InflightPrItem[]>(pkgPrKey);
     // Crucial: honor cached empty arrays (`[]`) too so 99% of packages don't re-burn GitHub's 30/min Search quota

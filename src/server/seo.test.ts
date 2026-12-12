@@ -260,10 +260,14 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     expect(gitDetail.html).toContain('winget upgrade -e --id Git.Git');
     expect(gitDetail.html).not.toContain('noindex');
 
-    // Non-existent packages & misparsed numeric version paths must return true 404 + noindex (no Soft 404s)
+    // Non-existent packages, sentinel Unknown.PRTitle & misparsed numeric version paths must return true 404 + noindex
     const bogusVer = await renderSeoHtml('/p/2.9.0.9', new URLSearchParams());
     expect(bogusVer.status).toBe(404);
     expect(bogusVer.html).toContain('content="noindex, follow"');
+
+    const sentinelPkg = await renderSeoHtml('/p/Unknown.PRTitle', new URLSearchParams());
+    expect(sentinelPkg.status).toBe(404);
+    expect(sentinelPkg.html).toContain('content="noindex, follow"');
 
     const missingPkg = await renderSeoHtml(
       '/p/NonExistentPublisher.FakePackage99999',

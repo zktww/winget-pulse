@@ -390,6 +390,8 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
     expect(isValidWinGetPackageId('2.1.0.72')).toBe(false);
     expect(isValidWinGetPackageId('v1.4.2')).toBe(false);
     expect(isValidWinGetPackageId('1.0.0-beta.1')).toBe(false);
+    expect(isValidWinGetPackageId('Unknown.PRTitle')).toBe(false);
+    expect(isValidWinGetPackageId('unknown.prtitle')).toBe(false);
 
     // Real catalog IDs that look like file extensions or numeric publishers must remain valid
     expect(isValidWinGetPackageId('sharkdp.bat')).toBe(true);
@@ -405,6 +407,11 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
     expect(parsePrTitleAndPaths('Remove: SomeSingleWordApp version 2.1.0.72')).toEqual({
       packageId: 'Unknown.PRTitle',
       targetVersion: '2.1.0.72',
+      inferredLane: 'removal'
+    });
+    expect(parsePrTitleAndPaths('Revert changes to XmlNotepad release 2.9.0.25')).toEqual({
+      packageId: 'Unknown.PRTitle',
+      targetVersion: '2.9.0.25',
       inferredLane: 'removal'
     });
   });

@@ -28,6 +28,7 @@ export function isValidWinGetPackageId(raw: string | undefined | null): boolean 
   if (!raw) return false;
   const s = raw.trim();
   if (s.length < 3 || s.length > 128 || !s.includes('.')) return false;
+  if (s.toLowerCase() === 'unknown.prtitle') return false;
   if (/[\s/\\:()<>|"?*]/.test(s)) return false;
   if (/\.(?:installer|version|locale\.[A-Za-z0-9-]+)\.ya?ml$/i.test(s)) return false;
   // Reject pure semver / numeric version tokens such as "2.9.0.9", "v1.2.3", or "1.0.0-beta.1"
@@ -112,7 +113,7 @@ export function parsePrTitleAndPaths(title: string, filePaths?: string[]): Parse
     }
   }
   const verMatch = trimmed.match(/\bv?(\d+\.\d+(?:\.[A-Za-z0-9._-]+)?)\b/);
-  const inferredLane: PrLane = /^(?:remove|delete|automatic deletion)\b/i.test(trimmed)
+  const inferredLane: PrLane = /^(?:remove|delete|revert|automatic deletion)\b/i.test(trimmed)
     ? 'removal'
     : /^add\b|new\s+package/i.test(trimmed)
       ? 'newpkg'
@@ -139,7 +140,7 @@ export function classifyPrLabels(
   } else if (
     set.has('Remove-Package') ||
     set.has('Highest-Version-Removal') ||
-    /^(?:remove|delete|automatic deletion)/i.test(title)
+    /^(?:remove|delete|revert|automatic deletion)/i.test(title)
   ) {
     lane = 'removal';
   } else if (set.has('New-Manifest') && lane !== 'newpkg') {
