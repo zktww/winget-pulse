@@ -407,8 +407,8 @@ export function PrDetailView({
           </div>
 
           <h1 className="text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] mt-1 break-all">
-            {pr.packageId}{' '}
-            {pr.targetVersion ? (
+            {hasValidPkgId ? pr.packageId : pr.title}{' '}
+            {hasValidPkgId && pr.targetVersion ? (
               <span className="mono font-medium" style={{ color: 'var(--muted)' }}>
                 {pr.targetVersion}
               </span>

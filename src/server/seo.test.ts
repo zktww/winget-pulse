@@ -292,5 +292,46 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     );
     const packGtagInline = packTitleSeo.html.match(/gtag\('config'[\s\S]*?<\/script>/)?.[0] ?? '';
     expect(packGtagInline).not.toContain('fake.tester@example.com');
+
+    // Invalid PR path returns true 404 + noindex
+    const badPrSeo = await renderSeoHtml('/pr/0', new URLSearchParams());
+    expect(badPrSeo.status).toBe(404);
+    expect(badPrSeo.html).toContain('content="noindex, follow"');
+  });
+
+  it('ranks official Chinese & developer apps first via norm_names2, full tags, CLI command, and canonical ID weighting', async () => {
+    const cases: Array<{ q: string; expectedTopPrefix: string }> = [
+      { q: '微信', expectedTopPrefix: 'Tencent.WeChat' },
+      { q: '飞书', expectedTopPrefix: 'ByteDance.Feishu' },
+      { q: '钉钉', expectedTopPrefix: 'Alibaba.DingTalk.' },
+      { q: '腾讯会议', expectedTopPrefix: 'Tencent.TencentMeeting' },
+      { q: '网易云', expectedTopPrefix: 'NetEase.CloudMusic' },
+      { q: '搜狗', expectedTopPrefix: 'Sogou.SogouInput' },
+      { q: '7z', expectedTopPrefix: '7zip.7zip' },
+      { q: 'claude', expectedTopPrefix: 'Anthropic.Claude' }
+    ];
+
+    for (const { q, expectedTopPrefix } of cases) {
+      const res = await app.request(
+        `https://winget.zktww.cn/api/search?q=${encodeURIComponent(q)}&limit=8`
+      );
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as { packages: Array<{ id: string }> };
+      expect(json.packages.length, `query=${q}`).toBeGreaterThan(0);
+      expect(
+        json.packages[0].id.startsWith(expectedTopPrefix),
+        `query="${q}" expected top package starting with "${expectedTopPrefix}", got "${json.packages[0].id}"`
+      ).toBe(true);
+    }
+
+    const wtRes = await app.request('https://winget.zktww.cn/api/search?q=wt&limit=5');
+    const wtJson = (await wtRes.json()) as { packages: Array<{ id: string }> };
+    expect(wtJson.packages.slice(0, 3).some((p) => p.id === 'Microsoft.WindowsTerminal')).toBe(
+      true
+    );
+
+    const vcRes = await app.request('https://winget.zktww.cn/api/search?q=vc%2B%2B&limit=8');
+    const vcJson = (await vcRes.json()) as { packages: Array<{ id: string }> };
+    expect(vcJson.packages.some((p) => /vcredist/i.test(p.id))).toBe(true);
   });
 });

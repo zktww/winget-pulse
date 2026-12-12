@@ -265,16 +265,37 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
     )
     .all() as Array<{ pkg_rowid: number; cmd: string }>;
 
+  let normNameRows: Array<{ pkg_rowid: number; val: string }> = [];
+  let normPubRows: Array<{ pkg_rowid: number; val: string }> = [];
+  try {
+    normNameRows = rawDb
+      .prepare(`SELECT package AS pkg_rowid, norm_name AS val FROM norm_names2`)
+      .all() as Array<{ pkg_rowid: number; val: string }>;
+    normPubRows = rawDb
+      .prepare(`SELECT package AS pkg_rowid, norm_publisher AS val FROM norm_publishers2`)
+      .all() as Array<{ pkg_rowid: number; val: string }>;
+  } catch {
+    // Fallback if upstream index omits norm_names2 / norm_publishers2
+  }
+
   rawDb.close();
 
   const tagsByRow = new Map<number, string[]>();
+  const allTagsByRow = new Map<number, string[]>();
   for (const r of tagMapRows) {
-    let list = tagsByRow.get(r.pkg_rowid);
-    if (!list) {
-      list = [];
-      tagsByRow.set(r.pkg_rowid, list);
+    let uiList = tagsByRow.get(r.pkg_rowid);
+    if (!uiList) {
+      uiList = [];
+      tagsByRow.set(r.pkg_rowid, uiList);
     }
-    if (list.length < 8) list.push(r.tag);
+    if (uiList.length < 12) uiList.push(r.tag);
+
+    let fullList = allTagsByRow.get(r.pkg_rowid);
+    if (!fullList) {
+      fullList = [];
+      allTagsByRow.set(r.pkg_rowid, fullList);
+    }
+    if (fullList.length < 64) fullList.push(r.tag);
   }
 
   const cmdsByRow = new Map<number, string[]>();
@@ -284,7 +305,29 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
       list = [];
       cmdsByRow.set(r.pkg_rowid, list);
     }
-    if (list.length < 12) list.push(r.cmd);
+    if (list.length < 16) list.push(r.cmd);
+  }
+
+  const normNamesByRow = new Map<number, string[]>();
+  for (const r of normNameRows) {
+    if (!r.val) continue;
+    let list = normNamesByRow.get(r.pkg_rowid);
+    if (!list) {
+      list = [];
+      normNamesByRow.set(r.pkg_rowid, list);
+    }
+    if (list.length < 16) list.push(String(r.val).toLowerCase());
+  }
+
+  const normPubsByRow = new Map<number, string[]>();
+  for (const r of normPubRows) {
+    if (!r.val) continue;
+    let list = normPubsByRow.get(r.pkg_rowid);
+    if (!list) {
+      list = [];
+      normPubsByRow.set(r.pkg_rowid, list);
+    }
+    if (list.length < 8) list.push(String(r.val).toLowerCase());
   }
 
   const targetDb = new DatabaseSync(':memory:');
@@ -333,17 +376,21 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
   targetDb.exec('BEGIN');
   for (const p of pkgRows) {
     const publisher = p.id.includes('.') ? p.id.split('.')[0] : 'Community';
-    const tags = tagsByRow.get(p.rowid) ?? [];
+    const uiTags = tagsByRow.get(p.rowid) ?? [];
+    const allTags = allTagsByRow.get(p.rowid) ?? uiTags;
     const cmds = cmdsByRow.get(p.rowid) ?? [];
-    const category = inferPackageCategory(p.id, p.name, tags);
-    const searchBlob = [...tags, ...cmds].join(' ');
+    const normNames = normNamesByRow.get(p.rowid) ?? [];
+    const normPubs = normPubsByRow.get(p.rowid) ?? [];
+    const category = inferPackageCategory(p.id, p.name, allTags);
+    const normNameToken = normNames.length > 0 ? `|${normNames.join('|')}|` : '';
+    const searchBlob = [normNameToken, ...normPubs, ...allTags, ...cmds].filter(Boolean).join(' ');
     insertStmt.run(
       p.id,
       p.name,
       publisher,
       p.moniker || null,
       p.latest_version,
-      JSON.stringify(tags),
+      JSON.stringify(uiTags),
       JSON.stringify(cmds),
       category,
       searchBlob
@@ -1207,12 +1254,42 @@ async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
   return prRefreshPromise;
 }
 
+async function enrichPrItemFromFilesIfUnknown(
+  item: InflightPrItem,
+  lookupPublished: (pkgId: string) => { name: string; latest_version: string } | null,
+  timeoutMs = 1300
+): Promise<void> {
+  if (isValidWinGetPackageId(item.packageId)) return;
+  const files = await fetchJsonSafe<Array<{ filename?: string }>>(
+    `https://api.github.com/repos/${WINGET_REPO}/pulls/${item.prNumber}/files?per_page=15`,
+    {
+      headers: buildGitHubHeaders(),
+      signal: AbortSignal.timeout(timeoutMs)
+    }
+  );
+  if (!files || files.length === 0) return;
+  const filePaths = files
+    .map((f) => (typeof f.filename === 'string' ? f.filename : ''))
+    .filter(Boolean);
+  const parsed = parsePrTitleAndPaths(item.title, filePaths);
+  if (!isValidWinGetPackageId(parsed.packageId)) return;
+  item.packageId = parsed.packageId;
+  if (!item.targetVersion && parsed.targetVersion) {
+    item.targetVersion = parsed.targetVersion;
+  }
+  const pub = lookupPublished(parsed.packageId);
+  if (pub) {
+    item.packageName = pub.name;
+    item.publishedVersion = pub.latest_version;
+  }
+}
+
 async function fetchSinglePrWithExactRank(
   prNumber: number,
   cat: CatalogState,
   snap: PrSnapshot
 ): Promise<InflightPrItem | null> {
-  const cacheKey = `single-pr:v4:${prNumber}`;
+  const cacheKey = `single-pr:v5:${prNumber}`;
   const cached = await cacheGet<InflightPrItem>(cacheKey);
   if (cached) return cached;
 
@@ -1231,6 +1308,7 @@ async function fetchSinglePrWithExactRank(
   const isMerged = Boolean(raw.merged || raw.merged_at);
   if (raw.state === 'closed' && !isMerged) {
     const closedItem = mapRawRestPrToItem(raw, lookupPublished, false);
+    await enrichPrItemFromFilesIfUnknown(closedItem, lookupPublished);
     closedItem.stage = 'blocked';
     closedItem.blockingReason = '该 PR 已关闭且未合并 (Closed without merge)';
     closedItem.etaConfidence = 'low';
@@ -1239,6 +1317,7 @@ async function fetchSinglePrWithExactRank(
   }
 
   const item = mapRawRestPrToItem(raw, lookupPublished, isMerged);
+  await enrichPrItemFromFilesIfUnknown(item, lookupPublished);
 
   if (isMerged) {
     const alreadySynced =
@@ -1414,14 +1493,31 @@ function mapPackageRow(row: DbPackageRow, inflight: InflightPrItem | null): Pack
 }
 
 function sanitizeFtsQuery(raw: string): string {
-  const tokens = raw
+  const normalized = raw
     .trim()
+    .replace(/\bvc\+\+/gi, 'vcredist')
+    .replace(/\bc\+\+\s*redist/gi, 'vcredist');
+  const tokens = normalized
     .replace(/["'()*^:+-]/g, ' ')
     .split(/\s+/)
     .filter((t) => t.length > 0)
     .slice(0, 5);
   if (tokens.length === 0) return '';
-  return tokens.map((t) => `"${t}"*`).join(' AND ');
+  return tokens
+    .map((t) => {
+      if (t.toLowerCase() === '7z') {
+        return '("7z"* OR "7zip"*)';
+      }
+      return `"${t}"*`;
+    })
+    .join(' AND ');
+}
+
+function normalizeLookupNameToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s|"%_\\]+/g, '');
 }
 
 export function extractPrNumberInput(raw: string): number | null {
@@ -1459,8 +1555,8 @@ function scheduleDetached(promise: Promise<unknown>): void {
  * Never blocks on full 39-alias GraphQL snapshot syncs or unnecessary SQLite loads.
  */
 export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem | null> {
-  const freshKey = `single-pr:v4:${prNumber}`;
-  const backupKey = `single-pr:backup:v4:${prNumber}`;
+  const freshKey = `single-pr:v5:${prNumber}`;
+  const backupKey = `single-pr:backup:v5:${prNumber}`;
 
   const cached = await cacheGet<InflightPrItem>(freshKey);
   if (cached) return cached;
@@ -1498,6 +1594,7 @@ export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem
 
   if (raw.state === 'closed' && !isMerged) {
     const closedItem = mapRawRestPrToItem(raw, lookupPublished, false);
+    await enrichPrItemFromFilesIfUnknown(closedItem, lookupPublished, 1200);
     closedItem.stage = 'blocked';
     closedItem.blockingReason = '该 PR 已关闭且未合并 (Closed without merge)';
     closedItem.etaConfidence = 'low';
@@ -1508,6 +1605,7 @@ export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem
   }
 
   const item = mapRawRestPrToItem(raw, lookupPublished, isMerged);
+  await enrichPrItemFromFilesIfUnknown(item, lookupPublished, 1200);
   if (isMerged) {
     const alreadySynced =
       Boolean(item.publishedVersion) &&
@@ -1963,6 +2061,8 @@ export async function searchUnified(
   const inflightList = snap?.inflightPrs ?? [];
 
   const ftsQuery = sanitizeFtsQuery(q);
+  const normNameQ = normalizeLookupNameToken(q);
+  const safeCmdQ = q.trim().toLowerCase().replace(/["%_\\]/g, '').replace(/\.exe$/i, '');
   const pkgRows = ftsQuery
     ? (cat.db
         .prepare(
@@ -1975,13 +2075,40 @@ export async function searchUnified(
                WHEN LOWER(p.id) = LOWER(?) THEN 0
                WHEN LOWER(p.moniker) = LOWER(?) THEN 1
                WHEN LOWER(p.name) = LOWER(?) THEN 2
-               WHEN LOWER(p.id) LIKE LOWER(?) THEN 3
-               ELSE 4
+               WHEN ? != '' AND p.search_blob LIKE '%|' || ? || '|%' THEN 3
+               WHEN ? != '' AND LOWER(p.commands_json) LIKE '%"' || ? || '"%' THEN 4
+               WHEN LOWER(p.id) LIKE LOWER('%.' || ?) THEN 5
+               WHEN LOWER(p.name) LIKE LOWER(? || '%') THEN 6
+               WHEN ? != '' AND p.search_blob LIKE '%|' || ? || '%|%' THEN 7
+               WHEN LOWER(p.id) LIKE LOWER(? || '%') THEN 8
+               ELSE 9
              END,
-             bm25(packages_fts)
+             CASE
+               WHEN LOWER(p.publisher) = LOWER(SUBSTR(p.id, INSTR(p.id, '.') + 1)) THEN 0
+               WHEN p.moniker IS NOT NULL AND p.moniker != '' THEN 1
+               ELSE 2
+             END,
+             LENGTH(p.name) ASC,
+             LENGTH(p.id) ASC,
+             bm25(packages_fts, 8.0, 10.0, 4.0, 10.0, 1.5)
            LIMIT ?`
         )
-        .all(ftsQuery, q, q, q, `${q}%`, limit) as unknown as DbPackageRow[])
+        .all(
+          ftsQuery,
+          q,
+          q,
+          q,
+          normNameQ,
+          normNameQ,
+          safeCmdQ,
+          safeCmdQ,
+          q,
+          q,
+          normNameQ,
+          normNameQ,
+          q,
+          limit
+        ) as unknown as DbPackageRow[])
     : [];
 
   const lowerQ = q.toLowerCase();
@@ -2024,11 +2151,12 @@ export async function searchUnified(
     if (
       !seenIds.has(pr.packageId.toLowerCase()) &&
       !pr.publishedVersion &&
-      pr.packageId.includes('.')
+      isValidWinGetPackageId(pr.packageId)
     ) {
       seenIds.add(pr.packageId.toLowerCase());
       const parts = pr.packageId.split('.');
-      packages.unshift({
+      // Append unlisted pending packages after published catalog hits so official apps aren't displaced
+      packages.push({
         id: pr.packageId,
         name: parts.slice(1).join(' ') || pr.packageId,
         publisher: parts[0],
@@ -2229,6 +2357,9 @@ export async function listCatalogPackages(opts: {
       )
       .get(...countArgs) as { cnt: number };
 
+    const normNameQ = normalizeLookupNameToken(q);
+    const safeCmdQ = q.trim().toLowerCase().replace(/["%_\\]/g, '').replace(/\.exe$/i, '');
+
     const rows = cat.db
       .prepare(
         `SELECT p.*
@@ -2240,10 +2371,22 @@ export async function listCatalogPackages(opts: {
              WHEN LOWER(p.id) = LOWER(?) THEN 0
              WHEN LOWER(p.moniker) = LOWER(?) THEN 1
              WHEN LOWER(p.name) = LOWER(?) THEN 2
-             WHEN LOWER(p.id) LIKE LOWER(?) THEN 3
-             ELSE 4
+             WHEN ? != '' AND p.search_blob LIKE '%|' || ? || '|%' THEN 3
+             WHEN ? != '' AND LOWER(p.commands_json) LIKE '%"' || ? || '"%' THEN 4
+             WHEN LOWER(p.id) LIKE LOWER('%.' || ?) THEN 5
+             WHEN LOWER(p.name) LIKE LOWER(? || '%') THEN 6
+             WHEN ? != '' AND p.search_blob LIKE '%|' || ? || '%|%' THEN 7
+             WHEN LOWER(p.id) LIKE LOWER(? || '%') THEN 8
+             ELSE 9
            END,
-           bm25(packages_fts)
+           CASE
+             WHEN LOWER(p.publisher) = LOWER(SUBSTR(p.id, INSTR(p.id, '.') + 1)) THEN 0
+             WHEN p.moniker IS NOT NULL AND p.moniker != '' THEN 1
+             ELSE 2
+           END,
+           LENGTH(p.name) ASC,
+           LENGTH(p.id) ASC,
+           bm25(packages_fts, 8.0, 10.0, 4.0, 10.0, 1.5)
          LIMIT ? OFFSET ?`
       )
       .all(
@@ -2251,7 +2394,15 @@ export async function listCatalogPackages(opts: {
         q,
         q,
         q,
-        `${q}%`,
+        normNameQ,
+        normNameQ,
+        safeCmdQ,
+        safeCmdQ,
+        q,
+        q,
+        normNameQ,
+        normNameQ,
+        q,
         limit,
         offset
       ) as unknown as DbPackageRow[];
@@ -2266,7 +2417,7 @@ export async function listCatalogPackages(opts: {
       const remote = await searchRemoteOpenPrs(`${q.replace(/"/g, '')} in:title`, cat, fullSnap, 4);
       const seen = new Set(items.map((p) => p.id.toLowerCase()));
       for (const pr of remote.items) {
-        if (!pr.publishedVersion && pr.packageId.includes('.') && !seen.has(pr.packageId.toLowerCase())) {
+        if (!pr.publishedVersion && isValidWinGetPackageId(pr.packageId) && !seen.has(pr.packageId.toLowerCase())) {
           seen.add(pr.packageId.toLowerCase());
           const parts = pr.packageId.split('.');
           items.unshift({
@@ -2694,19 +2845,23 @@ export async function getPrDiagnosis(prNumber: number): Promise<PrEstimatorRespo
       ? Number(Math.max(0.2, snap.newPkgDailyRate / 24).toFixed(2))
       : snap.updateHourlyRate;
 
+  const hasValidPkg = isValidWinGetPackageId(pr.packageId);
   let fixCommand: string | null = null;
   if (pr.stage === 'blocked') {
-    if (pr.labels.some((l) => /Hash-Mismatch/i.test(l)) && pr.targetVersion) {
+    if (hasValidPkg && pr.labels.some((l) => /Hash-Mismatch/i.test(l)) && pr.targetVersion) {
       fixCommand = `komac update ${pr.packageId} --version ${pr.targetVersion} --submit`;
     } else if (pr.labels.includes('Needs-CLA')) {
       fixCommand = `# 请前往 PR 评论区按 @microsoft-github-policy-service 指引签署 CLA`;
-    } else {
+    } else if (hasValidPkg) {
       fixCommand = `gh pr checkout ${pr.prNumber} -R ${WINGET_REPO} && winget validate --manifest ./manifests/${pr.packageId.charAt(0).toLowerCase()}/${pr.packageId.split('.').join('/')}/${pr.targetVersion ?? ''}`;
+    } else {
+      fixCommand = `gh pr checkout ${pr.prNumber} -R ${WINGET_REPO}`;
     }
   }
 
-  const manifestDir = `./manifests/${pr.packageId.charAt(0).toLowerCase()}/${pr.packageId.split('.').join('/')}${pr.targetVersion ? '/' + pr.targetVersion : ''}`;
-  const localTestCommand = `gh pr checkout ${pr.prNumber} -R ${WINGET_REPO} && winget install --manifest "${manifestDir}"`;
+  const localTestCommand = hasValidPkg
+    ? `gh pr checkout ${pr.prNumber} -R ${WINGET_REPO} && winget install --manifest "./manifests/${pr.packageId.charAt(0).toLowerCase()}/${pr.packageId.split('.').join('/')}${pr.targetVersion ? '/' + pr.targetVersion : ''}"`
+    : `gh pr checkout ${pr.prNumber} -R ${WINGET_REPO}`;
 
   const aheadInLane = pr.queueRank ? Math.max(0, pr.queueRank - 1) : 0;
   const passedInLane = pr.queueRank ? Math.max(0, pr.laneTotal - pr.queueRank) : 0;

@@ -6,6 +6,7 @@ import {
 } from '../lib/packGenerator';
 import { PRESET_PACKS, type Locale } from '../i18n';
 import { CopyButton } from './CopyButton';
+import { trackEvent } from '../lib/analytics';
 import type { RouteState } from '../lib/router';
 
 interface PackDrawerProps {
@@ -36,11 +37,15 @@ export function PackDrawer({
 
   if (!open) return null;
 
-  const generated = selectedPack.length > 0 ? generatePackScript(selectedPack, format, silent) : null;
   const shareUrl =
     selectedPack.length > 0
       ? `${window.location.origin}/pack?ids=${encodeURIComponent(selectedPack.join(','))}`
       : `${window.location.origin}/pack`;
+  const generated =
+    selectedPack.length > 0 ? generatePackScript(selectedPack, format, silent, shareUrl) : null;
+  const ps1Params = new URLSearchParams({ ids: selectedPack.join(',') });
+  if (!silent) ps1Params.set('silent', '0');
+  const oneLinerCmd = `irm "${window.location.origin}/pack.ps1?${ps1Params.toString()}" | iex`;
 
   return (
     <div
@@ -128,7 +133,14 @@ export function PackDrawer({
                   <button
                     key={preset.key}
                     type="button"
-                    onClick={() => onLoadPreset(preset.ids)}
+                    onClick={() => {
+                      trackEvent('load_preset_pack', {
+                        preset_key: preset.key,
+                        count: preset.ids.length,
+                        source: 'drawer'
+                      });
+                      onLoadPreset(preset.ids);
+                    }}
                     className="w-full text-left rounded-2xl p-3.5 card-hover cursor-pointer"
                     style={{ background: 'var(--s1)' }}
                   >
@@ -231,17 +243,56 @@ export function PackDrawer({
                 </div>
               </div>
 
+              {/* Zero-Download PowerShell One-Liner */}
+              <div className="rounded-2xl p-3.5 space-y-2" style={{ background: 'var(--s1)' }}>
+                <div className="flex items-center justify-between gap-2 text-[12px]">
+                  <span className="font-semibold">
+                    ⚡ {locale === 'zh' ? '免下载一行直装（PowerShell）' : 'PowerShell One-Liner'}
+                  </span>
+                  <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                    {locale === 'zh' ? '终端粘贴即装' : 'Paste & run'}
+                  </span>
+                </div>
+                <div
+                  className="rounded-xl p-2 pl-3 flex items-center justify-between gap-2"
+                  style={{ background: '#051026', color: '#F1F5F9' }}
+                >
+                  <code className="mono text-[11.5px] truncate select-all">{oneLinerCmd}</code>
+                  <CopyButton
+                    text={oneLinerCmd}
+                    label={locale === 'zh' ? '复制' : 'Copy'}
+                    locale={locale}
+                    analyticsEvent="copy_pack_oneliner"
+                    analyticsParams={{
+                      source: 'drawer',
+                      mode: 'install',
+                      count: selectedPack.length
+                    }}
+                    onCopied={() =>
+                      onToast(
+                        locale === 'zh'
+                          ? '已复制一行直装命令，在 PowerShell 粘贴回车即可'
+                          : 'PowerShell one-liner copied'
+                      )
+                    }
+                    className="h-7 px-2.5 rounded-lg text-[11px] font-semibold text-white bg-[#155CE8] hover:bg-[#318EFD] shrink-0"
+                  />
+                </div>
+              </div>
+
               {/* Format Switcher */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div
-                  className="inline-flex p-1 rounded-xl gap-1 text-[12px]"
+                  className="inline-flex flex-wrap p-1 rounded-xl gap-1 text-[11.5px]"
                   style={{ background: 'var(--s1)' }}
                 >
                   {(
                     [
-                      ['dsc', 'WinGet DSC (.winget)'],
-                      ['ps1', 'PowerShell'],
-                      ['cmd', 'CMD']
+                      ['dsc', 'DSC (.winget)'],
+                      ['ps1', 'PS1'],
+                      ['cmd', 'BAT'],
+                      ['json', 'JSON'],
+                      ['ubundle', 'UniGetUI']
                     ] as const
                   ).map(([key, label]) => (
                     <button
@@ -259,7 +310,7 @@ export function PackDrawer({
                   ))}
                 </div>
 
-                {format !== 'dsc' ? (
+                {format === 'ps1' || format === 'cmd' || format === 'ubundle' ? (
                   <label
                     className="inline-flex items-center gap-1.5 text-[12px] cursor-pointer"
                     style={{ color: 'var(--muted)' }}
@@ -289,19 +340,44 @@ export function PackDrawer({
                   <div className="grid grid-cols-2 gap-2.5 pt-1">
                     <button
                       type="button"
-                      onClick={() => triggerTextDownload(generated.filename, generated.code)}
-                      className="h-10 px-3 rounded-xl text-[13px] font-semibold cursor-pointer"
+                      onClick={() => {
+                        triggerTextDownload(generated.filename, generated.code);
+                        trackEvent('export_pack_file', {
+                          format,
+                          mode: 'install',
+                          action: 'download',
+                          count: selectedPack.length,
+                          source: 'drawer'
+                        });
+                      }}
+                      className="h-10 px-3 rounded-xl text-[13px] font-semibold cursor-pointer truncate"
                       style={{ background: 'var(--s1)', color: 'var(--ink)' }}
                     >
                       ⬇ {generated.filename}
                     </button>
                     <CopyButton
                       text={generated.code}
-                      label={locale === 'zh' ? '一键复制脚本' : 'Copy Script'}
+                      label={
+                        format === 'json' || format === 'ubundle'
+                          ? locale === 'zh'
+                            ? '复制 JSON'
+                            : 'Copy JSON'
+                          : locale === 'zh'
+                            ? '一键复制脚本'
+                            : 'Copy Script'
+                      }
                       locale={locale}
+                      analyticsEvent="export_pack_file"
+                      analyticsParams={{
+                        format,
+                        mode: 'install',
+                        action: 'copy',
+                        count: selectedPack.length,
+                        source: 'drawer'
+                      }}
                       className="h-10 px-4 rounded-xl text-[13px] font-semibold text-white bg-[var(--brand)]"
                       onCopied={() =>
-                        onToast(locale === 'zh' ? '装机脚本已复制' : 'Install script copied')
+                        onToast(locale === 'zh' ? '装机配置已复制' : 'Install pack copied')
                       }
                     />
                   </div>

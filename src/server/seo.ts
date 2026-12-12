@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  getAuthorProfile,
   getCatalogHubSliceFast,
   getOverviewData,
   getPackageBadgeTarget,
@@ -165,7 +166,7 @@ export function resetHtmlShellCacheForTests(): void {
   cachedShellTemplate = null;
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+function withTimeout<T, F = T>(promise: Promise<T>, ms: number, fallback: F): Promise<T | F> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(fallback), ms);
     promise
@@ -503,15 +504,43 @@ export async function renderSeoHtml(
     activeNav = 'queue';
     const numStr = cleanPath.slice(4).replace(/[^0-9]/g, '');
     const prNum = Number(numStr);
-    canonical = `${SITE_ORIGIN}/pr/${numStr}`;
+    canonical = `${SITE_ORIGIN}/pr/${numStr || '0'}`;
     if (Number.isInteger(prNum) && prNum > 0) {
       ogImage = `${SITE_ORIGIN}/og/pr/${prNum}.png`;
     }
 
-    if (Number.isInteger(prNum) && prNum > 0) {
-      const diag = await withTimeout(getPrDiagnosis(prNum), 2200, null);
-      if (diag) {
-        const pr = diag.pr;
+    const SEO_TIMEOUT = Symbol('seo-timeout');
+    if (!Number.isInteger(prNum) || prNum <= 0) {
+      status = 404;
+      robotsMeta = '<meta name="robots" content="noindex, follow" />';
+      title = isEn ? 'Invalid PR Number | WinGet Pulse' : '无效的 PR 编号 | WinGet Pulse';
+      description = isEn
+        ? 'Please provide a valid pull request number from microsoft/winget-pkgs.'
+        : '请输入有效的 microsoft/winget-pkgs Pull Request 编号。';
+      ssrBodyHtml = `<div class="max-w-4xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-4">
+        <h1 class="text-[24px] font-bold">${escHtml(isEn ? 'Invalid PR Number' : '无效的 PR 编号')}</h1>
+        <p><a href="/queue${langSuffix}" style="color:var(--brand)">${isEn ? 'Open Queue Radar →' : '返回队列雷达 →'}</a></p>
+      </div>`;
+    } else {
+      const diagOrTimeout = await withTimeout(getPrDiagnosis(prNum), 2400, SEO_TIMEOUT);
+      if (diagOrTimeout === null) {
+        status = 404;
+        robotsMeta = '<meta name="robots" content="noindex, follow" />';
+        title = isEn
+          ? `PR #${prNum} Not Found | WinGet Pulse`
+          : `未找到 PR #${prNum} | WinGet Pulse`;
+        description = isEn
+          ? `Pull Request #${prNum} does not exist in microsoft/winget-pkgs.`
+          : `microsoft/winget-pkgs 仓库中不存在编号为 #${prNum} 的 Pull Request。`;
+        ssrBodyHtml = `<div class="max-w-4xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-4">
+          <h1 class="text-[24px] sm:text-[28px] font-bold">${escHtml(isEn ? `PR #${prNum} Not Found` : `未找到 PR #${prNum}`)}</h1>
+          <p class="text-[14px]" style="color:var(--muted)">${escHtml(description)}</p>
+          <p><a href="/queue${langSuffix}" style="color:var(--brand)">${isEn ? 'Browse Live PR Queue →' : '查看实时审核队列雷达 →'}</a></p>
+        </div>`;
+      } else if (diagOrTimeout !== SEO_TIMEOUT) {
+        const pr = diagOrTimeout.pr;
+        const hasValidPrPkg = isValidWinGetPackageId(pr.packageId);
+        const displayPkgLabel = hasValidPrPkg ? pr.packageId : pr.title;
         const eta = formatEtaRangeZh(pr);
         const rankPart =
           pr.queueRank && pr.laneTotal
@@ -529,10 +558,10 @@ export async function renderSeoHtml(
                   : '自动验证中';
 
         title = isEn
-          ? `PR #${pr.prNumber} ${pr.packageId} ${pr.targetVersion ?? ''} · Queue ${rankPart} | WinGet Pulse`
-          : `#${pr.prNumber} ${pr.packageId} ${pr.targetVersion ?? ''} · 排队 ${rankPart} | WinGet Pulse`;
+          ? `PR #${pr.prNumber} ${displayPkgLabel} ${hasValidPrPkg ? (pr.targetVersion ?? '') : ''} · Queue ${rankPart} | WinGet Pulse`
+          : `#${pr.prNumber} ${displayPkgLabel} ${hasValidPrPkg ? (pr.targetVersion ?? '') : ''} · 排队 ${rankPart} | WinGet Pulse`;
         description = isEn
-          ? `Live microsoft/winget-pkgs PR #${pr.prNumber} (${pr.packageId} by @${pr.author}): ${pr.lane === 'newpkg' ? 'New-Package lane' : 'Update fast lane'} rank ${rankPart}, estimated merge window ${eta}.`
+          ? `Live microsoft/winget-pkgs PR #${pr.prNumber} (${displayPkgLabel} by @${pr.author}): ${pr.lane === 'newpkg' ? 'New-Package lane' : 'Update fast lane'} rank ${rankPart}, estimated merge window ${eta}.`
           : `${pr.lane === 'newpkg' ? '新包慢车道' : '版本更新快车道'} 排队 ${rankPart}，预计上线：${eta}。提交者 @${pr.author}，实时追踪 microsoft/winget-pkgs 审核流水线。`;
 
         graphNodes.push({
@@ -544,6 +573,10 @@ export async function renderSeoHtml(
           ]
         });
 
+        const pkgLinkHtml = hasValidPrPkg
+          ? `<a href="/p/${encodeURIComponent(pr.packageId)}${langSuffix}" style="color:var(--brand)">${escHtml(pr.packageId)}</a> · `
+          : `<span>${escHtml(pr.title)}</span> · `;
+
         ssrBodyHtml = `<div class="max-w-4xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-5">
           <nav aria-label="Breadcrumb" class="text-[12px] flex items-center gap-1.5" style="color:var(--muted)">
             <a href="/${langSuffix}">${isEn ? 'Home' : '首页'}</a> <span>/</span>
@@ -551,9 +584,9 @@ export async function renderSeoHtml(
             <span class="mono">#${pr.prNumber}</span>
           </nav>
           <div>
-            <h1 class="text-[24px] sm:text-[28px] font-bold tracking-[-0.02em]">PR #${pr.prNumber} · ${escHtml(pr.packageId)}${pr.targetVersion ? ` v${escHtml(pr.targetVersion)}` : ''}</h1>
+            <h1 class="text-[24px] sm:text-[28px] font-bold tracking-[-0.02em]">PR #${pr.prNumber} · ${escHtml(displayPkgLabel)}${hasValidPrPkg && pr.targetVersion ? ` v${escHtml(pr.targetVersion)}` : ''}</h1>
             <p class="mt-2 text-[13px]" style="color:var(--muted)">
-              <a href="/p/${encodeURIComponent(pr.packageId)}${langSuffix}" style="color:var(--brand)">${escHtml(pr.packageId)}</a> · <a href="/@${encodeURIComponent(pr.author)}${langSuffix}">@${escHtml(pr.author)}</a> · <a href="${escHtml(pr.htmlUrl)}" target="_blank" rel="noreferrer">GitHub PR ↗</a>
+              ${pkgLinkHtml}<a href="/@${encodeURIComponent(pr.author)}${langSuffix}">@${escHtml(pr.author)}</a> · <a href="${escHtml(pr.htmlUrl)}" target="_blank" rel="noreferrer">GitHub PR ↗</a>
             </p>
           </div>
           <div class="grid sm:grid-cols-2 gap-4">
@@ -592,32 +625,80 @@ export async function renderSeoHtml(
     }
   } else if (cleanPath.startsWith('/@')) {
     activeNav = 'queue';
-    const user = decodeURIComponent(cleanPath.slice(2)).replace(/[^A-Za-z0-9-]/g, '');
+    const user = decodeURIComponent(cleanPath.slice(2))
+      .replace(/[^A-Za-z0-9-]/g, '')
+      .slice(0, 39);
     canonical = `${SITE_ORIGIN}/@${user}`;
-    title = isEn
-      ? `@${user} — WinGet PR Portfolio & Queue Status | WinGet Pulse`
-      : `@${user} 的 WinGet PR 贡献合集 | WinGet Pulse`;
-    description = isEn
-      ? `Track all open in-flight PRs and recently merged Windows packages submitted by @${user} in microsoft/winget-pkgs.`
-      : `一页查看 GitHub 贡献者 @${user} 在 microsoft/winget-pkgs 的全部在途 PR 排队进度与已合并版本记录。`;
-    graphNodes.push({
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
-        { '@type': 'ListItem', position: 2, name: `@${user}`, item: canonical }
-      ]
-    });
-    ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-5">
-      <nav aria-label="Breadcrumb" class="text-[12px] flex items-center gap-1.5" style="color:var(--muted)">
-        <a href="/${langSuffix}">${isEn ? 'Home' : '首页'}</a> <span>/</span>
-        <span class="mono">@${escHtml(user)}</span>
-      </nav>
-      <div>
-        <h1 class="text-[26px] sm:text-[30px] font-bold mono">@${escHtml(user)}</h1>
-        <p class="text-[13px] mt-1" style="color:var(--muted)">${escHtml(description)}</p>
-      </div>
-      <div class="h-36 w-full rounded-3xl skeleton"></div>
-    </div>`;
+    const SEO_TIMEOUT = Symbol('seo-author-timeout');
+
+    if (!user) {
+      status = 404;
+      robotsMeta = '<meta name="robots" content="noindex, follow" />';
+      title = isEn ? 'Contributor Not Found | WinGet Pulse' : '未找到贡献者 | WinGet Pulse';
+      description = isEn ? 'Invalid GitHub contributor handle.' : '无效的 GitHub 贡献者用户名。';
+      ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10"><h1 class="text-[24px] font-bold">${escHtml(title)}</h1></div>`;
+    } else {
+      const profileOrTimeout = await withTimeout(getAuthorProfile(user), 2200, SEO_TIMEOUT);
+      title = isEn
+        ? `@${user} — WinGet PR Portfolio & Queue Status | WinGet Pulse`
+        : `@${user} 的 WinGet PR 贡献合集 | WinGet Pulse`;
+      description = isEn
+        ? `Track all open in-flight PRs and recently merged Windows packages submitted by @${user} in microsoft/winget-pkgs.`
+        : `一页查看 GitHub 贡献者 @${user} 在 microsoft/winget-pkgs 的全部在途 PR 排队进度与已合并版本记录。`;
+
+      if (
+        profileOrTimeout !== SEO_TIMEOUT &&
+        profileOrTimeout.totalOpenCount === 0 &&
+        profileOrTimeout.totalMergedCount === 0
+      ) {
+        robotsMeta = '<meta name="robots" content="noindex, follow" />';
+      }
+
+      graphNodes.push({
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
+          { '@type': 'ListItem', position: 2, name: `@${user}`, item: canonical }
+        ]
+      });
+
+      const openListHtml =
+        profileOrTimeout !== SEO_TIMEOUT && profileOrTimeout.openPrs.length > 0
+          ? `<section class="space-y-2"><h2 class="text-[15px] font-semibold">${escHtml(isEn ? `Open In-Flight PRs (${profileOrTimeout.totalOpenCount})` : `当前在审 PR (${profileOrTimeout.totalOpenCount})`)}</h2><div class="grid gap-2">${profileOrTimeout.openPrs
+              .slice(0, 12)
+              .map(
+                (p) =>
+                  `<a href="/pr/${p.prNumber}${langSuffix}" class="rounded-2xl p-3.5 block" style="background:var(--s1)"><span class="mono font-semibold" style="color:var(--brand)">#${p.prNumber}</span> · <b>${escHtml(isValidWinGetPackageId(p.packageId) ? p.packageId : p.title)}</b>${isValidWinGetPackageId(p.packageId) && p.targetVersion ? ` <span class="mono text-[12px]" style="color:var(--muted)">v${escHtml(p.targetVersion)}</span>` : ''}</a>`
+              )
+              .join('')}</div></section>`
+          : '';
+
+      const mergedListHtml =
+        profileOrTimeout !== SEO_TIMEOUT && profileOrTimeout.recentMergedPrs.length > 0
+          ? `<section class="space-y-2"><h2 class="text-[15px] font-semibold">${escHtml(isEn ? `Recently Merged PRs (${profileOrTimeout.totalMergedCount})` : `最近已合并 PR (${profileOrTimeout.totalMergedCount})`)}</h2><div class="grid gap-2">${profileOrTimeout.recentMergedPrs
+              .slice(0, 12)
+              .map((m) => {
+                const validPkg = isValidWinGetPackageId(m.packageId);
+                const href = validPkg
+                  ? `/p/${encodeURIComponent(m.packageId)}${langSuffix}`
+                  : `/pr/${m.prNumber}${langSuffix}`;
+                return `<a href="${href}" class="rounded-2xl p-3.5 block" style="background:var(--s1)"><b>${escHtml(m.packageName ?? (validPkg ? m.packageId : m.title))}</b>${validPkg && m.targetVersion ? ` <span class="mono text-[12px]" style="color:var(--muted)">v${escHtml(m.targetVersion)}</span>` : ''} · <span class="mono text-[12px]" style="color:var(--brand)">#${m.prNumber}</span></a>`;
+              })
+              .join('')}</div></section>`
+          : '';
+
+      ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-5">
+        <nav aria-label="Breadcrumb" class="text-[12px] flex items-center gap-1.5" style="color:var(--muted)">
+          <a href="/${langSuffix}">${isEn ? 'Home' : '首页'}</a> <span>/</span>
+          <span class="mono">@${escHtml(user)}</span>
+        </nav>
+        <div>
+          <h1 class="text-[26px] sm:text-[30px] font-bold mono">@${escHtml(user)}</h1>
+          <p class="text-[13px] mt-1" style="color:var(--muted)">${escHtml(description)}</p>
+        </div>
+        ${openListHtml || mergedListHtml ? `${openListHtml}${mergedListHtml}` : `<div class="h-36 w-full rounded-3xl skeleton"></div>`}
+      </div>`;
+    }
   } else if (cleanPath === '/queue') {
     activeNav = 'queue';
     title = isEn

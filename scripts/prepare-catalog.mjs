@@ -101,16 +101,36 @@ async function main() {
       `SELECT m.package AS pkg_rowid, c.command AS cmd FROM commands2_map m JOIN commands2 c ON c.rowid = m.command`
     )
     .all();
+  let normNameRows = [];
+  let normPubRows = [];
+  try {
+    normNameRows = rawDb
+      .prepare(`SELECT package AS pkg_rowid, norm_name AS val FROM norm_names2`)
+      .all();
+    normPubRows = rawDb
+      .prepare(`SELECT package AS pkg_rowid, norm_publisher AS val FROM norm_publishers2`)
+      .all();
+  } catch {
+    // Older/custom index without norm_names2 / norm_publishers2
+  }
   rawDb.close();
 
   const tagsByRow = new Map();
+  const allTagsByRow = new Map();
   for (const r of tagMapRows) {
-    let arr = tagsByRow.get(r.pkg_rowid);
-    if (!arr) {
-      arr = [];
-      tagsByRow.set(r.pkg_rowid, arr);
+    let uiArr = tagsByRow.get(r.pkg_rowid);
+    if (!uiArr) {
+      uiArr = [];
+      tagsByRow.set(r.pkg_rowid, uiArr);
     }
-    if (arr.length < 8) arr.push(r.tag);
+    if (uiArr.length < 12) uiArr.push(r.tag);
+
+    let fullArr = allTagsByRow.get(r.pkg_rowid);
+    if (!fullArr) {
+      fullArr = [];
+      allTagsByRow.set(r.pkg_rowid, fullArr);
+    }
+    if (fullArr.length < 64) fullArr.push(r.tag);
   }
 
   const cmdsByRow = new Map();
@@ -120,7 +140,29 @@ async function main() {
       arr = [];
       cmdsByRow.set(r.pkg_rowid, arr);
     }
-    if (arr.length < 12) arr.push(r.cmd);
+    if (arr.length < 16) arr.push(r.cmd);
+  }
+
+  const normNamesByRow = new Map();
+  for (const r of normNameRows) {
+    if (!r.val) continue;
+    let arr = normNamesByRow.get(r.pkg_rowid);
+    if (!arr) {
+      arr = [];
+      normNamesByRow.set(r.pkg_rowid, arr);
+    }
+    if (arr.length < 16) arr.push(String(r.val).toLowerCase());
+  }
+
+  const normPubsByRow = new Map();
+  for (const r of normPubRows) {
+    if (!r.val) continue;
+    let arr = normPubsByRow.get(r.pkg_rowid);
+    if (!arr) {
+      arr = [];
+      normPubsByRow.set(r.pkg_rowid, arr);
+    }
+    if (arr.length < 8) arr.push(String(r.val).toLowerCase());
   }
 
   const outDb = new DatabaseSync(':memory:');
@@ -169,17 +211,21 @@ async function main() {
   outDb.exec('BEGIN');
   for (const p of pkgRows) {
     const publisher = p.id.includes('.') ? p.id.split('.')[0] : 'Community';
-    const tags = tagsByRow.get(p.rowid) ?? [];
+    const uiTags = tagsByRow.get(p.rowid) ?? [];
+    const allTags = allTagsByRow.get(p.rowid) ?? uiTags;
     const cmds = cmdsByRow.get(p.rowid) ?? [];
-    const category = inferCategory(p.id, p.name, tags);
-    const searchBlob = [...tags, ...cmds].join(' ');
+    const normNames = normNamesByRow.get(p.rowid) ?? [];
+    const normPubs = normPubsByRow.get(p.rowid) ?? [];
+    const category = inferCategory(p.id, p.name, allTags);
+    const normNameToken = normNames.length > 0 ? `|${normNames.join('|')}|` : '';
+    const searchBlob = [normNameToken, ...normPubs, ...allTags, ...cmds].filter(Boolean).join(' ');
     insert.run(
       p.id,
       p.name,
       publisher,
       p.moniker || null,
       p.latest_version,
-      JSON.stringify(tags),
+      JSON.stringify(uiTags),
       JSON.stringify(cmds),
       category,
       searchBlob

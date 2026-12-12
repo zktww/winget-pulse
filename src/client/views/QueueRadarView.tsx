@@ -49,6 +49,8 @@ export function QueueRadarView({
   const [queueData, setQueueData] = useState<PaginatedQueueResponse | null>(null);
   const [queueLoading, setQueueLoading] = useState(true);
   const tableTopRef = useRef<HTMLDivElement | null>(null);
+  const overviewRef = useRef<OverviewResponse | null>(overview);
+  overviewRef.current = overview;
 
   const applyFilter = (next: QueueFilter) => {
     setFilter(next);
@@ -108,13 +110,14 @@ export function QueueRadarView({
             setQueueData(json);
           }
         } catch {
-          if (!cancelled && overview) {
+          const fallbackOverview = overviewRef.current;
+          if (!cancelled && fallbackOverview) {
             setQueueData({
-              items: overview.queueItems.slice(0, PER_PAGE),
-              total: overview.funnel.totalOpen,
+              items: fallbackOverview.queueItems.slice(0, PER_PAGE),
+              total: fallbackOverview.funnel.totalOpen,
               page: 1,
               perPage: PER_PAGE,
-              totalPages: Math.max(1, Math.ceil(overview.funnel.totalOpen / PER_PAGE))
+              totalPages: Math.max(1, Math.ceil(fallbackOverview.funnel.totalOpen / PER_PAGE))
             });
           }
         } finally {
@@ -128,7 +131,7 @@ export function QueueRadarView({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [filter, sortBy, keyword, page, overview]);
+  }, [filter, sortBy, keyword, page]);
 
   const funnel = overview?.funnel;
   const totalOpen = Math.max(1, funnel?.totalOpen ?? 6380);

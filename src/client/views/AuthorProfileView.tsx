@@ -168,8 +168,8 @@ export function AuthorProfileView({
                 <QueueRowBadge pr={pr} locale={locale} />
                 <div className="flex-1 min-w-0">
                   <div className="font-bold truncate">
-                    {pr.packageId}{' '}
-                    {pr.targetVersion ? (
+                    {pr.packageId !== 'Unknown.PRTitle' ? pr.packageId : pr.title}{' '}
+                    {pr.targetVersion && pr.packageId !== 'Unknown.PRTitle' ? (
                       <span className="mono font-normal" style={{ color: 'var(--muted)' }}>
                         {pr.targetVersion}
                       </span>
@@ -223,35 +223,46 @@ export function AuthorProfileView({
           </div>
         ) : (
           <div className="rounded-3xl overflow-hidden" style={{ background: 'var(--s1)' }}>
-            {data.recentMergedPrs.map((m) => (
-              <SpaLink
-                key={m.prNumber}
-                to={{ name: 'package', id: m.packageId }}
-                locale={locale}
-                onNavigate={onNavigate}
-                className="px-5 py-3.5 flex items-center justify-between gap-3 card-hover cursor-pointer"
-                style={{ borderBottom: '1px solid var(--line)' }}
-              >
-                <div className="min-w-0">
-                  <b className="truncate">{m.packageName ?? m.packageId}</b>{' '}
-                  {m.targetVersion ? (
-                    <span className="mono text-[12px] ml-1" style={{ color: 'var(--muted)' }}>
-                      v{m.targetVersion}
+            {data.recentMergedPrs.map((m) => {
+              const hasValidPkg = Boolean(
+                m.packageId && m.packageId.includes('.') && m.packageId !== 'Unknown.PRTitle'
+              );
+              return (
+                <SpaLink
+                  key={m.prNumber}
+                  to={
+                    hasValidPkg
+                      ? { name: 'package', id: m.packageId }
+                      : { name: 'pr', num: m.prNumber }
+                  }
+                  locale={locale}
+                  onNavigate={onNavigate}
+                  className="px-5 py-3.5 flex items-center justify-between gap-3 card-hover cursor-pointer"
+                  style={{ borderBottom: '1px solid var(--line)' }}
+                >
+                  <div className="min-w-0">
+                    <b className="truncate">
+                      {m.packageName ?? (hasValidPkg ? m.packageId : m.title)}
+                    </b>{' '}
+                    {m.targetVersion && hasValidPkg ? (
+                      <span className="mono text-[12px] ml-1" style={{ color: 'var(--muted)' }}>
+                        v{m.targetVersion}
+                      </span>
+                    ) : null}
+                    <span className="mono text-[12px] ml-2" style={{ color: 'var(--brand)' }}>
+                      #{m.prNumber}
                     </span>
-                  ) : null}
-                  <span className="mono text-[12px] ml-2" style={{ color: 'var(--brand)' }}>
-                    #{m.prNumber}
-                  </span>
-                </div>
-                <div className="text-[12px] shrink-0 flex items-center gap-3" style={{ color: 'var(--muted)' }}>
-                  <span className="hidden sm:inline mono">
-                    {locale === 'zh' ? '耗时 ' : 'Wait '}
-                    {formatDuration(m.waitMinutes, locale)}
-                  </span>
-                  <span>{formatRelativeAgo(m.mergedAt, locale)}</span>
-                </div>
-              </SpaLink>
-            ))}
+                  </div>
+                  <div className="text-[12px] shrink-0 flex items-center gap-3" style={{ color: 'var(--muted)' }}>
+                    <span className="hidden sm:inline mono">
+                      {locale === 'zh' ? '耗时 ' : 'Wait '}
+                      {formatDuration(m.waitMinutes, locale)}
+                    </span>
+                    <span>{formatRelativeAgo(m.mergedAt, locale)}</span>
+                  </div>
+                </SpaLink>
+              );
+            })}
           </div>
         )}
       </div>
