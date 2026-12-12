@@ -16,6 +16,10 @@ import {
 import { isValidWinGetPackageId } from './classifier.js';
 import { formatEtaRangeZh } from './svg-cards.js';
 import { findPresetPackByKey, PRESET_PACKS } from '../shared/presetPacks.js';
+import {
+  sanitizeAnalyticsLocation,
+  sanitizeAnalyticsTitle
+} from '../shared/analyticsPrivacy.js';
 
 const SITE_ORIGIN = (process.env.SITE_ORIGIN || 'https://winget.zktww.cn').replace(/\/+$/, '');
 const SITEMAP_SHARD_SIZE = 5000;
@@ -815,10 +819,23 @@ export async function renderSeoHtml(
   };
 
   const hasShellGa = /googletagmanager\.com\/gtag\/js/i.test(shell);
+  const safeGaLoc = sanitizeAnalyticsLocation(canonical, SITE_ORIGIN);
+  const safeGaTitle = sanitizeAnalyticsTitle(title, safeGaLoc.pagePath);
+  const safeGaConfigObj = JSON.stringify({
+    send_page_view: false,
+    page_location: safeGaLoc.pageLocation,
+    page_path: safeGaLoc.pagePath,
+    page_title: safeGaTitle
+  });
+  const safeGaSetObj = JSON.stringify({
+    page_location: safeGaLoc.pageLocation,
+    page_path: safeGaLoc.pagePath,
+    page_title: safeGaTitle
+  });
   const gaSnippet =
     gaId && !hasShellGa
       ? `<script async src="https://www.googletagmanager.com/gtag/js?id=${escHtml(gaId)}"></script>
-    <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}window.__WP_GA_ID__=${JSON.stringify(gaId)};gtag('js',new Date());gtag('config',${JSON.stringify(gaId)},{send_page_view:false});</script>`
+    <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}window.__WP_GA_ID__=${JSON.stringify(gaId)};gtag('js',new Date());gtag('set',${safeGaSetObj});gtag('config',${JSON.stringify(gaId)},${safeGaConfigObj});</script>`
       : '';
 
   const seoHeadBlock = [

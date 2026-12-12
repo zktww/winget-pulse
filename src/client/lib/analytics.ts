@@ -1,3 +1,9 @@
+import {
+  sanitizeAnalyticsEventParams,
+  sanitizeAnalyticsLocation,
+  sanitizeAnalyticsTitle
+} from '../../shared/analyticsPrivacy';
+
 declare global {
   interface Window {
     dataLayer?: unknown[];
@@ -9,10 +15,29 @@ declare global {
 let initializedGaId: string | null = null;
 let configFetched = false;
 
+function buildCurrentSanitizedContext(pathnameOverride?: string, titleOverride?: string) {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://winget.zktww.cn';
+  const rawUrl =
+    pathnameOverride ||
+    (typeof window !== 'undefined' ? window.location.href : '/');
+  const safeLoc = sanitizeAnalyticsLocation(rawUrl, origin);
+  const safeTitle = sanitizeAnalyticsTitle(
+    titleOverride ?? (typeof document !== 'undefined' ? document.title : ''),
+    safeLoc.pagePath
+  );
+  return {
+    pagePath: safeLoc.pagePath,
+    pageLocation: safeLoc.pageLocation,
+    pageTitle: safeTitle
+  };
+}
+
 function injectGtagScript(gaId: string): void {
   if (!gaId || typeof document === 'undefined') return;
   if (initializedGaId === gaId) return;
   initializedGaId = gaId;
+
+  const ctx = buildCurrentSanitizedContext();
 
   if (!window.gtag) {
     window.dataLayer = window.dataLayer || [];
@@ -21,7 +46,23 @@ function injectGtagScript(gaId: string): void {
       window.dataLayer!.push(arguments);
     };
     window.gtag('js', new Date());
-    window.gtag('config', gaId, { send_page_view: false });
+    window.gtag('set', {
+      page_location: ctx.pageLocation,
+      page_path: ctx.pagePath,
+      page_title: ctx.pageTitle
+    });
+    window.gtag('config', gaId, {
+      send_page_view: false,
+      page_location: ctx.pageLocation,
+      page_path: ctx.pagePath,
+      page_title: ctx.pageTitle
+    });
+  } else {
+    window.gtag('set', {
+      page_location: ctx.pageLocation,
+      page_path: ctx.pagePath,
+      page_title: ctx.pageTitle
+    });
   }
 
   const existing = document.querySelector(`script[src*="googletagmanager.com/gtag/js"]`);
@@ -68,10 +109,16 @@ export async function ensureAnalyticsReady(): Promise<string | null> {
 export async function trackPageView(pathname: string, title?: string): Promise<void> {
   const gaId = await ensureAnalyticsReady();
   if (!gaId || !window.gtag) return;
+  const ctx = buildCurrentSanitizedContext(pathname, title);
+  window.gtag('set', {
+    page_location: ctx.pageLocation,
+    page_path: ctx.pagePath,
+    page_title: ctx.pageTitle
+  });
   window.gtag('event', 'page_view', {
-    page_path: pathname,
-    page_location: window.location.href,
-    page_title: title ?? document.title
+    page_path: ctx.pagePath,
+    page_location: ctx.pageLocation,
+    page_title: ctx.pageTitle
   });
 }
 
@@ -114,10 +161,18 @@ export function trackEvent(
     }
   }
 
+  const safeParams = sanitizeAnalyticsEventParams(params);
+
   void (async () => {
     const gaId = initializedGaId ?? (await ensureAnalyticsReady());
     if (gaId && window.gtag) {
-      window.gtag('event', eventName, params ?? {});
+      const ctx = buildCurrentSanitizedContext();
+      window.gtag('set', {
+        page_location: ctx.pageLocation,
+        page_path: ctx.pagePath,
+        page_title: ctx.pageTitle
+      });
+      window.gtag('event', eventName, safeParams);
     }
   })();
 }

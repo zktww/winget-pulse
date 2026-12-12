@@ -11,6 +11,11 @@ import { normalizeIconBasePackageId } from './icon-service';
 import { renderPackageBadgeSvg, renderPrBadgeSvg } from './svg-cards';
 import { compareVersionsDesc } from './store';
 import { generatePackScript, parseWingetImportText } from '../shared/packParser';
+import {
+  sanitizeAnalyticsEventParams,
+  sanitizeAnalyticsLocation,
+  sanitizeAnalyticsTitle
+} from '../shared/analyticsPrivacy';
 import { app } from './app';
 import type { InflightPrItem } from '../shared/types';
 
@@ -430,5 +435,61 @@ describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
       body: JSON.stringify({ event: 'unlisted_custom_spam' })
     });
     expect(ignoredRes.status).toBe(204);
+  });
+
+  it('strips free-text queries, emails, local paths, and custom titles from analytics URLs, titles, and event params', () => {
+    // 1. /packages?q=<email> keeps safe enum params while stripping q, publisher, command
+    const pkgSearch = sanitizeAnalyticsLocation(
+      'https://winget.zktww.cn/packages?q=alice.dev%40example.com&category=dev&publisher=alice%40example.com&command=secret&lang=en&page=2'
+    );
+    expect(pkgSearch).toEqual({
+      pagePath: '/packages?lang=en&category=dev&page=2',
+      pageLocation: 'https://winget.zktww.cn/packages?lang=en&category=dev&page=2'
+    });
+
+    // 2. /pack?ids=...&title=<email> strips custom title and ids while preserving curated preset & upgrade mode
+    const customPack = sanitizeAnalyticsLocation(
+      'https://winget.zktww.cn/pack?ids=Git.Git,Obsidian.Obsidian&title=alice.dev%40example.com&mode=upgrade'
+    );
+    expect(customPack).toEqual({
+      pagePath: '/pack?mode=upgrade',
+      pageLocation: 'https://winget.zktww.cn/pack?mode=upgrade'
+    });
+    expect(
+      sanitizeAnalyticsTitle('alice.dev@example.com (2) — WinGet Pulse', customPack.pagePath)
+    ).toBe('批量装机清单 — WinGet Pulse');
+
+    const presetPack = sanitizeAnalyticsLocation(
+      'https://winget.zktww.cn/pack?preset=ai-local&title=should-strip'
+    );
+    expect(presetPack.pagePath).toBe('/pack?preset=ai-local');
+
+    // 3. Direct navigation to /p/<email> or /p/<numeric-version> redacts PII path segment & title
+    const emailPkgPath = sanitizeAnalyticsLocation(
+      'https://winget.zktww.cn/p/alice.dev@example.com'
+    );
+    expect(emailPkgPath.pagePath).toBe('/p/[redacted]');
+    expect(
+      sanitizeAnalyticsTitle('未找到软件包：alice.dev@example.com', emailPkgPath.pagePath)
+    ).toBe('WinGet Pulse');
+
+    const validPkgPath = sanitizeAnalyticsLocation('https://winget.zktww.cn/p/Git.Git?lang=en');
+    expect(validPkgPath.pagePath).toBe('/p/Git.Git?lang=en');
+
+    // 4. Event param sanitizer blocks query_term / snippet_prefix / email keys and scrubs inline emails or C:\Users\ paths
+    const cleanedParams = sanitizeAnalyticsEventParams({
+      query_term: 'alice.dev@example.com',
+      snippet_prefix: 'https://winget.zktww.cn/pack?title=alice@example.com',
+      intent: 'package',
+      result_count: 0,
+      query_length: 21,
+      note: 'contact alice.dev@example.com at C:\\Users\\Alice\\secrets.txt'
+    });
+    expect(cleanedParams).toEqual({
+      intent: 'package',
+      result_count: 0,
+      query_length: 21,
+      note: 'contact [redacted] at [redacted-path]'
+    });
   });
 });

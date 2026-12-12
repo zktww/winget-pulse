@@ -15,6 +15,7 @@ import {
   type Locale
 } from './i18n';
 import { trackEvent, trackPageView } from './lib/analytics';
+import { sanitizeAnalyticsLocation } from '../shared/analyticsPrivacy';
 import { buildHref, getRoutePattern, useRouter, withLocaleParam } from './lib/router';
 import { AuthorProfileView } from './views/AuthorProfileView';
 import { HomeView, type WatchedPrEntry } from './views/HomeView';
@@ -777,6 +778,10 @@ export function App() {
         framework="vite"
         route={analyticsRoute.route}
         path={analyticsRoute.path}
+        beforeSend={(event) => {
+          const safe = sanitizeAnalyticsLocation(event.url);
+          return { ...event, url: safe.pageLocation };
+        }}
       />
     </div>
   );

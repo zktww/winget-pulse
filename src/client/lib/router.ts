@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { sanitizeAnalyticsLocation } from '../../shared/analyticsPrivacy';
 import { findPresetPackByKey } from '../../shared/presetPacks';
 
 export type RouteState =
@@ -161,11 +162,17 @@ export function getRoutePattern(route: RouteState): { route: string; path: strin
     case 'home':
       return { route: '/', path: '/' };
     case 'package':
-      return { route: '/p/[id]', path: `/p/${encodeURIComponent(route.id)}` };
+      return {
+        route: '/p/[id]',
+        path: sanitizeAnalyticsLocation(`/p/${encodeURIComponent(route.id)}`).pagePath
+      };
     case 'pr':
       return { route: '/pr/[num]', path: `/pr/${route.num}` };
     case 'author':
-      return { route: '/@[handle]', path: `/@${encodeURIComponent(route.handle)}` };
+      return {
+        route: '/@[handle]',
+        path: sanitizeAnalyticsLocation(`/@${encodeURIComponent(route.handle)}`).pagePath
+      };
     case 'queue':
       return { route: '/queue', path: '/queue' };
     case 'packages':

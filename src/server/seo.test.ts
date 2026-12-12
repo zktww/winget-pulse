@@ -275,5 +275,22 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     );
     expect(missingPkg.status).toBe(404);
     expect(missingPkg.html).toContain('content="noindex, follow"');
+
+    // SSR inline gtag config must never leak PII from /p/<email>, ?q=<email>, or ?title=<email>
+    const emailSeo = await renderSeoHtml(
+      '/p/fake.tester@example.com',
+      new URLSearchParams('q=fake.tester@example.com')
+    );
+    expect(emailSeo.status).toBe(404);
+    const gtagInline = emailSeo.html.match(/gtag\('config'[\s\S]*?<\/script>/)?.[0] ?? '';
+    expect(gtagInline).toContain('/p/[redacted]');
+    expect(gtagInline).not.toContain('fake.tester@example.com');
+
+    const packTitleSeo = await renderSeoHtml(
+      '/pack',
+      new URLSearchParams('ids=Git.Git&title=fake.tester@example.com')
+    );
+    const packGtagInline = packTitleSeo.html.match(/gtag\('config'[\s\S]*?<\/script>/)?.[0] ?? '';
+    expect(packGtagInline).not.toContain('fake.tester@example.com');
   });
 });

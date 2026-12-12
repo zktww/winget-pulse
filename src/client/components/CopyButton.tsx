@@ -50,9 +50,7 @@ export function CopyButton({
     if (analyticsEvent) {
       trackEvent(analyticsEvent, analyticsParams);
     } else {
-      trackEvent('copy_text', {
-        snippet_prefix: text.slice(0, 32)
-      });
+      trackEvent('copy_text');
     }
     onCopied?.(text);
     if (timerRef.current) window.clearTimeout(timerRef.current);

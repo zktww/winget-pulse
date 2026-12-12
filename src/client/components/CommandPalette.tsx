@@ -71,9 +71,9 @@ export function CommandPalette({
           if (trimmed.length >= 2) {
             const totalHits = json.packages.length + json.prs.length;
             trackEvent(totalHits === 0 ? 'search_zero_result' : 'search_query', {
-              query_term: trimmed.slice(0, 48),
               intent: json.intent,
-              result_count: totalHits
+              result_count: totalHits,
+              query_length: Math.min(trimmed.length, 64)
             });
           }
         }
@@ -204,10 +204,13 @@ export function CommandPalette({
     if (!opt) return;
     onClose();
     if (opt.kind === 'pkg') {
+      trackEvent('select_search_result', { target_kind: 'pkg', package_id: opt.pkg.id });
       onNavigate({ name: 'package', id: opt.pkg.id });
     } else if (opt.kind === 'pr') {
+      trackEvent('select_search_result', { target_kind: 'pr', pr_number: opt.pr.prNumber });
       onNavigate({ name: 'pr', num: opt.pr.prNumber });
     } else if (opt.kind === 'author') {
+      trackEvent('select_search_result', { target_kind: 'author' });
       onNavigate({ name: 'author', handle: opt.handle });
     } else {
       opt.action();
