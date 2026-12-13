@@ -1,13 +1,11 @@
+import { BookmarkCheck } from 'lucide-react';
+import { PackageLibrary } from './components/PackageLibrary';
+import { normalizeIds, PACK_LIMIT } from '../shared/packIds';
 import { Analytics } from '@vercel/analytics/react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  InflightPrItem,
-  OverviewResponse,
-  PrEstimatorResponse
-} from '../shared/types';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { OverviewResponse } from '../shared/types';
 import { BrandLockup } from './components/BrandLogo';
 import { CommandPalette } from './components/CommandPalette';
-import { PackDrawer } from './components/PackDrawer';
 import { SpaLink } from './components/SpaLink';
 import {
   detectBrowserDefaultLocale,
@@ -17,82 +15,33 @@ import {
 import { trackEvent, trackPageView } from './lib/analytics';
 import { sanitizeAnalyticsLocation } from '../shared/analyticsPrivacy';
 import { buildHref, getRoutePattern, useRouter, withLocaleParam } from './lib/router';
-import { AuthorProfileView } from './views/AuthorProfileView';
-import { HomeView, type WatchedPrEntry } from './views/HomeView';
-import { PackageDetailView } from './views/PackageDetailView';
-import { PackagesCatalogView } from './views/PackagesCatalogView';
-import { PackPageView } from './views/PackPageView';
-import { PrDetailView } from './views/PrDetailView';
-import { QueueRadarView } from './views/QueueRadarView';
+import { HomeView } from './views/HomeView';
+import { useWatchedPrs } from './lib/useWatchedPrs';
+
+const PackDrawer = lazy(() => import('./components/PackDrawer').then(m => ({ default: m.PackDrawer })));
+const AuthorProfileView = lazy(() => import('./views/AuthorProfileView').then(m => ({ default: m.AuthorProfileView })));
+const PackageDetailView = lazy(() => import('./views/PackageDetailView').then(m => ({ default: m.PackageDetailView })));
+const PackagesCatalogView = lazy(() => import('./views/PackagesCatalogView').then(m => ({ default: m.PackagesCatalogView })));
+const PackPageView = lazy(() => import('./views/PackPageView').then(m => ({ default: m.PackPageView })));
+const PrDetailView = lazy(() => import('./views/PrDetailView').then(m => ({ default: m.PrDetailView })));
+const QueueRadarView = lazy(() => import('./views/QueueRadarView').then(m => ({ default: m.QueueRadarView })));
 
 const PACK_STORAGE_KEY = 'wp-pack:v2';
-const WATCH_STORAGE_KEY = 'wp-watched-prs:v1';
 
 function readInitialDark(): boolean {
   if (typeof document === 'undefined') return false;
   return document.documentElement.classList.contains('dark');
 }
 
-function readStoredPack(): string[] {
+function readStoredPack(key = PACK_STORAGE_KEY): string[] {
   try {
-    const raw = localStorage.getItem(PACK_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    return Array.isArray(parsed) ? normalizeIds(parsed.filter((x) => typeof x === 'string')).ids : [];
   } catch {
     return [];
   }
-}
-
-function readWatchedPrs(): WatchedPrEntry[] {
-  try {
-    const raw = localStorage.getItem(WATCH_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function mergeLivePrIntoWatched(entry: WatchedPrEntry, live: InflightPrItem): WatchedPrEntry {
-  const preservedInitialRank = entry.initialRank ?? entry.lastRank ?? live.queueRank ?? null;
-  const nextRank =
-    live.stage === 'moderator' && live.queueRank === null && entry.lastRank !== null
-      ? entry.lastRank
-      : live.queueRank;
-  const nextTotal =
-    live.laneTotal > 0 ? live.laneTotal : (entry.laneTotal ?? null);
-  const nextCdnSynced = Boolean(live.mergedAt && live.labels.includes('CDN-Synced'));
-
-  const next: WatchedPrEntry = {
-    prNumber: entry.prNumber,
-    packageId:
-      live.packageId && live.packageId !== 'Unknown.PRTitle' ? live.packageId : entry.packageId,
-    targetVersion: live.targetVersion ?? entry.targetVersion,
-    lastStage: live.stage,
-    lastRank: nextRank,
-    laneTotal: nextTotal,
-    lane: live.lane,
-    mergedAt: live.mergedAt ?? null,
-    cdnSynced: nextCdnSynced,
-    initialRank: preservedInitialRank
-  };
-
-  if (
-    next.packageId === entry.packageId &&
-    next.targetVersion === entry.targetVersion &&
-    next.lastStage === entry.lastStage &&
-    next.lastRank === entry.lastRank &&
-    next.laneTotal === entry.laneTotal &&
-    next.lane === entry.lane &&
-    next.mergedAt === entry.mergedAt &&
-    next.cdnSynced === entry.cdnSynced &&
-    next.initialRank === entry.initialRank
-  ) {
-    return entry;
-  }
-  return next;
 }
 
 export function App() {
@@ -105,9 +54,12 @@ export function App() {
   const [refreshing, setRefreshing] = useState(false);
 
   const [selectedPack, setSelectedPack] = useState<string[]>(readStoredPack);
-  const [watchedPrs, setWatchedPrs] = useState<WatchedPrEntry[]>(readWatchedPrs);
-  const watchedPrsRef = useRef<WatchedPrEntry[]>(watchedPrs);
-  watchedPrsRef.current = watchedPrs;
+  const [previousPack, setPreviousPack] = useState<string[] | null>(() => {
+    try {
+      return localStorage.getItem(PACK_STORAGE_KEY + ':undo') === null ? null : readStoredPack(PACK_STORAGE_KEY + ':undo');
+    } catch { return null; }
+  });
+  const [trackingRefresh, setTrackingRefresh] = useState(0);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteInitialQuery, setPaletteInitialQuery] = useState('');
@@ -176,73 +128,42 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopLocale);
   }, []);
 
-  const refreshWatchedPrs = useCallback(async () => {
-    const current = watchedPrsRef.current;
-    if (current.length === 0) return;
-    const nums = current.map((w) => w.prNumber).slice(0, 12);
-    try {
-      const res = await fetch(`/api/prs/batch?nums=${nums.join(',')}`);
-      if (!res.ok) return;
-      const json = (await res.json()) as { items?: InflightPrItem[] };
-      const items = json.items ?? [];
-      if (items.length === 0) return;
-      const byNum = new Map<number, InflightPrItem>(items.map((i) => [i.prNumber, i]));
-      setWatchedPrs((prev) => {
-        let changed = false;
-        const next = prev.map((entry) => {
-          const live = byNum.get(entry.prNumber);
-          if (!live) return entry;
-          const merged = mergeLivePrIntoWatched(entry, live);
-          if (merged !== entry) changed = true;
-          return merged;
-        });
-        return changed ? next : prev;
-      });
-    } catch {
-      // Keep last known watched PR snapshot if offline
-    }
-  }, []);
-
-  const handleSyncWatchedPr = useCallback((live: InflightPrItem) => {
-    setWatchedPrs((prev) => {
-      let changed = false;
-      const next = prev.map((entry) => {
-        if (entry.prNumber !== live.prNumber) return entry;
-        const merged = mergeLivePrIntoWatched(entry, live);
-        if (merged !== entry) changed = true;
-        return merged;
-      });
-      return changed ? next : prev;
-    });
-  }, []);
-
+  const watches = useWatchedPrs(locale, showToast);
+  const [syncFailed, setSyncFailed] = useState(false);
+  const lastFetch = useRef(0);
+  const fetching = useRef(false);
   const fetchOverview = useCallback(
     async (isManual = false) => {
+      if (fetching.current || document.visibilityState === 'hidden') return;
+      fetching.current = true;
+      if (lastFetch.current) setTrackingRefresh(n => n + 1);
+      lastFetch.current = Date.now();
       if (isManual) setRefreshing(true);
       try {
-        const [res] = await Promise.all([
-          fetch(isManual ? '/api/overview?refresh=1' : '/api/overview'),
-          refreshWatchedPrs()
-        ]);
+        const res = await fetch(isManual ? '/api/v2/overview?refresh=1' : '/api/v2/overview', {
+          signal: AbortSignal.timeout(12000)
+        });
         if (!res.ok) throw new Error('Overview failed');
         const json = (await res.json()) as OverviewResponse;
         setOverview(json);
+        setSyncFailed(false);
       } catch {
-        // Preserve last good snapshot if offline
+        setSyncFailed(true);
       } finally {
+        fetching.current = false;
         setOverviewLoading(false);
         if (isManual) setRefreshing(false);
       }
     },
-    [refreshWatchedPrs]
+    []
   );
 
   useEffect(() => {
     fetchOverview(false);
     const id = window.setInterval(() => fetchOverview(false), 90_000);
     const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        refreshWatchedPrs();
+      if (document.visibilityState === 'visible' && Date.now() - lastFetch.current >= 90_000) {
+        void fetchOverview(false);
       }
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -250,23 +171,7 @@ export function App() {
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [fetchOverview, refreshWatchedPrs]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(PACK_STORAGE_KEY, JSON.stringify(selectedPack));
-    } catch {
-      // Ignore
-    }
-  }, [selectedPack]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(WATCH_STORAGE_KEY, JSON.stringify(watchedPrs));
-    } catch {
-      // Ignore
-    }
-  }, [watchedPrs]);
+  }, [fetchOverview]);
 
   // Global ⌘K / Ctrl+K listener
   useEffect(() => {
@@ -286,8 +191,10 @@ export function App() {
     if (route.name === 'home') {
       document.title =
         locale === 'zh'
-          ? 'WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度'
-          : 'WinGet Pulse — Windows Package Catalog & Live PR Queue';
+          ? 'WinGet Pulse — 选对 Windows 软件，跟踪版本收录'
+          : 'WinGet Pulse — Find Windows apps and track WinGet releases';
+    } else if (route.name === 'following') {
+      document.title = locale === 'zh' ? '我的跟踪 — WinGet Pulse' : 'Following — WinGet Pulse';
     } else if (route.name === 'queue') {
       document.title =
         locale === 'zh' ? '队列雷达 — WinGet Pulse' : 'Queue Radar — WinGet Pulse';
@@ -304,60 +211,32 @@ export function App() {
   const selectedPackSet = useMemo(() => new Set(selectedPack), [selectedPack]);
   const analyticsRoute = useMemo(() => getRoutePattern(route), [route]);
 
-  const handleTogglePack = useCallback((id: string) => {
-    setSelectedPack((prev) => {
-      const removing = prev.includes(id);
+  const handleReplacePack = (ids: string[]): boolean => {
+    const next = normalizeIds(ids);
+    if (next.rejected || next.ids.length > PACK_LIMIT) {
+      showToast(locale === 'zh' ? '请检查包 ID，每批最多 100 项' : 'Check IDs and keep each batch within 100 apps');
+      return false;
+    }
+    if (JSON.stringify(selectedPack) === JSON.stringify(next.ids)) return true;
+    try {
+      localStorage.setItem(PACK_STORAGE_KEY + ':undo', JSON.stringify(selectedPack));
+      localStorage.setItem(PACK_STORAGE_KEY, JSON.stringify(next.ids));
+    } catch {
+      showToast(locale === 'zh' ? '无法保存，请检查浏览器存储权限或先导出清单' : 'Storage unavailable. Export your draft before leaving.');
+      return false;
+    }
+    setPreviousPack(selectedPack);
+    setSelectedPack(next.ids);
+    return true;
+  };
+
+  const handleRemoveFromPack = (id: string) => handleReplacePack(selectedPack.filter(x => x !== id));
+  const handleTogglePack = (id: string) => {
+    const removing = selectedPack.includes(id);
+    if (removing ? handleRemoveFromPack(id) : handleReplacePack([...selectedPack, id])) {
       trackEvent(removing ? 'remove_from_pack' : 'add_to_pack', { package_id: id });
-      return removing ? prev.filter((x) => x !== id) : [...prev, id];
-    });
-  }, []);
-
-  const handleRemoveFromPack = useCallback((id: string) => {
-    setSelectedPack((prev) => prev.filter((x) => x !== id));
-  }, []);
-
-  const handleReplacePack = useCallback((ids: string[]) => {
-    setSelectedPack(Array.from(new Set(ids)));
-  }, []);
-
-  const handleToggleWatch = useCallback(
-    (diag: PrEstimatorResponse) => {
-      const pr = diag.pr;
-      setWatchedPrs((prev) => {
-        const exists = prev.some((w) => w.prNumber === pr.prNumber);
-        if (exists) {
-          showToast(
-            locale === 'zh' ? `已取消关注 #${pr.prNumber}` : `Unwatched #${pr.prNumber}`
-          );
-          return prev.filter((w) => w.prNumber !== pr.prNumber);
-        }
-        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-          Notification.requestPermission().catch(() => {});
-        }
-        showToast(
-          locale === 'zh'
-            ? `已关注 #${pr.prNumber}，回访首页可一键查看最新位次`
-            : `Watching #${pr.prNumber} on your home dashboard`
-        );
-        return [
-          {
-            prNumber: pr.prNumber,
-            packageId: pr.packageId,
-            targetVersion: pr.targetVersion,
-            lastStage: pr.stage,
-            lastRank: pr.queueRank,
-            laneTotal: pr.laneTotal || null,
-            lane: pr.lane,
-            mergedAt: pr.mergedAt ?? null,
-            cdnSynced: Boolean(pr.mergedAt && pr.labels.includes('CDN-Synced')),
-            initialRank: pr.queueRank
-          },
-          ...prev
-        ].slice(0, 12);
-      });
-    },
-    [locale, showToast]
-  );
+    }
+  };
 
   const openPalette = useCallback((initial = '') => {
     setPaletteInitialQuery(initial);
@@ -365,7 +244,7 @@ export function App() {
   }, []);
 
   const navItems: Array<{
-    key: 'home' | 'packages' | 'queue' | 'pack';
+    key: 'home' | 'packages' | 'queue' | 'pack' | 'following';
     label: string;
     active: boolean;
     to: Parameters<typeof navigate>[0];
@@ -392,7 +271,13 @@ export function App() {
       key: 'pack',
       label: locale === 'zh' ? '装机清单' : 'Setup Pack',
       active: route.name === 'pack',
-      to: { name: 'pack', ids: selectedPack }
+      to: { name: 'pack', ids: [] }
+    },
+    {
+      key: 'following',
+      label: locale === 'zh' ? '我的跟踪' : 'Following',
+      active: route.name === 'following',
+      to: { name: 'following' }
     }
   ];
 
@@ -416,14 +301,14 @@ export function App() {
             <BrandLockup dark={dark} />
           </SpaLink>
 
-          <nav className="hidden md:flex items-center gap-1 ml-3 text-[13px]">
+          <nav className="hidden md:flex shrink-0 items-center gap-0.5 xl:ml-3 text-[13px]">
             {navItems.map((item) => (
               <SpaLink
                 key={item.key}
                 to={item.to}
                 locale={locale}
                 onNavigate={navigate}
-                className="px-3 py-1.5 rounded-lg cursor-pointer transition-colors"
+                className="px-2 xl:px-3 py-1.5 rounded-lg cursor-pointer transition-colors"
                 style={{
                   background: item.active ? 'var(--s1)' : 'transparent',
                   color: item.active ? 'var(--ink)' : 'var(--muted)',
@@ -441,7 +326,7 @@ export function App() {
           <button
             type="button"
             onClick={() => openPalette('')}
-            className="hidden sm:flex items-center gap-2 h-8 pl-3 pr-1.5 rounded-lg text-[12px] cursor-pointer"
+            className="hidden lg:flex shrink-0 items-center gap-2 h-8 pl-3 pr-1.5 rounded-lg text-[12px] cursor-pointer"
             style={{
               background: 'var(--s1)',
               color: 'var(--muted)',
@@ -461,7 +346,7 @@ export function App() {
             type="button"
             onClick={() => openPalette('')}
             aria-label="Search"
-            className="sm:hidden w-8 h-8 rounded-lg grid place-items-center text-[15px] cursor-pointer"
+            className="lg:hidden shrink-0 w-8 h-8 rounded-lg grid place-items-center text-[15px] cursor-pointer"
             style={{ border: '1px solid var(--line)', color: 'var(--muted)' }}
           >
             ⌕
@@ -475,12 +360,12 @@ export function App() {
               showToast(locale === 'zh' ? '正在刷新实时队列数据…' : 'Refreshing live telemetry…');
             }}
             title={locale === 'zh' ? '点击立即刷新数据' : 'Click to refresh'}
-            className="hidden lg:inline-flex items-center gap-1.5 text-[12px] cursor-pointer hover:opacity-80"
+            className="hidden xl:inline-flex items-center gap-1.5 text-[12px] cursor-pointer hover:opacity-80"
             style={{ color: 'var(--muted)' }}
           >
             <span
               className="w-1.5 h-1.5 rounded-full live"
-              style={{ background: 'var(--ok)' }}
+              style={{ background: syncFailed || overview?.status !== 'fresh' ? 'var(--warn)' : 'var(--ok)' }}
             />
             <span>
               {refreshing
@@ -492,8 +377,8 @@ export function App() {
                     ? `${formatRelativeAgo(overview.syncedAt, locale)}更新`
                     : `Synced ${formatRelativeAgo(overview.syncedAt, locale)}`
                   : locale === 'zh'
-                    ? '实时同步'
-                    : 'Live'}
+                    ? '刷新队列'
+                    : 'Refresh'}
             </span>
           </button>
 
@@ -523,7 +408,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setPackDrawerOpen(true)}
-            className="hidden sm:inline-flex items-center h-8 px-3 rounded-lg text-[12px] font-semibold text-white cursor-pointer"
+            className="hidden lg:inline-flex items-center h-8 px-3 rounded-lg text-[12px] font-semibold text-white cursor-pointer"
             style={{ background: 'var(--brand)' }}
           >
             <span>{locale === 'zh' ? '装机单' : 'Pack'}</span>
@@ -541,23 +426,48 @@ export function App() {
 
       {/* ============ ROUTE CONTENT ============ */}
       <main className="flex-1">
-        {route.name === 'home' ? (
+        {(syncFailed || overview?.status === 'stale' || overview?.status === 'partial') && (
+          <div role="status" className="tint-warn text-center text-[13px] py-2 px-4">
+            {locale === 'zh' ? (overview ? '部分队列数据可能延迟' : '队列暂不可用，仍可搜索软件')
+              : (overview ? 'Some queue data may be delayed' : 'Queue unavailable. Catalog search still works.')}
+            {overview && ` · ${formatRelativeAgo(overview.syncedAt, locale)}`}
+            <button className="ml-3 underline cursor-pointer" onClick={() => fetchOverview(true)}>{locale === 'zh' ? '重试' : 'Retry'}</button>
+          </div>
+        )}
+        <Suspense fallback={<div role="status" className="skeleton max-w-5xl mx-auto h-44 mt-10 rounded-3xl" />}>
+        {route.name === 'following' ? (
+          <section className="py-6 sm:py-10">
+            <div className="flex flex-wrap gap-3 items-center justify-between max-w-6xl mx-auto px-4 sm:px-5 mb-5">
+              <h1 className="text-2xl font-bold">{locale === 'zh' ? '我的跟踪' : 'Following'}</h1>
+              <button className="tint-brand px-4 py-2 cursor-pointer rounded-xl font-semibold"
+                onClick={() => openPalette('')}>{locale === 'zh' ? '搜索软件或 PR' : 'Find apps or PRs'}</button>
+            </div>
+            <PackageLibrary dedicated watches={watches} refreshKey={trackingRefresh} locale={locale}
+              onNavigate={navigate} catalogUpdatedAt={overview?.cdnMeta.lastModified} />
+          </section>
+        ) : route.name === 'home' ? (
           <HomeView
             overview={overview}
             loading={overviewLoading}
             locale={locale}
-            watchedPrs={watchedPrs}
+            watches={watches}
+            trackingRefresh={trackingRefresh}
+            packCount={selectedPack.length}
             onOpenPalette={openPalette}
             onNavigate={navigate}
             onSelectPresetPack={(ids, presetKey) => {
-              handleReplacePack(ids);
               navigate({ name: 'pack', ids, preset: presetKey });
             }}
             onToast={showToast}
           />
         ) : route.name === 'package' ? (
           <PackageDetailView
+            key={buildHref(route)}
             packageId={route.id}
+            watchedPrs={watches.entries}
+            onToggleWatch={watches.toggle}
+            target={route.target}
+            pr={route.pr}
             locale={locale}
             selectedPackSet={selectedPackSet}
             onTogglePack={handleTogglePack}
@@ -566,11 +476,12 @@ export function App() {
           />
         ) : route.name === 'pr' ? (
           <PrDetailView
+            key={route.num}
             prNumber={route.num}
             locale={locale}
-            isWatched={watchedPrs.some((w) => w.prNumber === route.num)}
-            onToggleWatch={handleToggleWatch}
-            onSyncWatchedPr={handleSyncWatchedPr}
+            isWatched={watches.entries.some((w) => w.prNumber === route.num)}
+            onToggleWatch={diag => watches.toggle(diag.pr)}
+            onSyncWatchedPr={watches.sync}
             onNavigate={navigate}
             onToast={showToast}
           />
@@ -602,6 +513,7 @@ export function App() {
           />
         ) : route.name === 'author' ? (
           <AuthorProfileView
+            key={route.handle}
             handle={route.handle}
             locale={locale}
             onNavigate={navigate}
@@ -616,12 +528,14 @@ export function App() {
             selectedPack={selectedPack}
             locale={locale}
             onReplacePack={handleReplacePack}
-            onRemoveFromPack={handleRemoveFromPack}
+            previousPack={previousPack}
+            rejected={route.rejected}
             onNavigate={navigate}
             onOpenPalette={() => openPalette('')}
             onToast={showToast}
           />
         )}
+        </Suspense>
       </main>
 
       {/* ============ FOOTER ============ */}
@@ -664,7 +578,7 @@ export function App() {
           borderTop: '1px solid var(--line)'
         }}
       >
-        <div className="grid grid-cols-4 h-14 text-[11px]">
+        <div className="grid grid-cols-5 h-14 text-[11px]">
           <SpaLink
             to={{ name: 'home' }}
             locale={locale}
@@ -717,25 +631,25 @@ export function App() {
             <span>{locale === 'zh' ? '队列雷达' : 'Queue'}</span>
           </SpaLink>
 
-          <button
-            type="button"
-            onClick={() => setPackDrawerOpen(true)}
-            className="relative flex flex-col items-center justify-center gap-0.5 cursor-pointer"
-            style={{
-              color: route.name === 'pack' ? 'var(--brand)' : 'var(--muted)',
-              fontWeight: route.name === 'pack' ? 600 : 500
-            }}
-          >
-            <span className="text-[15px] leading-none">
-              ▤{selectedPack.length > 0 ? ` (${selectedPack.length})` : ''}
-            </span>
+          <SpaLink to={{name:'pack', ids:[]}} locale={locale} onNavigate={navigate}
+            className="flex flex-col items-center justify-center gap-0.5 cursor-pointer"
+            style={{color:route.name === 'pack' ? 'var(--brand)' : 'var(--muted)'}}>
+            <span className="text-[15px] leading-none">▤{selectedPack.length ? ` (${selectedPack.length})` : ''}</span>
             <span>{locale === 'zh' ? '装机单' : 'Pack'}</span>
-          </button>
+          </SpaLink>
+          <SpaLink to={{name:'following'}} locale={locale} onNavigate={navigate}
+            className="flex flex-col items-center justify-center gap-0.5 cursor-pointer"
+            style={{color:route.name === 'following' ? 'var(--brand)' : 'var(--muted)'}}>
+            <BookmarkCheck size={15} aria-hidden />
+            <span>{locale === 'zh' ? '我的跟踪' : 'Following'}</span>
+          </SpaLink>
         </div>
       </nav>
 
       {/* ============ COMMAND PALETTE (⌘K) ============ */}
       <CommandPalette
+        selectedPackSet={selectedPackSet}
+        onTogglePack={handleTogglePack}
         open={paletteOpen}
         initialQuery={paletteInitialQuery}
         locale={locale}
@@ -748,26 +662,26 @@ export function App() {
       />
 
       {/* ============ INSTALL PACK DRAWER ============ */}
-      <PackDrawer
+      {packDrawerOpen && <Suspense fallback={null}><PackDrawer
         open={packDrawerOpen}
         locale={locale}
         selectedPack={selectedPack}
         onRemoveItem={handleRemoveFromPack}
         onLoadPreset={(ids) => {
-          handleReplacePack(ids);
-          showToast(locale === 'zh' ? '已载入装机模板' : 'Preset loaded');
+          setPackDrawerOpen(false);
+          navigate({ name: 'pack', ids });
         }}
-        onClearAll={() => setSelectedPack([])}
+        onClearAll={() => handleReplacePack([])}
         onNavigate={navigate}
         onToast={showToast}
         onClose={() => setPackDrawerOpen(false)}
-      />
+      /></Suspense>}
 
       {/* ============ TOAST ============ */}
       {toastMsg ? (
         <div
           role="status"
-          className="fixed bottom-18 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl text-[13px] font-medium shadow-lg whitespace-nowrap"
+          className="fixed bottom-18 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl text-[13px] font-medium shadow-lg max-w-[90vw]"
           style={{ background: 'var(--ink)', color: 'var(--s0)' }}
         >
           {toastMsg}

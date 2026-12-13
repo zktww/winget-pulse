@@ -38,6 +38,7 @@ async function postBatch(urlList) {
 
 async function main() {
   const candidates = [
+    path.resolve(process.cwd(), 'tmp/indexnow-urls.txt'),
     path.resolve(process.cwd(), 'dist/sitemap.txt'),
     path.resolve(process.cwd(), 'public/sitemap.txt')
   ];

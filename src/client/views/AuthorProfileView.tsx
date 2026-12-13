@@ -112,12 +112,17 @@ export function AuthorProfileView({
         />
       </div>
 
+      {data && <p className="mt-3 text-[12px]" style={{color:'var(--muted)'}}>
+        {locale === 'zh'
+          ? `当前展示 ${data.openPrs.length} 个在审 PR，含 ${data.openPrs.filter(p => p.stage === 'blocked').length} 个待处理，以及 ${data.recentMergedPrs.length} 条近期合并记录。`
+          : `Showing ${data.openPrs.length} open PRs (${data.openPrs.filter(p => p.stage === 'blocked').length} blocked) and ${data.recentMergedPrs.length} recent merges.`}
+      </p>}
       {/* Open PRs */}
       <div className="mt-8">
         <h2 className="text-[15px] font-semibold mb-3">
           {locale === 'zh'
-            ? `当前在审 PR (${data?.totalOpenCount ?? 0})`
-            : `Open In-Flight PRs (${data?.totalOpenCount ?? 0})`}
+            ? `当前在审 PR (${data?.totalOpenCount ?? '—'})`
+            : `Open In-Flight PRs (${data?.totalOpenCount ?? '—'})`}
         </h2>
 
         {loading ? (
@@ -197,8 +202,8 @@ export function AuthorProfileView({
       <div className="mt-9">
         <h2 className="text-[15px] font-semibold mb-3">
           {locale === 'zh'
-            ? `最近已合并 PR (${data?.totalMergedCount ?? 0})`
-            : `Recently Merged PRs (${data?.totalMergedCount ?? 0})`}
+            ? `最近已合并 PR (${data?.totalMergedCount ?? '—'})`
+            : `Recently Merged PRs (${data?.totalMergedCount ?? '—'})`}
         </h2>
 
         {loading ? (
@@ -232,7 +237,7 @@ export function AuthorProfileView({
                   key={m.prNumber}
                   to={
                     hasValidPkg
-                      ? { name: 'package', id: m.packageId }
+                      ? { name: 'package', id: m.packageId, target: m.targetVersion ?? undefined, pr: m.prNumber }
                       : { name: 'pr', num: m.prNumber }
                   }
                   locale={locale}

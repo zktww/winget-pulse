@@ -1,3 +1,5 @@
+import { beforeAll, afterAll, vi } from 'vitest';
+import { github } from '../../tests/github';
 import { describe, expect, it } from 'vitest';
 import {
   assignFifoRanksAndEtas,
@@ -18,6 +20,9 @@ import {
 } from '../shared/analyticsPrivacy';
 import { app } from './app';
 import type { InflightPrItem } from '../shared/types';
+
+beforeAll(() => { vi.stubGlobal('fetch', async (url: string) => github(url)); });
+afterAll(() => { vi.unstubAllGlobals(); });
 
 describe('winget-pkgs PR classifier & FIFO ETA engine', () => {
   it('parses standard Komac / WingetCreate PR titles accurately', () => {

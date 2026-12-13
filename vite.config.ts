@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -22,8 +23,20 @@ function gaHtmlInjectionPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), gaHtmlInjectionPlugin()],
+  plugins: [react(), tailwindcss(), gaHtmlInjectionPlugin(), {
+    name: 'runtime-sitemaps',
+    apply: 'build',
+    writeBundle({ dir }) {
+      if (!dir) return;
+      for (const file of ['sitemap.xml', 'sitemap.txt', 'sitemaps']) {
+        fs.rmSync(`${dir}/${file}`, { recursive: true, force: true });
+      }
+    }
+  }],
   build: {
+    // Older checkouts can still contain ignored build-time sitemaps in public/.
+    // Make sure static files never shadow the live API rewrites.
+
     rollupOptions: {
       output: {
         entryFileNames: 'assets/app.[hash].js',
@@ -50,6 +63,8 @@ export default defineConfig({
         target: 'http://localhost:3001',
         changeOrigin: true
       },
+      '/sitemap.txt': { target: 'http://localhost:3001', changeOrigin: true },
+      '/pack.ps1': { target: 'http://localhost:3001', changeOrigin: true },
       '/sitemap.xml': {
         target: 'http://localhost:3001',
         changeOrigin: true

@@ -26,6 +26,7 @@ export function CopyButton({
   analyticsParams
 }: CopyButtonProps) {
   const [done, setDone] = useState(false);
+  const [failed, setFailed] = useState(false);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -41,11 +42,23 @@ export function CopyButton({
     } catch {
       const ta = document.createElement('textarea');
       ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
       document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
+      let copied = false;
+      try {
+        ta.select();
+        copied = document.execCommand('copy');
+      } catch { /* A restricted clipboard also blocks the legacy API. */ }
+      finally { ta.remove(); }
+      if (!copied) {
+        setFailed(true);
+        if (timerRef.current) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => { setFailed(false); setDone(false); }, 2200);
+        return;
+      }
     }
+    setFailed(false);
     setDone(true);
     if (analyticsEvent) {
       trackEvent(analyticsEvent, analyticsParams);
@@ -62,11 +75,12 @@ export function CopyButton({
   return (
     <button
       type="button"
+      aria-live="polite"
       onClick={handleClick}
       title={title}
       className={`cursor-pointer select-none transition-all ${className}`}
     >
-      {done ? doneText : label}
+      {failed ? (locale === 'zh' ? '复制失败' : 'Copy failed') : done ? doneText : label}
     </button>
   );
 }

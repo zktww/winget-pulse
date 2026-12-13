@@ -1,5 +1,8 @@
+import { publicationLabel, type Publication } from '../../shared/publication';
+import { PackageLibrary } from '../components/PackageLibrary';
+import type { PrWatches } from '../lib/useWatchedPrs';
 import { useEffect, useMemo, useState } from 'react';
-import type { DailyThroughputPoint, OverviewResponse, PrLane } from '../../shared/types';
+import type { DailyThroughputPoint, OverviewResponse } from '../../shared/types';
 import {
   formatDuration,
   formatRelativeAgo,
@@ -12,24 +15,13 @@ import { SpaLink } from '../components/SpaLink';
 import { trackEvent } from '../lib/analytics';
 import type { RouteState } from '../lib/router';
 
-export interface WatchedPrEntry {
-  prNumber: number;
-  packageId: string;
-  targetVersion: string | null;
-  lastStage: string;
-  lastRank: number | null;
-  laneTotal?: number | null;
-  lane?: PrLane;
-  mergedAt?: string | null;
-  cdnSynced?: boolean;
-  initialRank?: number | null;
-}
-
 interface HomeViewProps {
   overview: OverviewResponse | null;
   loading: boolean;
   locale: Locale;
-  watchedPrs: WatchedPrEntry[];
+  watches: PrWatches;
+  trackingRefresh: number;
+  packCount: number;
   onOpenPalette: (initialQuery?: string) => void;
   onNavigate: (route: RouteState) => void;
   onSelectPresetPack: (ids: string[], presetKey?: string) => void;
@@ -53,12 +45,10 @@ function buildPulseSvgGeometry(series: DailyThroughputPoint[] | undefined): {
   avgVal: number;
 } {
   if (!series || series.length < 2) {
-    const linePath =
-      'M0 70 C 60 68, 110 40, 166 46 S 270 88, 333 84 S 430 30, 500 58 S 610 96, 666 72 S 780 18, 833 34 S 950 52, 1000 40';
     return {
-      solidLinePath: linePath,
+      solidLinePath: '',
       partialLinePath: '',
-      areaPath: `${linePath} L 1000 110 L 0 110 Z`,
+      areaPath: '',
       endY: 40,
       pts: [],
       peakVal: 0,
@@ -127,7 +117,9 @@ export function HomeView({
   overview,
   loading,
   locale,
-  watchedPrs,
+  watches,
+  trackingRefresh,
+  packCount,
   onOpenPalette,
   onNavigate,
   onSelectPresetPack,
@@ -141,21 +133,10 @@ export function HomeView({
   const activePulseGeoPt =
     activePulseIdx !== null && pulseGeo.pts[activePulseIdx] ? pulseGeo.pts[activePulseIdx] : null;
 
-  const updateHoursStr = useMemo(() => {
-    const mins = overview?.velocity.p50UpdateMinutes ?? 72;
-    if (mins < 60) return { num: `≈${mins}`, unit: locale === 'zh' ? '分钟' : 'min' };
-    const hrs = (mins / 60).toFixed(1).replace(/\.0$/, '');
-    return { num: `≈${hrs}`, unit: locale === 'zh' ? '小时' : 'hrs' };
-  }, [overview?.velocity.p50UpdateMinutes, locale]);
-
-  const newPkgRangeStr = useMemo(() => {
-    const minD = overview?.velocity.newPkgEtaMinDays ?? 9;
-    const maxD = overview?.velocity.newPkgEtaMaxDays ?? 26;
-    return `${minD}–${maxD}`;
-  }, [overview?.velocity.newPkgEtaMinDays, overview?.velocity.newPkgEtaMaxDays]);
-
-  const netDelta24h = overview?.velocity.netDelta24h ?? 0;
-  const netDeltaText = netDelta24h > 0 ? `+${netDelta24h}` : `${netDelta24h}`;
+  const stats = overview?.velocity;
+  const netDelta24h = stats?.netDelta24h;
+  const netDeltaText = netDelta24h == null ? '—' : netDelta24h > 0 ? `+${netDelta24h}` : `${netDelta24h}`;
+  const median = (minutes?: number | null) => minutes == null ? '—' : formatDuration(minutes, locale);
 
   const [badgeMode, setBadgeMode] = useState<'pkg' | 'pr'>('pkg');
   const [badgeStyle, setBadgeStyle] = useState<'flat' | 'flat-square'>('flat');
@@ -213,6 +194,8 @@ export function HomeView({
                 <b className="mono num">{overview.funnel.totalOpen.toLocaleString('en-US')}</b>
                 {locale === 'zh' ? ' 个在审 PR' : ' open PRs'}
               </span>
+            ) : !loading ? (
+              <span>{locale === 'zh' ? 'WinGet 官方软件索引' : 'WinGet package catalog'}</span>
             ) : (
               <span>
                 {locale === 'zh'
@@ -222,18 +205,17 @@ export function HomeView({
             )}
           </div>
 
-          <h1 className="text-[32px] sm:text-[46px] font-bold leading-[1.14] tracking-[-0.03em]">
+          <h1 className="text-[30px] sm:text-[38px] font-bold leading-[1.18] text-balance tracking-[-0.03em]">
             {locale === 'zh' ? (
               <>
-                找 Windows 软件，
-                <br className="sm:hidden" />看{' '}
-                <span style={{ color: 'var(--brand)' }}>WinGet</span> 审核进度。
+                选对 Windows 软件，
+                <br className="sm:hidden" />跟踪<span style={{ color: 'var(--brand)' }}>版本收录</span>。
               </>
             ) : (
               <>
-                Find Windows Apps.
+                Find Windows apps.
                 <br className="sm:hidden" /> Track{' '}
-                <span style={{ color: 'var(--brand)' }}>WinGet</span> Reviews.
+                <span style={{ color: 'var(--brand)' }}>WinGet</span> releases.
               </>
             )}
           </h1>
@@ -243,8 +225,8 @@ export function HomeView({
             style={{ color: 'var(--muted)' }}
           >
             {locale === 'zh'
-              ? '一键复制安装命令、生成可分享批量装机单，或输入 PR 号查看还要等多久。'
-              : 'Copy winget install commands, build shareable DSC setup packs, or check your exact PR queue ETA.'}
+              ? '查清 WinGet 当前收录的版本，复制安装命令，或跟踪新版从审核到收录的进度。'
+              : 'Check the catalog version, copy an install command, or follow a new release from review to publication.'}
           </p>
 
           {/* Search Trigger Bar */}
@@ -276,9 +258,10 @@ export function HomeView({
 
           {/* Popular Quick Chips */}
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[12px]">
-            <span style={{ color: 'var(--muted)' }}>
-              {locale === 'zh' ? '热门：' : 'Popular:'}
-            </span>
+            <SpaLink to={{ name: 'pack', ids: [] }} locale={locale} onNavigate={onNavigate}
+              className="rounded-full px-3 py-1 font-semibold tint-brand">
+              {locale === 'zh' ? '我的装机单' : 'My pack'} · {packCount}
+            </SpaLink>
             {HOT_CHIPS.map((chip) => (
               <SpaLink
                 key={chip.label}
@@ -304,88 +287,10 @@ export function HomeView({
         </div>
       </section>
 
-      {/* ============ WATCHED PRS (RETENTION STRIP) ============ */}
-      {watchedPrs.length > 0 ? (
-        <section className="max-w-6xl mx-auto px-4 sm:px-5 mb-5">
-          <div
-            className="rounded-2xl px-4 py-3 flex flex-wrap items-center gap-2.5 text-[12px]"
-            style={{ background: 'var(--s1)' }}
-          >
-            <span className="font-semibold">
-              🔔 {locale === 'zh' ? '我关注的 PR：' : 'Watched PRs:'}
-            </span>
-            {watchedPrs.map((w) => {
-              const rankGain =
-                typeof w.initialRank === 'number' &&
-                typeof w.lastRank === 'number' &&
-                w.initialRank > w.lastRank
-                  ? w.initialRank - w.lastRank
-                  : 0;
-              return (
-                <SpaLink
-                  key={w.prNumber}
-                  to={{ name: 'pr', num: w.prNumber }}
-                  locale={locale}
-                  onNavigate={onNavigate}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full card-hover cursor-pointer"
-                  style={{ background: 'var(--s0)' }}
-                >
-                  <span className="mono font-semibold" style={{ color: 'var(--brand)' }}>
-                    #{w.prNumber}
-                  </span>
-                  <span className="truncate max-w-[160px]">{w.packageId}</span>
-                  {w.cdnSynced ? (
-                    <span className="mono text-[11px] tint-ok px-1.5 rounded font-medium">
-                      {locale === 'zh' ? '✓ 已上线' : '✓ Published'}
-                    </span>
-                  ) : w.lastStage === 'publishing' ? (
-                    <span className="mono text-[11px] tint-ok px-1.5 rounded font-medium">
-                      {locale === 'zh' ? '✓ 待发布' : '✓ Approved'}
-                    </span>
-                  ) : w.lastStage === 'blocked' ? (
-                    <span className="mono text-[11px] tint-err px-1.5 rounded font-medium">
-                      {locale === 'zh' ? '⚠ 需修复' : '⚠ Needs Fix'}
-                    </span>
-                  ) : w.lastStage === 'validating' ? (
-                    <span className="mono text-[11px] tint-brand px-1.5 rounded font-medium">
-                      {locale === 'zh' ? '⏳ 验证中' : '⏳ CI'}
-                    </span>
-                  ) : w.lastRank ? (
-                    <>
-                      <span
-                        className={`mono text-[11px] ${
-                          w.lane === 'update' ? 'tint-brand' : 'tint-warn'
-                        } px-1.5 rounded`}
-                      >
-                        #{w.lastRank.toLocaleString('en-US')}
-                        {w.laneTotal ? (
-                          <span className="opacity-70">
-                            /{w.laneTotal.toLocaleString('en-US')}
-                          </span>
-                        ) : null}
-                      </span>
-                      {rankGain > 0 ? (
-                        <span
-                          className="mono text-[10.5px] tint-ok px-1.5 rounded font-semibold"
-                          title={
-                            locale === 'zh'
-                              ? `自关注起已前进 ${rankGain.toLocaleString('en-US')} 位`
-                              : `Moved up ${rankGain.toLocaleString('en-US')} spots since watched`
-                          }
-                        >
-                          ↑{rankGain.toLocaleString('en-US')}
-                        </span>
-                      ) : null}
-                    </>
-                  ) : null}
-                </SpaLink>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
+      <PackageLibrary watches={watches} refreshKey={trackingRefresh} locale={locale}
+        onNavigate={onNavigate} catalogUpdatedAt={overview?.cdnMeta.lastModified} />
 
-      {/* ============ ECOSYSTEM PULSE STRIP ============ */}
+      {overview && (
       <section className="max-w-6xl mx-auto px-4 sm:px-5">
         <div className="rounded-3xl p-5 sm:p-8" style={{ background: 'var(--s1)' }}>
           <div className="flex items-center justify-between gap-2 mb-5">
@@ -395,7 +300,7 @@ export function HomeView({
                 style={{ background: 'var(--ok)' }}
               />
               <span>{locale === 'zh' ? '生态脉搏' : 'Ecosystem Pulse'}</span>
-              <span className="mono text-[11px] px-1.5 py-0.5 rounded tint-ok">LIVE</span>
+              <span className="mono text-[11px] px-1.5 py-0.5 rounded tint-ok">{overview.status === 'fresh' ? 'LIVE' : locale === 'zh' ? '快照' : 'SNAPSHOT'}</span>
             </div>
             <SpaLink
               to={{ name: 'queue' }}
@@ -408,54 +313,19 @@ export function HomeView({
             </SpaLink>
           </div>
 
-          {loading && !overview ? (
-            <div className="grid sm:grid-cols-3 gap-6">
-              {[0, 1, 2].map((k) => (
-                <div key={k} className="space-y-2">
-                  <div className="h-3.5 w-28 rounded skeleton" />
-                  <div className="h-9 w-36 rounded-lg skeleton" />
-                  <div className="h-3.5 w-32 rounded skeleton" />
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="grid sm:grid-cols-3 gap-5 sm:gap-6">
-              <div>
-                <div className="text-[12px]" style={{ color: 'var(--muted)' }}>
-                  {locale === 'zh' ? '版本更新上线需要' : 'Version Update ETA'}
-                </div>
-                <div className="mt-1 text-[32px] sm:text-[36px] font-bold mono num leading-tight">
-                  {updateHoursStr.num}
-                  <span className="text-[15px] sm:text-[16px] font-medium ml-1 font-sans">
-                    {updateHoursStr.unit}
-                  </span>
-                </div>
-                <div className="text-[12px] mt-0.5" style={{ color: 'var(--ok)' }}>
-                  ⚡{' '}
-                  {locale === 'zh'
-                    ? `快车道 · 仅 ${(overview?.funnel.moderatorUpdate ?? 18).toLocaleString('en-US')} 个在排`
-                    : `Fast lane · ${(overview?.funnel.moderatorUpdate ?? 18).toLocaleString('en-US')} queued`}
+          <div className="grid sm:grid-cols-3 gap-5 sm:gap-6">
+            {([
+              [locale === 'zh' ? '版本更新' : 'Updates', stats?.p50UpdateMinutes, stats?.updateSamples],
+              [locale === 'zh' ? '首次收录' : 'New packages', stats?.p50NewPkgMinutes, stats?.newPkgSamples]
+            ] as const).map(([label, minutes, count]) => (
+              <div key={label}>
+                <div className="text-[12px]" style={{ color: 'var(--muted)' }}>{label} · {locale === 'zh' ? '合并耗时中位数' : 'Median time to merge'}</div>
+                <div className="mt-1 text-[32px] sm:text-[36px] font-bold mono num leading-tight">{median(minutes)}</div>
+                <div className="text-[12px] mt-1" style={{ color: 'var(--muted)' }}>
+                  {locale === 'zh' ? `近期样本 ${count ?? 0} 条` : `${count ?? 0} recent samples`}
                 </div>
               </div>
-
-              <div>
-                <div className="text-[12px]" style={{ color: 'var(--muted)' }}>
-                  {locale === 'zh' ? '新软件首次收录需要' : 'New Package Inclusion'}
-                </div>
-                <div className="mt-1 text-[32px] sm:text-[36px] font-bold mono num leading-tight">
-                  {newPkgRangeStr}
-                  <span className="text-[15px] sm:text-[16px] font-medium ml-1 font-sans">
-                    {locale === 'zh' ? '天' : 'days'}
-                  </span>
-                </div>
-                <div className="text-[12px] mt-0.5" style={{ color: 'var(--warn)' }}>
-                  🌱{' '}
-                  {locale === 'zh'
-                    ? `慢车道 · ${(overview?.funnel.moderatorNewPkg ?? 4940).toLocaleString('en-US')} 个在排`
-                    : `Slow lane · ${(overview?.funnel.moderatorNewPkg ?? 4940).toLocaleString('en-US')} queued`}
-                </div>
-              </div>
-
+            ))}
               <div>
                 <div className="text-[12px]" style={{ color: 'var(--muted)' }}>
                   {locale === 'zh' ? '过去 24 小时合并' : 'Merged in Last 24h'}
@@ -469,21 +339,20 @@ export function HomeView({
                 <div className="text-[12px] mt-0.5 flex flex-wrap items-center gap-x-1.5" style={{ color: 'var(--muted)' }}>
                   <span>
                     {locale === 'zh'
-                      ? `新提 ${(overview?.velocity.opened24h ?? 0).toLocaleString('en-US')} · 关闭 ${(overview?.velocity.closedUnmerged24h ?? 0).toLocaleString('en-US')} ·`
-                      : `Opened ${(overview?.velocity.opened24h ?? 0).toLocaleString('en-US')} · Closed ${(overview?.velocity.closedUnmerged24h ?? 0).toLocaleString('en-US')} ·`}
+                      ? `新提 ${stats?.opened24h?.toLocaleString('en-US') ?? '—'} · 关闭 ${stats?.closedUnmerged24h?.toLocaleString('en-US') ?? '—'} ·`
+                      : `Opened ${stats?.opened24h?.toLocaleString('en-US') ?? '—'} · Closed ${stats?.closedUnmerged24h?.toLocaleString('en-US') ?? '—'} ·`}
                   </span>
                   <span
                     className="mono num font-medium"
-                    style={{ color: netDelta24h > 0 ? 'var(--warn)' : 'var(--ok)' }}
+                    style={{ color: (netDelta24h ?? 0) > 0 ? 'var(--warn)' : 'var(--ok)' }}
                   >
                     {locale === 'zh' ? `积压 ${netDeltaText}` : `Backlog ${netDeltaText}`}
                   </span>
                 </div>
               </div>
             </div>
-          )}
 
-          {/* Interactive Signature Pulse Chart */}
+          {pulseSeries.length >= 2 && (
           <div
             className="mt-5 sm:mt-6 pt-4"
             style={{ borderTop: '1px solid var(--line)' }}
@@ -741,9 +610,9 @@ export function HomeView({
                 </>
               )}
             </div>
-          </div>
+          </div>)}
         </div>
-      </section>
+      </section>)}
 
       {/* ============ 3 LIVE DISCOVERY COLUMNS ============ */}
       <section className="max-w-6xl mx-auto px-4 sm:px-5 py-9 sm:py-10 grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -751,20 +620,21 @@ export function HomeView({
         <div className="min-w-0">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[14px] font-semibold">
-              {locale === 'zh' ? '刚刚上线' : 'Just Merged'}
+              {locale === 'zh' ? '最近合并' : 'Recently merged'}
             </h2>
             <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
-              {locale === 'zh' ? '实时合并流' : 'Live stream'}
+              {locale === 'zh' ? '按合并时间排序' : 'By merge time'}
             </span>
           </div>
 
           <div className="space-y-1.5">
+            {!loading && !overview && <p className="text-sm">{locale === 'zh' ? '暂时无法获取动态' : 'Feed temporarily unavailable'}</p>}
             {loading && !overview
               ? [0, 1, 2, 3, 4].map((i) => <div key={i} className="h-10 rounded-xl skeleton" />)
               : (overview?.justPublished ?? []).slice(0, 6).map((item) => (
                   <SpaLink
                     key={item.prNumber}
-                    to={{ name: 'package', id: item.packageId }}
+                    to={{ name: 'package', id: item.packageId, target: item.targetVersion ?? undefined, pr: item.prNumber }}
                     locale={locale}
                     onNavigate={onNavigate}
                     className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl card-hover cursor-pointer text-left"
@@ -785,8 +655,9 @@ export function HomeView({
                         ) : null}
                       </span>
                     </span>
-                    <span className="text-[11px] shrink-0" style={{ color: 'var(--muted)' }}>
-                      {formatRelativeAgo(item.mergedAt, locale)}
+                    <span className="shrink-0 text-right text-[11px]">
+                      <MergeState state={item.publication} locale={locale} />
+                      <span className="block mt-1" style={{color:'var(--muted)'}}>{formatRelativeAgo(item.mergedAt, locale)}</span>
                     </span>
                   </SpaLink>
                 ))}
@@ -797,22 +668,23 @@ export function HomeView({
         <div className="min-w-0">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[14px] font-semibold">
-              {locale === 'zh' ? '新收录软件' : 'Newly Added'}
+              {locale === 'zh' ? '新包合并' : 'New package merges'}
             </h2>
             <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
               {locale === 'zh'
-                ? `近 7 日 ${overview?.velocity.mergedNewPkg7d ?? 78} 个`
-                : `${overview?.velocity.mergedNewPkg7d ?? 78} this week`}
+                ? `近 7 日 ${overview?.velocity.mergedNewPkg7d ?? '—'} 个`
+                : `${overview?.velocity.mergedNewPkg7d ?? '—'} this week`}
             </span>
           </div>
 
           <div className="space-y-1.5">
+            {!loading && !overview && <p className="text-sm">{locale === 'zh' ? '暂时无法获取动态' : 'Feed temporarily unavailable'}</p>}
             {loading && !overview
               ? [0, 1, 2, 3, 4].map((i) => <div key={i} className="h-10 rounded-xl skeleton" />)
               : (overview?.newlyAdded ?? []).slice(0, 6).map((item) => (
                   <SpaLink
                     key={item.prNumber}
-                    to={{ name: 'package', id: item.packageId }}
+                    to={{ name: 'package', id: item.packageId, target: item.targetVersion ?? undefined, pr: item.prNumber }}
                     locale={locale}
                     onNavigate={onNavigate}
                     className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl card-hover cursor-pointer text-left"
@@ -831,9 +703,7 @@ export function HomeView({
                         </span>
                       </span>
                     </span>
-                    <span className="text-[11px] px-1.5 py-0.5 rounded tint-ok font-semibold shrink-0 mono">
-                      NEW
-                    </span>
+                    <MergeState state={item.publication} locale={locale} />
                   </SpaLink>
                 ))}
             {overview && overview.newlyAdded.length === 0 ? (
@@ -842,8 +712,8 @@ export function HomeView({
                 style={{ background: 'var(--s1)', color: 'var(--muted)' }}
               >
                 {locale === 'zh'
-                  ? `近 7 日共收录 ${overview.velocity.mergedNewPkg7d} 款新软件，点击前往软件库查看最新列表。`
-                  : `${overview.velocity.mergedNewPkg7d} new packages added this week.`}
+                  ? `近 7 日共合并 ${overview.velocity.mergedNewPkg7d} 款新软件，点击前往软件库查看最新列表。`
+                  : `${overview.velocity.mergedNewPkg7d} new packages merged this week.`}
               </div>
             ) : null}
           </div>
@@ -892,7 +762,7 @@ export function HomeView({
                       {preset.emoji} {locale === 'zh' ? preset.titleZh : preset.titleEn}
                     </b>
                     <span className="text-[11px] mono shrink-0" style={{ color: 'var(--muted)' }}>
-                      {locale === 'zh' ? preset.usesLabelZh : preset.usesLabelEn}
+                      {preset.ids.length} {locale === 'zh' ? '款软件' : 'apps'}
                     </span>
                   </div>
                   <div className="mt-1.5 text-[11.5px] mono truncate" style={{ color: 'var(--muted)' }}>
@@ -973,8 +843,8 @@ export function HomeView({
             </div>
             <div className="mt-2.5 text-[12px] opacity-85">
               {locale === 'zh'
-                ? `平均版本更新过审仅需 ${formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)} · 同时支持永久包 ID 与单 PR 编号`
-                : `Median update wait: ${formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)} · Supports Package ID & PR #`}
+                ? `近期更新合并中位耗时 ${median(stats?.p50UpdateMinutes)} · 同时支持永久包 ID 与单 PR 编号`
+                : `Median update wait: ${median(stats?.p50UpdateMinutes)} · Supports Package ID & PR #`}
             </div>
           </div>
 
@@ -1123,4 +993,11 @@ export function HomeView({
       </section>
     </div>
   );
+}
+
+function MergeState({state, locale}: {state?: Publication; locale: Locale}) {
+  const confirmed = state === 'published';
+  return <span className={`shrink-0 text-[11px] px-1.5 py-0.5 rounded font-medium ${confirmed ? 'tint-ok' : 'tint-warn'}`}>
+    {publicationLabel(state ?? 'unconfirmed', locale)}
+  </span>;
 }

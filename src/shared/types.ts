@@ -1,9 +1,14 @@
+import type { Publication } from './publication';
 export type PrStage = 'validating' | 'moderator' | 'publishing' | 'blocked';
 export type PrLane = 'update' | 'newpkg' | 'removal' | 'other';
 export type PackageCategory = 'dev' | 'productivity' | 'utility' | 'media' | 'other';
 export type EtaConfidence = 'high' | 'medium' | 'low';
 
 export interface InflightPrItem {
+  stale?: boolean;
+  publication?: Publication;
+  checkedAt?: string;
+  rankSource?: 'exact' | 'estimated' | 'unknown';
   prNumber: number;
   title: string;
   packageId: string;
@@ -93,6 +98,8 @@ export interface BadgeStyleOptions {
 }
 
 export interface RecentMergedPrItem {
+  publication?: Publication;
+  publishedVersion?: string | null;
   prNumber: number;
   title: string;
   packageId: string;
@@ -107,6 +114,8 @@ export interface RecentMergedPrItem {
 }
 
 export interface PackageDetailResponse {
+  catalogUpdatedAt?: string;
+  linkedPr?: InflightPrItem;
   package: PackageSummary;
   manifest: ManifestMetadata | null;
   inflightPrs: InflightPrItem[];
@@ -126,6 +135,7 @@ export interface DailyThroughputPoint {
 }
 
 export interface OverviewResponse {
+  status: 'fresh' | 'partial' | 'stale';
   syncedAt: string;
   cdnMeta: {
     sourceVersion: string;
@@ -140,26 +150,29 @@ export interface OverviewResponse {
     moderatorUpdate: number;
     moderatorNewPkg: number;
     publishing: number;
+    pendingCdn: number;
     blocked: number;
   };
   velocity: {
     merged24h: number;
-    opened24h: number;
-    netDelta24h: number;
-    closedUnmerged24h: number;
+    opened24h: number | null;
+    netDelta24h: number | null;
+    closedUnmerged24h: number | null;
     updateHourlyRate: number;
     newPkgDailyRate: number;
     mergedNewPkg7d: number;
     mergedNewPkg30d: number;
     newPkg7dDailyRate: number;
     newPkg30dDailyRate: number;
-    newPkgEtaMinDays: number;
-    newPkgEtaMaxDays: number;
-    netDelta7d: number;
-    p50UpdateMinutes: number;
-    p90UpdateMinutes: number;
-    p50NewPkgMinutes: number;
-    p90NewPkgMinutes: number;
+    newPkgSamples: number;
+    updateSamples: number;
+    newPkgEtaMinDays: number | null;
+    newPkgEtaMaxDays: number | null;
+    netDelta7d: number | null;
+    p50UpdateMinutes: number | null;
+    p90UpdateMinutes: number | null;
+    p50NewPkgMinutes: number | null;
+    p90NewPkgMinutes: number | null;
     weatherStatus: 'clear' | 'busy' | 'congested';
   };
   dailySeries: DailyThroughputPoint[];
@@ -180,11 +193,11 @@ export interface PrEstimatorResponse {
   package: PackageSummary | null;
   aheadInLane: number;
   passedInLane: number;
-  velocityPerHour: number;
-  newPkg7dDailyRate: number;
-  newPkg30dDailyRate: number;
-  mergedNewPkg7d: number;
-  mergedNewPkg30d: number;
+  velocityPerHour: number | null;
+  newPkg7dDailyRate: number | null;
+  newPkg30dDailyRate: number | null;
+  mergedNewPkg7d: number | null;
+  mergedNewPkg30d: number | null;
   fixCommand: string | null;
   localTestCommand: string;
 }
@@ -198,6 +211,8 @@ export interface AuthorProfileResponse {
 }
 
 export interface PaginatedQueueResponse {
+  partial?: boolean;
+  upstreamTotal?: number;
   items: InflightPrItem[];
   total: number;
   page: number;

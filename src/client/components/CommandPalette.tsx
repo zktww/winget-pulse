@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { InflightPrItem, PackageSummary, UnifiedSearchResponse } from '../../shared/types';
 import { AppAvatar } from './AppAvatar';
+import { CopyButton } from './CopyButton';
+import { packageRoute, ResultVersions } from './PackageResult';
+import { installCommand } from '../../shared/wingetCommand';
 import { InflightStatusPill } from './StatusPill';
 import type { Locale } from '../i18n';
 import { trackEvent } from '../lib/analytics';
@@ -16,6 +19,8 @@ interface CommandPaletteProps {
   onToggleTheme: () => void;
   onToggleLocale: () => void;
   onOpenPackDrawer: () => void;
+  selectedPackSet: Set<string>;
+  onTogglePack: (id: string) => void;
 }
 
 type PaletteOption =
@@ -33,41 +38,68 @@ export function CommandPalette({
   onNavigate,
   onToggleTheme,
   onToggleLocale,
-  onOpenPackDrawer
+  onOpenPackDrawer,
+  selectedPackSet,
+  onTogglePack
 }: CommandPaletteProps) {
   const [query, setQuery] = useState(initialQuery);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [results, setResults] = useState<UnifiedSearchResponse | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const resultList = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (open) {
+      setResults(null);
       setQuery(initialQuery);
       setActiveIndex(0);
-      window.setTimeout(() => inputRef.current?.focus(), 20);
+      const previous = document.activeElement;
+      const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
+      return () => {
+        window.clearTimeout(timer);
+        if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+      };
     }
   }, [open, initialQuery]);
 
   useEffect(() => {
     if (!open) return;
     const trimmed = query.trim();
+    setFailed(false);
+    setResults(null);
+    setActiveIndex(0);
+    if (resultList.current) resultList.current.scrollTop = 0;
     if (!trimmed) {
-      setResults(null);
       setLoading(false);
       return;
     }
 
+    const controller = new AbortController();
     let cancelled = false;
     setLoading(true);
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}&limit=8`);
+        const started = performance.now();
+        const url = `/api/search?q=${encodeURIComponent(trimmed)}&limit=8&lang=${locale}`;
+        const init = { signal: controller.signal };
+        const res = await fetch(url + '&local=1', init);
         if (!res.ok) throw new Error('Search failed');
-        const json = (await res.json()) as UnifiedSearchResponse;
+        let json = (await res.json()) as UnifiedSearchResponse;
+        if (!cancelled) {
+          const latency = Math.round(performance.now() - started);
+          trackEvent('search_response', { duration_ms: latency, intent: json.intent });
+        }
+        if (!cancelled && json.intent === 'package' && trimmed.length >= 3 &&
+            json.packages.length < 3 && !json.prs.length) {
+          setResults(json);
+          const full = await fetch(url, init);
+          if (!full.ok) throw new Error('PR search failed');
+          json = await full.json();
+        }
         if (!cancelled) {
           setResults(json);
-          setActiveIndex(0);
           if (trimmed.length >= 2) {
             const totalHits = json.packages.length + json.prs.length;
             trackEvent(totalHits === 0 ? 'search_zero_result' : 'search_query', {
@@ -78,17 +110,18 @@ export function CommandPalette({
           }
         }
       } catch {
-        if (!cancelled) setResults(null);
+        if (!cancelled) setFailed(true);
       } finally {
         if (!cancelled) setLoading(false);
       }
     }, 180);
 
     return () => {
+      controller.abort();
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query]);
+  }, [open, query, locale]);
 
   const commands = useMemo<PaletteOption[]>(() => {
     const base: PaletteOption[] = [
@@ -119,7 +152,7 @@ export function CommandPalette({
       {
         kind: 'cmd',
         key: 'cmd-packages',
-        label: locale === 'zh' ? '浏览全部 16,600+ 软件库' : 'Browse Full Software Catalog',
+        label: locale === 'zh' ? '浏览完整软件库' : 'Browse Full Software Catalog',
         hint: '/packages',
         action: () => onNavigate({ name: 'packages' })
       },
@@ -188,6 +221,14 @@ export function CommandPalette({
       for (const pkg of results.packages.slice(0, 6)) {
         list.push({ kind: 'pkg', key: `pkg-${pkg.id}`, pkg });
       }
+      if (results.packages.length > 6) {
+        list.push({
+          kind: 'cmd',
+          key: 'catalog-results',
+          label: locale === 'zh' ? '查看全部软件结果' : 'View all software results',
+          action: () => onNavigate({ name: 'packages', q: trimmed })
+        });
+      }
       for (const pr of results.prs.slice(0, 5)) {
         list.push({ kind: 'pr', key: `pr-${pr.prNumber}`, pr });
       }
@@ -205,7 +246,7 @@ export function CommandPalette({
     onClose();
     if (opt.kind === 'pkg') {
       trackEvent('select_search_result', { target_kind: 'pkg', package_id: opt.pkg.id });
-      onNavigate({ name: 'package', id: opt.pkg.id });
+      onNavigate(packageRoute(opt.pkg));
     } else if (opt.kind === 'pr') {
       trackEvent('select_search_result', { target_kind: 'pr', pr_number: opt.pr.prNumber });
       onNavigate({ name: 'pr', num: opt.pr.prNumber });
@@ -217,13 +258,35 @@ export function CommandPalette({
     }
   };
 
+  const moveSelection = (step: number) => {
+    if (!options.length) return;
+    const next = (activeIndex + options.length + step) % options.length;
+    setActiveIndex(next);
+    resultList.current?.children[next]?.scrollIntoView({ block: 'nearest' });
+  };
+
   if (!open) return null;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Command Palette"
+      aria-label={locale === 'zh' ? '软件搜索和快捷操作' : 'Command Palette'}
+      onKeyDown={e => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          onClose();
+        }
+        if (e.key === 'Tab') {
+          const controls = e.currentTarget.querySelectorAll<HTMLElement>('input, button:not(:disabled)');
+          const first = controls[0], last = controls[controls.length - 1];
+          if (e.shiftKey ? e.target === first : e.target === last) {
+            e.preventDefault();
+            (e.shiftKey ? last : first)?.focus();
+          }
+        }
+      }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -231,7 +294,7 @@ export function CommandPalette({
       style={{ background: 'rgba(5, 16, 38, 0.52)', backdropFilter: 'blur(4px)' }}
     >
       <div
-        className="w-full max-w-xl rounded-2xl overflow-hidden flex flex-col max-h-[78dvh]"
+        className="w-full max-w-2xl rounded-2xl overflow-hidden flex flex-col max-h-[78dvh]"
         style={{
           background: 'var(--s0)',
           border: '1px solid var(--line)',
@@ -249,21 +312,15 @@ export function CommandPalette({
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-label={locale === 'zh' ? '搜索软件、包 ID 或 PR' : 'Search software, ID or PR'}
             onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                 e.preventDefault();
-                setActiveIndex((prev) => (options.length ? (prev + 1) % options.length : 0));
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setActiveIndex((prev) =>
-                  options.length ? (prev - 1 + options.length) % options.length : 0
-                );
+                moveSelection(e.key === 'ArrowDown' ? 1 : -1);
               } else if (e.key === 'Enter') {
                 e.preventDefault();
                 selectOption(options[activeIndex]);
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                onClose();
               }
             }}
             placeholder={
@@ -289,23 +346,26 @@ export function CommandPalette({
           </button>
         </div>
 
-        <div className="overflow-y-auto overscroll-contain p-2 text-[13px] space-y-0.5">
+        <div ref={resultList} className="overflow-y-auto overscroll-contain p-2 text-[13px] space-y-0.5">
           {options.length === 0 && !loading ? (
             <div className="py-8 text-center text-[13px]" style={{ color: 'var(--muted)' }}>
-              {locale === 'zh'
+              {failed ? (locale === 'zh' ? '搜索暂不可用，请重试' : 'Search unavailable. Try again.') : locale === 'zh'
                 ? '未找到匹配软件或 PR，试试输入完整包 ID 或 #PR 编号'
                 : 'No matching package or PR found.'}
             </div>
           ) : (
             options.map((opt, idx) => {
               const active = idx === activeIndex;
+              const pkg = opt.kind === 'pkg' ? opt.pkg : null;
+              const inPack = pkg && selectedPackSet.has(pkg.id);
+              const command = pkg?.latestVersion && installCommand(pkg.id, pkg.latestVersion);
               const prevKind = idx > 0 ? options[idx - 1].kind : null;
-              const showHeader = opt.kind !== prevKind;
+              const showHeader = opt.kind !== prevKind && opt.key !== 'catalog-results';
               const headerText =
                 opt.kind === 'pkg'
                   ? locale === 'zh'
-                    ? '软件'
-                    : 'Software'
+                    ? '软件 · 按包 ID 和版本选择'
+                    : 'Software · Check package ID and version'
                   : opt.kind === 'pr'
                     ? 'PR'
                     : opt.kind === 'author'
@@ -327,81 +387,101 @@ export function CommandPalette({
                     </div>
                   ) : null}
 
-                  <button
-                    type="button"
-                    onMouseEnter={() => setActiveIndex(idx)}
-                    onClick={() => selectOption(opt)}
-                    className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left cursor-pointer transition-colors"
-                    style={{
-                      background: active ? 'var(--s1)' : 'transparent'
-                    }}
+                  <div
+                    className="flex items-center gap-1 sm:gap-2 pr-1.5 rounded-xl transition-colors"
+                    onMouseMove={() => { if (!active) setActiveIndex(idx); }}
+                    style={{ background: active ? 'var(--s1)' : 'transparent' }}
                   >
-                    {opt.kind === 'pkg' ? (
-                      <>
-                        <div className="min-w-0 flex-1 flex items-center gap-2.5">
-                          <AppAvatar
-                            id={opt.pkg.id}
-                            name={opt.pkg.name}
-                            unlisted={!opt.pkg.latestVersion}
-                            size="xs"
-                          />
-                          <div className="truncate min-w-0">
-                            <b className="font-semibold">{opt.pkg.name}</b>{' '}
-                            <span className="mono text-[12px] ml-1" style={{ color: 'var(--muted)' }}>
-                              {opt.pkg.id}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {opt.pkg.inflight ? (
-                            <InflightStatusPill pr={opt.pkg.inflight} locale={locale} />
-                          ) : opt.pkg.latestVersion ? (
-                            <span className="text-[11px] px-2 py-0.5 rounded-full mono tint-ok">
-                              v{opt.pkg.latestVersion}
-                            </span>
-                          ) : null}
-                        </div>
-                      </>
-                    ) : opt.kind === 'pr' ? (
-                      <>
-                        <div className="min-w-0 flex-1 truncate">
-                          <span className="mono font-semibold" style={{ color: 'var(--brand)' }}>
-                            #{opt.pr.prNumber}
-                          </span>{' '}
-                          <span className="font-medium ml-1">{opt.pr.packageId}</span>{' '}
-                          {opt.pr.targetVersion ? (
-                            <span className="mono text-[12px]" style={{ color: 'var(--muted)' }}>
-                              {opt.pr.targetVersion}
-                            </span>
-                          ) : null}
-                        </div>
-                        <InflightStatusPill pr={opt.pr} locale={locale} />
-                      </>
-                    ) : opt.kind === 'author' ? (
-                      <>
-                        <span className="font-medium">
-                          {locale === 'zh'
-                            ? `查看 @${opt.handle} 的全部 PR 合集页`
-                            : `View @${opt.handle}'s PR portfolio`}
-                        </span>
-                        <span className="mono text-[11px]" style={{ color: 'var(--brand)' }}>
-                          /@{opt.handle} →
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="truncate">{opt.label}</span>
-                        {opt.hint ? (
-                          <span
-                            className="mono text-[11px] px-2 py-0.5 rounded shrink-0"
-                            style={{ background: 'var(--s2)', color: 'var(--muted)' }}
-                          >
-                            {opt.hint}
+                    <button
+                      type="button"
+                      onClick={() => selectOption(opt)}
+                      className="min-w-0 flex-1 flex items-center justify-between gap-2.5 px-2 sm:px-3 py-2.5 rounded-xl text-left cursor-pointer"
+                    >
+                      {opt.kind === 'pkg' ? (
+                        <>
+                          <span className="hidden sm:block shrink-0">
+                            <AppAvatar id={opt.pkg.id} name={opt.pkg.name} unlisted={!opt.pkg.latestVersion} size="xs" />
                           </span>
-                        ) : null}
+                          <span className="flex-1 min-w-0 space-y-1">
+                            <span className="flex flex-wrap gap-x-2 items-baseline">
+                              <b className="font-semibold [overflow-wrap:anywhere]">{opt.pkg.name}</b>
+                              <span className="mono text-[11px] [overflow-wrap:anywhere]" style={{ color: 'var(--muted)' }}>
+                                {opt.pkg.id}
+                              </span>
+                            </span>
+                            <ResultVersions pkg={opt.pkg} locale={locale} />
+                          </span>
+                        </>
+                      ) : opt.kind === 'pr' ? (
+                        <>
+                          <div className="min-w-0 flex-1 truncate">
+                            <span className="mono font-semibold" style={{ color: 'var(--brand)' }}>
+                              #{opt.pr.prNumber}
+                            </span>{' '}
+                            <span className="font-medium ml-1">{opt.pr.packageId}</span>{' '}
+                            {opt.pr.targetVersion ? (
+                              <span className="mono text-[12px]" style={{ color: 'var(--muted)' }}>
+                                {opt.pr.targetVersion}
+                              </span>
+                            ) : null}
+                          </div>
+                          <InflightStatusPill pr={opt.pr} locale={locale} />
+                        </>
+                      ) : opt.kind === 'author' ? (
+                        <>
+                          <span className="font-medium">
+                            {locale === 'zh'
+                              ? `查看 @${opt.handle} 的全部 PR 合集页`
+                              : `View @${opt.handle}'s PR portfolio`}
+                          </span>
+                          <span className="mono text-[11px]" style={{ color: 'var(--brand)' }}>
+                            /@{opt.handle} →
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="truncate">{opt.label}</span>
+                          {opt.hint ? (
+                            <span
+                              className="mono text-[11px] px-2 py-0.5 rounded shrink-0"
+                              style={{ background: 'var(--s2)', color: 'var(--muted)' }}
+                            >
+                              {opt.hint}
+                            </span>
+                          ) : null}
+                        </>
+                      )}
+                    </button>
+                    {pkg?.latestVersion && (
+                      <>
+                        {command && (
+                          <CopyButton
+                            text={command}
+                            locale={locale}
+                            title={command}
+                            label={locale === 'zh' ? '复制命令' : 'Copy'}
+                            analyticsEvent="copy_install_cmd"
+                            analyticsParams={{ package_id: pkg.id, source: 'palette' }}
+                            className="h-9 px-2 sm:px-3 shrink-0 rounded-lg tint-brand text-xs font-medium hover:opacity-80"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          disabled={!!inPack}
+                          title={locale === 'zh' ? '加入装机单后继续搜索' : 'Add to pack and keep searching'}
+                          onClick={() => {
+                            onTogglePack(pkg.id);
+                            inputRef.current?.focus();
+                            inputRef.current?.select();
+                          }}
+                          className="h-9 px-2 sm:px-3 shrink-0 rounded-lg text-xs font-medium cursor-pointer disabled:cursor-default hover:opacity-80"
+                          style={{ background: 'var(--s2)', color: inPack ? 'var(--ok)' : 'var(--ink)' }}
+                        >
+                          {inPack ? (locale === 'zh' ? '✓ 已选' : '✓ Added') : (locale === 'zh' ? '+ 装机单' : '+ Pack')}
+                        </button>
                       </>
                     )}
-                  </button>
+                  </div>
                 </div>
               );
             })

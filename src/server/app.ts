@@ -1,3 +1,8 @@
+import { releaseFocus } from '../shared/release.js';
+import { ALLOWED_UI_EVENTS } from '../shared/events.js';
+import { UpstreamUnavailable } from './github/client.js';
+import { packParams, readPackIds, PACK_LIMIT } from '../shared/packIds.js';
+import { generatePackScript } from '../shared/packParser.js';
 import { Hono } from 'hono';
 import { metric } from '@vercel/functions';
 import type { BadgeStyleOptions } from '../shared/types';
@@ -7,7 +12,7 @@ import {
   getOverviewData,
   getPackageBadgeTarget,
   getPackageDetail,
-  getPackagesBatch,
+  getCatalogBatch,
   getPackageSummaryFast,
   getPackageVersionManifest,
   getPackageVersions,
@@ -35,7 +40,8 @@ import {
   renderRobotsTxt,
   renderRouteMarkdown,
   renderSeoHtml,
-  renderSitemapIndexXml
+  renderSitemapIndexXml,
+  renderSitemapText
 } from './seo.js';
 import { resolvePackageIcon } from './icon-service.js';
 
@@ -124,6 +130,15 @@ async function verifyAdminKey(provided: string | undefined): Promise<boolean> {
 }
 
 app.onError((err, c) => {
+  if (err instanceof UpstreamUnavailable) {
+    c.header('Cache-Control', 'no-store');
+    c.header('CDN-Cache-Control', 'no-store');
+    c.header('Retry-After', '60');
+    if (c.req.path === '/api/seo') {
+      return c.html('<main><h1>数据暂不可用 · Temporarily unavailable</h1><a href="">重试 / Retry</a></main>', 503);
+    }
+    return c.json({ status: 'unavailable', error: err.message }, 503);
+  }
   safeMetric('pulse.api_error', 1, { path: c.req.path });
   console.error(
     JSON.stringify({
@@ -140,7 +155,7 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'winget-pulse',
-    version: '2.1.0',
+    version: '3.0.0',
     runtime: `node-${process.versions.node}`,
     timestamp: new Date().toISOString()
   });
@@ -157,11 +172,11 @@ app.get('/api/config', (c) => {
   });
 });
 
-app.get('/api/overview', async (c) => {
+for (const path of ['/api/overview', '/api/v2/overview']) app.get(path, async (c) => {
   const t0 = performance.now();
   const overview = await getOverviewData();
   safeMetric('pulse.api.overview_ms', Math.round(performance.now() - t0), { outcome: 'ok' });
-  if (c.req.query('refresh') === '1') {
+  if (overview.status !== 'fresh' || c.req.query('refresh') === '1') {
     c.header('Cache-Control', 'no-store');
   } else {
     c.header('CDN-Cache-Control', REALTIME_CDN_CACHE);
@@ -170,20 +185,6 @@ app.get('/api/overview', async (c) => {
   c.header('Link', DISCOVERY_LINK_HEADER);
   return c.json(overview);
 });
-
-const ALLOWED_UI_EVENTS = new Set([
-  'search_query',
-  'search_zero_result',
-  'copy_install_cmd',
-  'copy_badge_code',
-  'copy_pack_oneliner',
-  'download_installer',
-  'switch_version',
-  'load_preset_pack',
-  'export_pack_file',
-  'import_pack_file',
-  'copy_maintainer_ci'
-]);
 
 app.post('/api/event', async (c) => {
   try {
@@ -201,12 +202,17 @@ app.post('/api/event', async (c) => {
 app.get('/api/search', async (c) => {
   const q = c.req.query('q') ?? '';
   const limit = Number(c.req.query('limit') ?? '16');
-  const result = await searchUnified(q, Number.isFinite(limit) ? limit : 16);
+  const started = performance.now();
+  const result = await searchUnified(q, Number.isFinite(limit) ? limit : 16,
+    c.req.query('local') === '1', c.req.query('lang') === 'zh' ? 'zh' : 'en');
+  safeMetric('pulse.api.search_ms', Math.round(performance.now() - started), {
+    intent: result.intent, source: c.req.query('local') === '1' ? 'local' : 'combined'
+  });
   safeMetric('pulse.api.search', 1, { intent: result.intent });
   if (q.trim().length >= 2 && result.packages.length === 0 && result.prs.length === 0) {
     safeMetric('pulse.search_empty', 1, { intent: result.intent });
   }
-  const isCatalogIntent = result.intent === 'package' && result.prs.length === 0;
+  const isCatalogIntent = result.intent === 'package' && result.prs.length === 0 && result.packages.length > 0;
   c.header('CDN-Cache-Control', isCatalogIntent ? CATALOG_CDN_CACHE : REALTIME_CDN_CACHE);
   c.header('Cache-Control', isCatalogIntent ? CATALOG_BROWSER_CACHE : REALTIME_BROWSER_CACHE);
   return c.json(result);
@@ -233,15 +239,12 @@ app.get('/api/queue', async (c) => {
 });
 
 app.get('/api/packages/batch', async (c) => {
-  const idsParam = c.req.query('ids') ?? '';
-  const ids = idsParam
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const items = await getPackagesBatch(ids);
-  c.header('CDN-Cache-Control', CATALOG_CDN_CACHE);
-  c.header('Cache-Control', CATALOG_BROWSER_CACHE);
-  return c.json({ items });
+  const { ids } = readPackIds(new URL(c.req.url).searchParams);
+  if (ids.length > PACK_LIMIT) return c.json({ error: 'Split into batches of 100 or fewer' }, 400);
+  const result = await getCatalogBatch(ids);
+  c.header('CDN-Cache-Control', REALTIME_CDN_CACHE);
+  c.header('Cache-Control', REALTIME_BROWSER_CACHE);
+  return c.json(result);
 });
 
 app.get('/api/packages', async (c) => {
@@ -254,6 +257,7 @@ app.get('/api/packages', async (c) => {
   const offset = Number(c.req.query('offset') ?? '0');
 
   const result = await listCatalogPackages({
+    locale: c.req.query('lang') === 'zh' ? 'zh' : 'en',
     category,
     mode,
     publisher,
@@ -302,13 +306,21 @@ app.get('/api/packages/:id/manifest', async (c) => {
 
 app.get('/api/packages/:id', async (c) => {
   const pkgId = c.req.param('id');
-  const detail = await getPackageDetail(pkgId);
+  if (c.req.query('summary') === '1') {
+    const pkg = await getPackageSummaryFast(pkgId);
+    c.header('Cache-Control', pkg ? CATALOG_BROWSER_CACHE : 'no-store');
+    if (!pkg) return c.body(null, 204);
+    return c.json({ package: pkg, manifest: null, inflightPrs: [], recentMergedPrs: [], relatedPackages: [] });
+  }
+  const { pr } = releaseFocus(new URL(c.req.url).searchParams);
+  const detail = await getPackageDetail(pkgId, pr);
   if (!detail) {
     safeMetric('pulse.api.package_detail', 1, { outcome: 'not_found' });
     return c.json({ error: 'Package not found' }, 404);
   }
   safeMetric('pulse.api.package_detail', 1, { outcome: 'ok' });
-  const hasInflight = detail.inflightPrs.length > 0;
+  const hasInflight = Boolean(pr || !detail.package.latestVersion || detail.inflightPrs.length ||
+    detail.recentMergedPrs.some(item => Date.now() - Date.parse(item.mergedAt) < 3600_000));
   c.header('CDN-Cache-Control', hasInflight ? REALTIME_CDN_CACHE : CATALOG_CDN_CACHE);
   c.header('Cache-Control', hasInflight ? REALTIME_BROWSER_CACHE : CATALOG_BROWSER_CACHE);
   return c.json(detail);
@@ -345,6 +357,10 @@ app.get('/api/prs/:num', async (c) => {
     return c.json({ error: 'PR not found in active or recent queue' }, 404);
   }
   safeMetric('pulse.api.pr_detail', 1, { outcome: 'ok', lane: diagnosis.pr.lane });
+  if (diagnosis.pr.stale) {
+    c.header('Cache-Control', 'no-store');
+    return c.json(diagnosis);
+  }
   c.header('CDN-Cache-Control', REALTIME_CDN_CACHE);
   c.header('Cache-Control', REALTIME_BROWSER_CACHE);
   return c.json(diagnosis);
@@ -388,7 +404,7 @@ async function handlePrBadge(
   }
   const startedAt = performance.now();
   const pr = await withDeadline(getPrBadgeTarget(prNum), BADGE_ORIGIN_DEADLINE_MS, null);
-  const isHealthy = Boolean(pr && (pr.stage !== 'moderator' || pr.queueRank !== null));
+  const isHealthy = Boolean(pr && !pr.stale && (pr.stage !== 'moderator' || pr.queueRank !== null));
   safeMetric('pulse.badge.pr', 1, {
     found: pr ? 'true' : 'false',
     healthy: isHealthy ? 'true' : 'false'
@@ -532,11 +548,7 @@ app.get('/og/pkg/:raw', (c) => handlePackageOg(c.req.param('raw')));
 
 async function handlePackOg(reqUrl: string): Promise<Response> {
   const u = new URL(reqUrl);
-  const ids = (u.searchParams.get('ids') ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => SAFE_WINGET_ID_RE.test(s) && s.includes('.'))
-    .slice(0, 60);
+  const { ids } = readPackIds(u.searchParams);
   const title = (u.searchParams.get('title') ?? '').trim().slice(0, 48);
   const isUpgrade = u.searchParams.get('mode') === 'upgrade';
   const pngBytes = await renderPackOgPng({ title, ids, isUpgrade });
@@ -554,83 +566,26 @@ async function handlePackOg(reqUrl: string): Promise<Response> {
 app.get('/api/og/pack.png', (c) => handlePackOg(c.req.url));
 app.get('/og/pack.png', (c) => handlePackOg(c.req.url));
 
-const SAFE_WINGET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
-
 function handlePackPs1(reqUrl: string): Response {
-  const u = new URL(reqUrl);
-  const rawIds = u.searchParams.get('ids') ?? '';
-  const silent = u.searchParams.get('silent') !== '0';
-  const validIds = Array.from(
-    new Set(
-      rawIds
-        .split(',')
-        .map((s) => s.trim())
-        .filter((s) => SAFE_WINGET_ID_RE.test(s) && s.includes('.'))
-    )
-  ).slice(0, 100);
-
-  if (validIds.length === 0) {
-    return new Response(
-      `# WinGet Pulse — No valid package IDs supplied.\r\n` +
-        `# Usage: irm "https://winget.zktww.cn/pack.ps1?ids=Git.Git,Obsidian.Obsidian" | iex\r\n` +
-        `Write-Host "[WinGet Pulse] No valid package IDs found in ?ids= parameter." -ForegroundColor Yellow\r\n`,
-      {
-        status: 400,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-      }
-    );
+  const params = new URL(reqUrl).searchParams;
+  const { ids, rejected } = readPackIds(params);
+  if (!ids.length || ids.length > PACK_LIMIT) {
+    return new Response('Expected 1–100 valid package IDs.', { status: 400 });
   }
-
-  const isUpgrade = u.searchParams.get('mode') === 'upgrade';
-  const verb = isUpgrade ? 'upgrade' : 'install';
-  const verbLabel = isUpgrade ? 'Upgrading' : 'Installing';
-  const safeTitle = (u.searchParams.get('title') ?? '')
-    .replace(/[\r\n`$"'\\;|<>]/g, '')
-    .trim()
-    .slice(0, 48);
-
-  const shareSp = new URLSearchParams({ ids: validIds.join(',') });
-  if (safeTitle) shareSp.set('title', safeTitle);
-  if (isUpgrade) shareSp.set('mode', 'upgrade');
-  const shareUrl = `https://winget.zktww.cn/pack?${shareSp.toString()}`;
-  const headerBanner = safeTitle
-    ? `WinGet Pulse — ${safeTitle} (${validIds.length} packages · ${verb})`
-    : `WinGet Pulse Batch ${isUpgrade ? 'Upgrade' : 'Setup'} (${validIds.length} packages)`;
-
-  const flagStr = silent
-    ? ' --silent --accept-package-agreements --accept-source-agreements'
-    : ' --accept-package-agreements --accept-source-agreements';
-  const arrayBody = validIds.map((id) => `  '${id}'`).join(",\r\n");
-
-  const psScript =
-    `# Generated by WinGet Pulse (${validIds.length} packages · ${verb})\r\n` +
-    (safeTitle ? `# Pack: ${safeTitle}\r\n` : '') +
-    `# View, edit, or share this pack: ${shareUrl}\r\n` +
-    `$ErrorActionPreference = 'Continue'\r\n` +
-    `$packBanner = '${headerBanner}'\r\n` +
-    `$packages = @(\r\n${arrayBody}\r\n)\r\n` +
-    `$total = $packages.Count\r\n` +
-    `$idx = 0\r\n` +
-    `Write-Host "====================================================" -ForegroundColor Cyan\r\n` +
-    `Write-Host " $packBanner" -ForegroundColor Cyan\r\n` +
-    `Write-Host " ${shareUrl}" -ForegroundColor DarkGray\r\n` +
-    `Write-Host "====================================================" -ForegroundColor Cyan\r\n` +
-    `foreach ($pkg in $packages) {\r\n` +
-    `  $idx++\r\n` +
-    `  Write-Host "\`n[$idx/$total] ${verbLabel} $pkg ..." -ForegroundColor Cyan\r\n` +
-    `  winget ${verb} -e --id $pkg${flagStr}\r\n` +
-    `}\r\n` +
-    `Write-Host "\`n[WinGet Pulse] All $total package ${verb} tasks finished." -ForegroundColor Green\r\n`;
-
-  safeMetric('pulse.pack_ps1', 1, { count: String(validIds.length), mode: verb });
-  return new Response(psScript, {
-    status: 200,
-    headers: {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'CDN-Cache-Control': CATALOG_CDN_CACHE,
-      'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600'
-    }
-  });
+  const actionMode = params.get('mode') === 'upgrade' ? 'upgrade' : 'install';
+  const title = (params.get('title') ?? '').replace(/[\r\n`$"'\\;|<>]/g, '').trim().slice(0, 48);
+  const share = packParams(ids);
+  if (title) share.set('title', title);
+  if (actionMode === 'upgrade') share.set('mode', actionMode);
+  const { code } = generatePackScript(ids, 'ps1', params.get('silent') !== '0',
+    `https://winget.zktww.cn/pack?${share}`, { actionMode, packTitle: title });
+  safeMetric('pulse.pack_ps1', 1, { count: String(ids.length), mode: actionMode });
+  const notice = rejected ? `Write-Warning "Skipped ${rejected} invalid IDs"\n` : '';
+  return new Response(notice + code, { headers: {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'CDN-Cache-Control': CATALOG_CDN_CACHE,
+    'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600'
+  } });
 }
 
 app.get('/api/pack.ps1', (c) => handlePackPs1(c.req.url));
@@ -677,10 +632,15 @@ async function handleSitemapIndex(): Promise<Response> {
     status: 200,
     headers: {
       'Content-Type': 'application/xml; charset=utf-8',
-      'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400'
+      'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=300'
     }
   });
 }
+
+for (const route of ['/sitemap.txt', '/api/sitemap.txt']) app.get(route, async c => {
+  c.header('Cache-Control', 'public, s-maxage=900, stale-while-revalidate=300');
+  return c.text(await renderSitemapText());
+});
 
 app.get('/api/sitemap.xml', () => handleSitemapIndex());
 app.get('/sitemap.xml', () => handleSitemapIndex());
@@ -692,7 +652,7 @@ async function handleSitemapShard(file: string): Promise<Response> {
       status: 200,
       headers: {
         'Content-Type': 'application/xml; charset=utf-8',
-        'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400'
+        'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=300'
       }
     });
   }
@@ -706,7 +666,7 @@ async function handleSitemapShard(file: string): Promise<Response> {
         status: 200,
         headers: {
           'Content-Type': 'application/xml; charset=utf-8',
-          'Cache-Control': 'public, s-maxage=7200, stale-while-revalidate=86400'
+          'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=300'
         }
       });
     }
@@ -799,7 +759,8 @@ app.get('/api/seo', async (c) => {
     cleanRoute.startsWith('/p/') ||
     cleanRoute === '/packages' ||
     cleanRoute === '/pack';
-  const cdnCache = isCatalogRoute ? CATALOG_CDN_CACHE : REALTIME_CDN_CACHE;
+  const cdnCache = isCatalogRoute && !reqUrl.searchParams.has('pr') && !reqUrl.searchParams.has('target')
+    ? CATALOG_CDN_CACHE : REALTIME_CDN_CACHE;
 
   const accept = c.req.header('accept') ?? '';
   const wantsMarkdown = /\.md$/i.test(route) || accept.includes('text/markdown');

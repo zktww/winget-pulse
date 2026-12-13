@@ -49,8 +49,8 @@ export function QueueRadarView({
   const [queueData, setQueueData] = useState<PaginatedQueueResponse | null>(null);
   const [queueLoading, setQueueLoading] = useState(true);
   const tableTopRef = useRef<HTMLDivElement | null>(null);
-  const overviewRef = useRef<OverviewResponse | null>(overview);
-  overviewRef.current = overview;
+  const [queueError, setQueueError] = useState(false);
+  const [retry, setRetry] = useState(0);
 
   const applyFilter = (next: QueueFilter) => {
     setFilter(next);
@@ -89,8 +89,10 @@ export function QueueRadarView({
 
   // Fetch server-backed paginated & full-repo searchable queue slice
   useEffect(() => {
+    const controller = new AbortController();
     let cancelled = false;
     setQueueLoading(true);
+    setQueueError(false);
     const trimmed = keyword.trim();
 
     const timer = window.setTimeout(
@@ -103,22 +105,16 @@ export function QueueRadarView({
             page: String(page),
             perPage: String(PER_PAGE)
           });
-          const res = await fetch(`/api/queue?${sp.toString()}`);
+          const res = await fetch(`/api/queue?${sp.toString()}`, { signal: controller.signal });
           if (!res.ok) throw new Error('Queue fetch failed');
           const json = (await res.json()) as PaginatedQueueResponse;
           if (!cancelled) {
             setQueueData(json);
           }
         } catch {
-          const fallbackOverview = overviewRef.current;
-          if (!cancelled && fallbackOverview) {
-            setQueueData({
-              items: fallbackOverview.queueItems.slice(0, PER_PAGE),
-              total: fallbackOverview.funnel.totalOpen,
-              page: 1,
-              perPage: PER_PAGE,
-              totalPages: Math.max(1, Math.ceil(fallbackOverview.funnel.totalOpen / PER_PAGE))
-            });
+          if (!cancelled) {
+            setQueueError(true);
+            setQueueData(null);
           }
         } finally {
           if (!cancelled) setQueueLoading(false);
@@ -128,43 +124,24 @@ export function QueueRadarView({
     );
 
     return () => {
+      controller.abort();
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [filter, sortBy, keyword, page]);
+  }, [filter, sortBy, keyword, page, retry]);
 
   const funnel = overview?.funnel;
-  const totalOpen = Math.max(1, funnel?.totalOpen ?? 6380);
-  const pendingCdnCount = funnel
-    ? Math.max(
-        0,
-        funnel.validating +
-          funnel.moderatorUpdate +
-          funnel.moderatorNewPkg +
-          funnel.publishing +
-          funnel.blocked -
-          funnel.totalOpen
-      )
-    : 0;
+  const totalOpen = Math.max(1, funnel?.totalOpen ?? 0);
+  const pendingCdnCount = funnel?.pendingCdn ?? 0;
 
   const segPct = useMemo(() => {
-    if (!funnel) {
-      return { val: 7, upd: 1, np: 76, pub: 1, blk: 15 };
-    }
-    const raw = {
-      val: Math.max(0.6, (funnel.validating / totalOpen) * 100),
-      upd: Math.max(0.6, (funnel.moderatorUpdate / totalOpen) * 100),
-      np: Math.max(5, (funnel.moderatorNewPkg / totalOpen) * 100),
-      pub: Math.max(0.6, (funnel.publishing / totalOpen) * 100),
-      blk: Math.max(1, (funnel.blocked / totalOpen) * 100)
-    };
-    const sum = raw.val + raw.upd + raw.np + raw.pub + raw.blk;
+    const percent = (count = 0) => (count / totalOpen) * 100;
     return {
-      val: (raw.val / sum) * 100,
-      upd: (raw.upd / sum) * 100,
-      np: (raw.np / sum) * 100,
-      pub: (raw.pub / sum) * 100,
-      blk: (raw.blk / sum) * 100
+      val: percent(funnel?.validating),
+      upd: percent(funnel?.moderatorUpdate),
+      np: percent(funnel?.moderatorNewPkg),
+      pub: percent(funnel?.publishing),
+      blk: percent(funnel?.blocked)
     };
   }, [funnel, totalOpen]);
 
@@ -200,7 +177,7 @@ export function QueueRadarView({
             {locale === 'zh' ? '队列雷达' : 'Queue Radar'}
           </h1>
           <p className="text-[13px] mt-1" style={{ color: 'var(--muted)' }}>
-            {locale === 'zh'
+            {!funnel ? (locale === 'zh' ? 'GitHub 审核队列' : 'GitHub review queue') : locale === 'zh'
               ? `microsoft/winget-pkgs 全部 ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} 个在审 PR${pendingCdnCount > 0 ? `（另含 ${pendingCdnCount} 个刚合并待刷 CDN）` : ''}的实时闯关分布与全量检索`
               : `Live pipeline breakdown across ${(funnel?.totalOpen ?? 0).toLocaleString('en-US')} open PRs${pendingCdnCount > 0 ? ` (+${pendingCdnCount} merged syncing to CDN)` : ''}`}
           </p>
@@ -224,7 +201,7 @@ export function QueueRadarView({
         </form>
       </div>
 
-      {/* 5-Segment Distribution Bar */}
+      {funnel && (
       <div className="mt-6 rounded-3xl p-5 sm:p-6" style={{ background: 'var(--s1)' }}>
         {(() => {
           const segments: Array<{
@@ -265,7 +242,7 @@ export function QueueRadarView({
               rawCount: funnel?.publishing ?? 0,
               color: 'var(--ok)',
               labelZh: '已批待发',
-              labelEn: 'Approved / Pending CDN'
+              labelEn: 'Approved'
             },
             {
               key: 'blocked',
@@ -305,7 +282,7 @@ export function QueueRadarView({
               ) : null}
 
               <div className="flex h-4 rounded-full overflow-hidden gap-0.5">
-                {segments.map((seg) => {
+                {segments.filter(seg => seg.rawCount > 0).map((seg) => {
                   const dimmed =
                     (hoveredSeg !== null && hoveredSeg !== seg.key) ||
                     (hoveredSeg === null && filter !== 'all' && filter !== seg.key);
@@ -419,7 +396,8 @@ export function QueueRadarView({
         </div>
       </div>
 
-      {/* 7-Day Throughput Chart + Plain-Language Takeaways */}
+      )}
+      {overview && overview.dailySeries.length > 0 && (
       <div className="mt-6 grid md:grid-cols-3 gap-4">
         <div className="md:col-span-2 rounded-3xl p-5 sm:p-6" style={{ background: 'var(--s1)' }}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -689,49 +667,10 @@ export function QueueRadarView({
               {locale === 'zh' ? '一句话结论' : 'Plain-English Summary'}
             </b>
             <ul className="mt-3.5 space-y-3 text-[13px] leading-relaxed">
-              <li>
-                ⚡{' '}
-                {locale === 'zh' ? (
-                  (overview?.velocity.p50UpdateMinutes ?? 75) <= 240 ? (
-                    <>
-                      老包版本更新几乎<b>随到随审</b>，中位耗时{' '}
-                      <b>{formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)}</b>。
-                    </>
-                  ) : (
-                    <>
-                      老包版本更新快车道当前仅{' '}
-                      <b className="mono">{(funnel?.moderatorUpdate ?? 20).toLocaleString('en-US')}</b>{' '}
-                      个在排，近期合并中位耗时{' '}
-                      <b>{formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)}</b>。
-                    </>
-                  )
-                ) : (
-                  <>
-                    Existing package updates merge quickly — median{' '}
-                    <b>{formatDuration(overview?.velocity.p50UpdateMinutes ?? 75, locale)}</b>.
-                  </>
-                )}
-              </li>
-              <li>
-                🌱{' '}
-                {locale === 'zh' ? (
-                  <>
-                    新软件首次收录积压{' '}
-                    <b className="mono">
-                      {(funnel?.moderatorNewPkg ?? 4940).toLocaleString('en-US')}
-                    </b>{' '}
-                    个，近 7 天合并了 <b className="mono">{overview?.velocity.mergedNewPkg7d ?? 78}</b> 个。
-                  </>
-                ) : (
-                  <>
-                    New-package backlog stands at{' '}
-                    <b className="mono">
-                      {(funnel?.moderatorNewPkg ?? 4940).toLocaleString('en-US')}
-                    </b>{' '}
-                    ({overview?.velocity.mergedNewPkg7d ?? 78} merged in 7d).
-                  </>
-                )}
-              </li>
+              {overview.velocity.p50UpdateMinutes !== null && <li>
+                {locale === 'zh' ? '近期更新合并耗时中位数' : 'Median update wait'} · {formatDuration(overview.velocity.p50UpdateMinutes, locale)}
+              </li>}
+              <li>{locale === 'zh' ? '近 7 天新包合并数' : 'New packages merged in 7 days'} · {overview.velocity.mergedNewPkg7d}</li>
               <li>
                 📈{' '}
                 {locale === 'zh' ? (
@@ -774,6 +713,11 @@ export function QueueRadarView({
         </div>
       </div>
 
+      )}
+      {pendingCdnCount > 0 && <p className="mt-4 text-xs" style={{ color: 'var(--muted)' }}>
+        {locale === 'zh' ? `另有 ${pendingCdnCount} 个已合并 PR 等待目录同步，不计入在审列表。`
+          : `${pendingCdnCount} merged PRs awaiting catalog sync are excluded from the open list.`}
+      </p>}
       {/* Live Full-Repo Searchable & Paginated Queue Table */}
       <div
         ref={tableTopRef}
@@ -847,7 +791,7 @@ export function QueueRadarView({
             </div>
 
             <select
-              value={sortBy}
+              value={sortBy === 'wait_desc' ? 'rank' : sortBy}
               onChange={(e) => {
                 setSortBy(e.target.value as QueueSort);
                 setPage(1);
@@ -856,15 +800,18 @@ export function QueueRadarView({
               className="h-8 px-2.5 rounded-lg text-[12px] outline-none cursor-pointer shrink-0"
               style={{ background: 'var(--s0)', border: '1px solid var(--line)', color: 'var(--ink)' }}
             >
-              <option value="rank">{locale === 'zh' ? '按排队位次' : 'By Rank'}</option>
-              <option value="wait_desc">{locale === 'zh' ? '等待最久优先' : 'Oldest First'}</option>
+              <option value="rank">{locale === 'zh' ? '提交顺序' : 'Submission order'}</option>
+
               <option value="newest">{locale === 'zh' ? '最新提交优先' : 'Newest First'}</option>
             </select>
           </div>
         </div>
 
         <div className={queueLoading && displayItems.length > 0 ? 'opacity-60 transition-opacity' : ''}>
-          {queueLoading && displayItems.length === 0 ? (
+          {queueData?.partial && <p className="p-3 text-xs tint-warn">{locale === 'zh' ? '仅展示可浏览的部分结果' : 'Showing a limited result set'}</p>}
+          {queueError ? <button className="p-5 cursor-pointer underline" onClick={() => setRetry(n => n+1)}>
+            {locale === 'zh' ? '队列暂不可用，点击重试' : 'Queue unavailable. Retry'}
+          </button> : queueLoading && displayItems.length === 0 ? (
             <div className="p-6 space-y-2.5">
               {[0, 1, 2, 3, 4, 5].map((i) => (
                 <div key={i} className="h-12 rounded-xl skeleton" />
@@ -954,7 +901,7 @@ export function QueueRadarView({
               locale={locale}
               loading={queueLoading}
               note={
-                filter !== 'all' && queueData.total > 1000
+                (queueData.upstreamTotal ?? queueData.total) > queueData.total
                   ? locale === 'zh'
                     ? 'GitHub 搜索接口最多翻阅前 1,000 条，可直接搜包名精准定位'
                     : 'GitHub Search caps at 1,000 items; type a keyword to narrow down'

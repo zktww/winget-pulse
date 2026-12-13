@@ -281,7 +281,7 @@ export function PrDetailView({
 
   const { pr, aheadInLane, passedInLane, fixCommand, localTestCommand } = data;
   const eta = formatEtaRange(pr, locale);
-  const isSynced = Boolean(pr.mergedAt && pr.labels.includes('CDN-Synced'));
+  const isSynced = pr.publication === 'published';
   const isMerged = Boolean(pr.mergedAt);
 
   // Compute 5-step stepper index (1..5)
@@ -294,8 +294,8 @@ export function PrDetailView({
 
   const steps =
     locale === 'zh'
-      ? ['提交', '自动验证', '人工审核', '合并', '可安装']
-      : ['Opened', 'CI Check', 'Moderator', 'Merged', 'Installable'];
+      ? ['提交', '自动验证', '人工审核', '合并', '目录收录']
+      : ['Opened', 'CI Check', 'Moderator', 'Merged', 'In catalog'];
 
   const progressPct = isMerged
     ? 100
@@ -395,7 +395,7 @@ export function PrDetailView({
             </a>
             {pr.packageId !== 'Unknown.PRTitle' ? (
               <SpaLink
-                to={{ name: 'package', id: pr.packageId }}
+                to={{ name: 'package', id: pr.packageId, target: pr.targetVersion ?? undefined, pr: pr.prNumber }}
                 locale={locale}
                 onNavigate={onNavigate}
                 className="text-[12px] hover:underline cursor-pointer"
@@ -455,11 +455,11 @@ export function PrDetailView({
           >
             {isWatched
               ? locale === 'zh'
-                ? '🔔 已关注'
-                : '🔔 Watching'
+                ? '✓ 已跟踪'
+                : '✓ Following'
               : locale === 'zh'
-                ? '🔔 关注'
-                : '🔔 Watch'}
+                ? '+ 跟踪 PR'
+                : '+ Follow PR'}
           </button>
 
           <CopyButton
@@ -552,12 +552,15 @@ export function PrDetailView({
               : locale === 'zh'
                 ? '更新快车道排名 (FIFO)'
                 : 'Update Fast-Lane Rank'}
+            {pr.queueRank != null && <span className="ml-2 tint-brand px-2 rounded-full">
+              {pr.rankSource === 'estimated' ? (locale === 'zh' ? '估算' : 'Estimated') : (locale === 'zh' ? '按提交时间计数' : 'By submission time')}
+            </span>}
           </div>
 
           <div className="mt-1 text-[34px] sm:text-[40px] font-bold mono num leading-tight">
             {pr.queueRank ? (
               <>
-                {pr.queueRank.toLocaleString('en-US')}{' '}
+                {pr.rankSource === 'estimated' ? '≈' : ''}{pr.queueRank.toLocaleString('en-US')}{' '}
                 <span className="text-[16px] font-medium" style={{ color: 'var(--muted)' }}>
                   / {pr.laneTotal.toLocaleString('en-US')}
                 </span>
@@ -566,6 +569,10 @@ export function PrDetailView({
               <span style={{ color: 'var(--ok)' }}>
                 {locale === 'zh' ? '已合并' : 'Merged'}
               </span>
+            ) : pr.publication === 'closed' ? (
+              <span>{locale === 'zh' ? '已关闭' : 'Closed'}</span>
+            ) : pr.stage === 'moderator' || pr.stage === 'publishing' ? (
+              <span>{pr.stage === 'moderator' ? (locale === 'zh' ? '位次待确认' : 'Rank pending') : (locale === 'zh' ? '审核通过' : 'Approved')}</span>
             ) : pr.stage === 'validating' ? (
               <span>{locale === 'zh' ? '自动验证中' : 'Validating'}</span>
             ) : (
@@ -616,47 +623,35 @@ export function PrDetailView({
 
         <div className="rounded-3xl p-6" style={{ background: 'var(--s1)' }}>
           <div className="text-[12px]" style={{ color: 'var(--muted)' }}>
-            {locale === 'zh' ? '预计上线' : 'Estimated Arrival'}
+            {pr.publication ? (locale === 'zh' ? '发布状态' : 'Publication') : (locale === 'zh' ? '预计剩余时间' : 'Estimated time remaining')}
           </div>
 
           <div className="mt-1 text-[34px] sm:text-[40px] font-bold mono num leading-tight">
-            {eta.value}{' '}
+            {pr.lane === 'newpkg' && pr.stage === 'moderator' ? (locale === 'zh' ? '暂无预测' : 'No estimate') : eta.value}{' '}
             {eta.unit ? <span className="text-[16px] font-medium font-sans">{eta.unit}</span> : null}
           </div>
 
           <div className="mt-3 text-[12px] space-y-1" style={{ color: 'var(--muted)' }}>
-            {pr.lane === 'newpkg' && pr.stage === 'moderator' ? (
-              <>
-                <div>
-                  {locale === 'zh'
-                    ? `乐观：按近 30 日批量清理节奏（约 ${data.newPkg30dDailyRate}/天合并 + 审核分流）`
-                    : `Optimistic: 30d batch review pace (~${data.newPkg30dDailyRate}/day merged)`}
-                </div>
-                <div>
-                  {locale === 'zh'
-                    ? `保守：按近 7 日常规审核速度（近 7 日合并 ${data.mergedNewPkg7d} 个，约 ${data.newPkg7dDailyRate}/天）`
-                    : `Conservative: 7d review pace (${data.mergedNewPkg7d} merged in 7d, ~${data.newPkg7dDailyRate}/day)`}
-                </div>
-              </>
-            ) : (
-              <div>
-                {locale === 'zh'
-                  ? `参考吞吐：快车道每小时约消化 ${data.velocityPerHour} 个版本更新 PR`
-                  : `Fast-lane throughput: ~${data.velocityPerHour} PRs merged/hour`}
-              </div>
-            )}
-            <div>
-              {locale === 'zh' ? '估算可信度：' : 'Confidence: '}
-              <span className={`px-1.5 py-0.5 rounded font-medium ${confidenceLabel.cls}`}>
-                {confidenceLabel.text}
-              </span>
-            </div>
+            {pr.lane === 'newpkg' && pr.stage === 'moderator' && !pr.publication && <div>
+              {locale === 'zh' ? '新包预测正在校准，暂不提供区间。' : 'New package estimates are being calibrated.'}
+              {data.mergedNewPkg7d !== null && (locale === 'zh' ? `近 7 天合并 ${data.mergedNewPkg7d} 个。` : ` ${data.mergedNewPkg7d} merged in 7 days.`)}
+            </div>}
+            {pr.etaMinMinutes != null && !pr.publication && <div>
+              {locale === 'zh' ? '估算可信度 ' : 'Confidence '}
+              <span className={confidenceLabel.cls}>{confidenceLabel.text}</span>
+            </div>}
+            {pr.checkedAt && <div>{pr.stale ? (locale === 'zh' ? '历史快照' : 'Cached') : (locale === 'zh' ? '查询时间' : 'Checked')} · {formatRelativeAgo(pr.checkedAt, locale)}</div>}
           </div>
         </div>
       </div>
 
       {/* Actionable Guidance Banner */}
-      {pr.stage === 'blocked' ? (
+      {pr.publication && !isSynced ? (
+        <div className="mt-4 rounded-2xl p-5 tint-brand">
+          <b>{eta.full}</b>
+          {pr.publishedVersion && <span> · {locale === 'zh' ? '当前版本' : 'Current'} v{pr.publishedVersion}</span>}
+        </div>
+      ) : pr.stage === 'blocked' ? (
         <div className="mt-4 rounded-2xl p-5 space-y-3 tint-err">
           <div className="flex gap-3">
             <span className="text-[18px] shrink-0">⚠️</span>
@@ -689,11 +684,11 @@ export function PrDetailView({
         <div className="mt-4 rounded-2xl p-5 flex gap-3 tint-ok">
           <span className="text-[18px] shrink-0">🎉</span>
           <div>
-            <b>{locale === 'zh' ? '已正式上线微软全球 CDN！' : 'Published on Microsoft CDN!'}</b>
+            <b>{locale === 'zh' ? 'WinGet 目录已收录目标版本' : 'Target version listed in the WinGet catalog'}</b>
             <div className="text-[13px] mt-0.5 opacity-90">
               {locale === 'zh'
-                ? `现在任何 Windows 终端均可直接执行 winget install -e --id ${pr.packageId} 安装此版本。`
-                : `Users can now run winget install -e --id ${pr.packageId} immediately.`}
+                ? `已查到 ${pr.publishedVersion}。安装前可在本机核对版本与设备兼容性。`
+                : `Version ${pr.publishedVersion} is listed. Check availability on your device before installing.`}
             </div>
           </div>
         </div>
@@ -724,6 +719,18 @@ export function PrDetailView({
                 : 'All automated checks passed. Your PR is queued in FIFO order awaiting Moderator review.'}
             </div>
           </div>
+        </div>
+      )}
+
+      {hasValidPkgId && pr.lane !== 'removal' && (
+        <div className="mt-3 flex gap-3 flex-wrap items-center text-[13px]">
+          <SpaLink to={{ name: 'package', id: pr.packageId, target: pr.targetVersion ?? undefined, pr: pr.prNumber }}
+            className="rounded-xl tint-brand px-4 py-2 font-semibold" locale={locale} onNavigate={onNavigate}>
+            {locale === 'zh' ? '查看目录与目标版本 →' : 'Compare catalog and target →'}
+          </SpaLink>
+          <span style={{ color: 'var(--muted)' }}>
+            {locale === 'zh' ? '关注记录仅保存在此浏览器，回访首页查看变化。' : 'Follows are saved here. Return to Home to see changes.'}
+          </span>
         </div>
       )}
 
@@ -815,7 +822,7 @@ export function PrDetailView({
             <div className="text-[11px] mt-2" style={{ color: 'var(--muted)' }}>
               {effectiveBadgeScope === 'pkg'
                 ? locale === 'zh'
-                  ? '排队期自动显示实时名次，合并上架及后续每次发新版自动同步最新版本号'
+                  ? '收录前显示审核状态，收录后显示目录中的当前版本'
                   : 'Displays live queue rank now, then auto-tracks every future version release'
                 : locale === 'zh'
                   ? `仅追踪本次 PR #${pr.prNumber} 的审核与刷库进度`
@@ -941,7 +948,7 @@ export function PrDetailView({
           </div>
         </div>
 
-        {!isSynced ? (
+        {!pr.publication ? (
           <div>
             <div className="text-[12px] font-semibold mb-1.5" style={{ color: 'var(--muted)' }}>
               {locale === 'zh'

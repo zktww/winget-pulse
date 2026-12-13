@@ -1,3 +1,4 @@
+import { packParams, validPackId } from './packIds.js';
 const SYSTEM_RUNTIME_RE =
   /^(?:Microsoft\.(?:VCLibs|UI\.Xaml|NET\.Native|DirectX|WindowsAppRuntime|EdgeWebView2Runtime|Advertising|DotNet\.DesktopRuntime|VC\+\+)|ARP\\|MSIX\\)/i;
 
@@ -22,13 +23,14 @@ const VALID_PKG_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,60}\.[A-Za-z0-9][A-Za-
 
 export function parseWingetImportText(rawText: string): {
   ids: string[];
+  skippedInvalidCount: number;
   skippedSystemCount: number;
   skippedOtherManagerCount: number;
   detectedFormat: 'winget-json' | 'ubundle' | 'text';
 } {
   const trimmed = rawText.trim();
   if (!trimmed) {
-    return { ids: [], skippedSystemCount: 0, skippedOtherManagerCount: 0, detectedFormat: 'text' };
+    return { ids: [], skippedInvalidCount: 0, skippedSystemCount: 0, skippedOtherManagerCount: 0, detectedFormat: 'text' };
   }
 
   const candidates: string[] = [];
@@ -117,16 +119,18 @@ export function parseWingetImportText(rawText: string): {
 
   const seen = new Set<string>();
   const ids: string[] = [];
+  let skippedInvalidCount = 0;
   let skippedSystemCount = 0;
 
   for (const raw of candidates) {
+    if (typeof raw !== "string") { skippedInvalidCount++; continue; }
     const id = raw.trim();
     if (!id) continue;
     if (SYSTEM_RUNTIME_RE.test(id)) {
       skippedSystemCount++;
       continue;
     }
-    if (!VALID_PKG_TOKEN_RE.test(id) || FILE_EXT_RE.test(id)) continue;
+    if (!validPackId(id)) { skippedInvalidCount++; continue; }
     if (IGNORED_TOKENS.has(id.toLowerCase())) continue;
     const lower = id.toLowerCase();
     if (seen.has(lower)) continue;
@@ -135,11 +139,38 @@ export function parseWingetImportText(rawText: string): {
   }
 
   return {
-    ids: ids.slice(0, 80),
+    ids,
+    skippedInvalidCount,
     skippedSystemCount,
     skippedOtherManagerCount,
     detectedFormat
   };
+}
+
+export function generateWingetJson(
+  packages: Array<{ PackageIdentifier: string; Version?: string }>,
+  wingetVersion?: string
+): string {
+  if (!packages.length || !packages.every(pkg => validPackId(pkg.PackageIdentifier))) {
+    throw new Error('Invalid or empty WinGet package list');
+  }
+  const payload = {
+    $schema: 'https://aka.ms/winget-packages.schema.2.0.json',
+    CreationDate: new Date().toISOString(),
+    Sources: [
+      {
+        Packages: packages,
+        SourceDetails: {
+          Argument: 'https://cdn.winget.microsoft.com/cache',
+          Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe',
+          Name: 'winget',
+          Type: 'Microsoft.PreIndexed.Package'
+        }
+      }
+    ],
+    WinGetVersion: wingetVersion
+  };
+  return JSON.stringify(payload, null, 2) + '\n';
 }
 
 export type PackExportFormat = 'dsc' | 'ps1' | 'cmd' | 'json' | 'ubundle';
@@ -156,6 +187,7 @@ export function generatePackScript(
     resolvedPackages?: Array<{ id: string; name?: string | null }>;
   }
 ): { code: string; filename: string; usageHintZh: string; usageHintEn: string } {
+  if (!packageIds.every(validPackId)) throw new Error('Invalid WinGet identifier');
   const actionMode: PackActionMode = opts?.actionMode ?? 'install';
   const isUpgrade = actionMode === 'upgrade';
   const verb = isUpgrade ? 'upgrade' : 'install';
@@ -163,8 +195,8 @@ export function generatePackScript(
   const safeTitle = (opts?.packTitle ?? '').replace(/[\r\n`$"'\\;|<>]/g, '').trim().slice(0, 48);
 
   const originUrl =
-    shareUrl ||
-    `https://winget.zktww.cn/pack?ids=${encodeURIComponent(packageIds.join(','))}`;
+    shareUrl?.replace(/[\r\n]/g, '') ||
+    `https://winget.zktww.cn/pack?${packParams(packageIds)}`;
   const flagStr = silent
     ? ' --silent --accept-package-agreements --accept-source-agreements'
     : ' --accept-package-agreements --accept-source-agreements';
@@ -173,14 +205,14 @@ export function generatePackScript(
   if (format === 'dsc') {
     const resources = packageIds
       .map(
-        (id) =>
+        (id, index) =>
           `    - resource: Microsoft.WinGet.DSC/WinGetPackage\n` +
-          `      id: ${id.replace(/[^A-Za-z0-9_]/g, '_')}\n` +
+          `      id: pkg_${index}_${id.replace(/[^A-Za-z0-9_]/g, '_')}\n` +
           `      directives:\n` +
           `        description: ${isUpgrade ? 'Ensure latest (installs if missing)' : 'Install'} ${id}\n` +
           `        allowPrerelease: false\n` +
           `      settings:\n` +
-          `        id: ${id}\n` +
+          `        id: ${JSON.stringify(id)}\n` +
           `        source: winget` +
           (isUpgrade ? `\n        useLatest: true` : '')
       )
@@ -211,7 +243,7 @@ export function generatePackScript(
   }
 
   if (format === 'ps1') {
-    const items = packageIds.map((id) => `  "${id}"`).join(',\n');
+    const items = packageIds.map((id) => `  '${id}'`).join(',\n');
     const fileBase = isUpgrade ? 'winget-upgrade.ps1' : 'winget-pack.ps1';
     return {
       code:
@@ -219,10 +251,14 @@ export function generatePackScript(
         `# Generated by WinGet Pulse — Edit or share: ${originUrl}\n` +
         `$ErrorActionPreference = "Continue"\n` +
         `$packages = @(\n${items}\n)\n\n` +
+        `$failed = @()\n` +
         `foreach ($pkg in $packages) {\n` +
         `  Write-Host ">> ${verbEn} $pkg ..." -ForegroundColor Cyan\n` +
         `  winget ${verb} -e --id $pkg${flagStr}\n` +
-        `}\n`,
+        `  if ($LASTEXITCODE -ne 0) { $failed += $pkg }\n` +
+        `}\n` +
+        `Write-Host "Succeeded: $($packages.Count - $failed.Count) / $($packages.Count)"\n` +
+        `if ($failed.Count) { Write-Warning "Failed or skipped: $($failed -join ', ')" }\n`,
       filename: fileBase,
       usageHintZh: `运行方式: 在 PowerShell 终端粘贴执行或保存为 ${fileBase}`,
       usageHintEn: `Run in PowerShell terminal or save as ${fileBase}`
@@ -230,24 +266,8 @@ export function generatePackScript(
   }
 
   if (format === 'json') {
-    const payload = {
-      $schema: 'https://aka.ms/winget-packages.schema.2.0.json',
-      CreationDate: new Date().toISOString(),
-      Sources: [
-        {
-          Packages: packageIds.map((id) => ({ PackageIdentifier: id })),
-          SourceDetails: {
-            Argument: 'https://cdn.winget.microsoft.com/cache',
-            Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe',
-            Name: 'winget',
-            Type: 'Microsoft.PreIndexed.Package'
-          }
-        }
-      ],
-      WinGetVersion: '1.9.25200'
-    };
     return {
-      code: `${JSON.stringify(payload, null, 2)}\n`,
+      code: generateWingetJson(packageIds.map(id => ({ PackageIdentifier: id })), '1.9.25200'),
       filename: 'winget-packages.json',
       usageHintZh: isUpgrade
         ? '提示: winget import 遇到未装软件也会安装 · 运行: winget import -i winget-packages.json --ignore-unavailable --accept-package-agreements --accept-source-agreements'
@@ -304,11 +324,11 @@ export function generatePackScript(
   const batFile = isUpgrade ? 'winget-upgrade.bat' : 'winget-pack.bat';
   return {
     code:
-      `@echo off\r\n` +
-      (safeTitle ? `REM Pack: ${safeTitle}\r\n` : '') +
-      `REM Generated by WinGet Pulse - ${originUrl}\r\n` +
-      packageIds.map((id) => `winget ${verb} -e --id ${id}${flagStr}`).join('\r\n') +
-      `\r\necho Done!\r\npause\r\n`,
+      `@echo off\r\nsetlocal DisableDelayedExpansion\r\nchcp 65001 >nul\r\nset /a failed=0\r\n` +
+      packageIds.map((id) =>
+        `winget ${verb} -e --id "${id}"${flagStr}\r\nif not "%ERRORLEVEL%"=="0" (set /a failed+=1 & echo Failed: "${id}")`
+      ).join('\r\n') +
+      `\r\necho Finished ${packageIds.length} tasks, failed or skipped: %failed%\r\npause\r\n`,
     filename: batFile,
     usageHintZh: `运行方式: 保存为 ${batFile} 后双击运行`,
     usageHintEn: `Save as ${batFile} and double-click to execute`

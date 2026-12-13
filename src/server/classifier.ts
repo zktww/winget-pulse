@@ -135,7 +135,7 @@ export function classifyPrLabels(
   const set = new Set(labels);
 
   let lane: PrLane = inferredLane;
-  if (set.has('New-Package') || /^new\s+package:/i.test(title)) {
+  if (set.has('New-Package') || (!set.has('New-Manifest') && /^new\s+package:/i.test(title))) {
     lane = 'newpkg';
   } else if (
     set.has('Remove-Package') ||
@@ -143,7 +143,7 @@ export function classifyPrLabels(
     /^(?:remove|delete|revert|automatic deletion)/i.test(title)
   ) {
     lane = 'removal';
-  } else if (set.has('New-Manifest') && lane !== 'newpkg') {
+  } else if (set.has('New-Manifest')) {
     lane = 'update';
   }
 

@@ -20,6 +20,7 @@ export function InflightStatusPill({
     );
   }
 
+  if (pr.publication) return <span className="text-[12px]">{formatEtaRange(pr, locale).full}</span>;
   if (pr.stage === 'publishing') {
     return (
       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 tint-ok">
@@ -61,7 +62,7 @@ export function InflightStatusPill({
 
   if (pr.lane === 'newpkg') {
     const rankStr = pr.queueRank
-      ? `#${pr.queueRank.toLocaleString('en-US')}`
+      ? `${pr.rankSource === 'estimated' ? '≈' : ''}#${pr.queueRank.toLocaleString('en-US')}`
       : locale === 'zh'
         ? '排队中'
         : 'Queued';
@@ -73,7 +74,7 @@ export function InflightStatusPill({
     );
   }
 
-  const rankStr = pr.queueRank ? `#${pr.queueRank}` : '';
+  const rankStr = pr.queueRank ? `${pr.rankSource === 'estimated' ? '≈' : ''}#${pr.queueRank}` : '';
   return (
     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 tint-brand mono">
       <span>⚡</span>
@@ -86,6 +87,7 @@ export function InflightStatusPill({
 }
 
 export function QueueRowBadge({ pr, locale }: { pr: InflightPrItem; locale: Locale }) {
+  if (pr.publication) return <span className="text-[12px]">{formatEtaRange(pr, locale).full}</span>;
   if (pr.stage === 'publishing') {
     return (
       <span className="mono text-[12px] px-2.5 py-0.5 rounded-full w-24 text-center shrink-0 font-medium tint-ok">
@@ -108,14 +110,14 @@ export function QueueRowBadge({ pr, locale }: { pr: InflightPrItem; locale: Loca
     );
   }
   if (pr.lane === 'newpkg') {
-    const r = pr.queueRank ? `#${pr.queueRank.toLocaleString('en-US')}` : '#—';
+    const r = pr.queueRank ? `${pr.rankSource === 'estimated' ? '≈' : ''}#${pr.queueRank.toLocaleString('en-US')}` : '#—';
     return (
       <span className="mono text-[12px] px-2 py-0.5 rounded-full w-24 text-center shrink-0 font-medium tint-warn truncate">
         🌱 {r}
       </span>
     );
   }
-  const r = pr.queueRank ? `#${pr.queueRank}` : '#—';
+  const r = pr.queueRank ? `${pr.rankSource === 'estimated' ? '≈' : ''}#${pr.queueRank}` : '#—';
   return (
     <span className="mono text-[12px] px-2.5 py-0.5 rounded-full w-24 text-center shrink-0 font-medium tint-brand">
       ⚡ {r}

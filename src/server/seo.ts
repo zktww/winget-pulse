@@ -1,3 +1,8 @@
+import { releaseFocus, releaseLabel, selectRelease } from '../shared/release.js';
+import { installCommand, queryVersionsCommand } from '../shared/wingetCommand.js';
+import { publicationLabel } from '../shared/publication.js';
+import { UpstreamUnavailable } from './github/client.js';
+import { packParams, readPackIds } from '../shared/packIds.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -142,7 +147,7 @@ function getHtmlShell(): string {
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- WP_SEO_HEAD_START -->
-    <title>WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度</title>
+    <title>WinGet Pulse — 选对 Windows 软件，跟踪版本收录</title>
     <!-- WP_SEO_HEAD_END -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-light-192.png" media="(prefers-color-scheme: light)" />
@@ -191,7 +196,7 @@ function buildFaqSchema(isEn: boolean) {
             name: 'How long does a microsoft/winget-pkgs PR take to merge?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: 'Version updates to existing packages (New-Manifest fast lane) typically merge within 1 to 2 hours once automated Azure validation passes. First-time new software submissions (New-Package slow lane) require manual moderator audit and currently take approximately 9 to 27 days depending on FIFO queue position.'
+              text: 'Review time depends on the lane. See the recent median merge times on the homepage. New-package predictions are being calibrated.'
             }
           },
           {
@@ -199,7 +204,7 @@ function buildFaqSchema(isEn: boolean) {
             name: 'How do I check my exact WinGet PR queue rank and ETA?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: 'Open https://winget.zktww.cn/pr/<PR_NUMBER> (for example https://winget.zktww.cn/pr/482214) to see your real-time FIFO lane position, optimistic/conservative ETA window based on 7-day and 30-day review velocities, and actionable fix commands if blocked.'
+              text: 'Open https://winget.zktww.cn/pr/<PR_NUMBER> (for example https://winget.zktww.cn/pr/482214) to see your queue progress, rank source, and actionable fix commands if blocked.'
             }
           },
           {
@@ -217,7 +222,7 @@ function buildFaqSchema(isEn: boolean) {
             name: '提交到 microsoft/winget-pkgs 的 PR 一般需要多久合并上线？',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: '已收录软件的版本更新（New-Manifest 快车道）在通过 Azure 自动校验后，中位审核耗时仅需约 1～2 小时；首次提交的新软件包（New-Package 慢车道）需人工安全复核，当前按先进先出（FIFO）排队通常需要约 9～27 天。'
+              text: '审核耗时随车道和队列变化。首页展示近期已合并样本的中位耗时，新包预测校准期间仅提供排队进度。'
             }
           },
           {
@@ -225,7 +230,7 @@ function buildFaqSchema(isEn: boolean) {
             name: '如何查询我的 WinGet PR 当前排第几名以及是否需要修改？',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: '访问 https://winget.zktww.cn/pr/<PR编号>（如 /pr/482214），即可查看实时同轨排队名次、基于近 7 日与 30 日吞吐速度推算的上线时间区间，以及哈希不匹配或 404 异常的一键修复命令。'
+              text: '访问 https://winget.zktww.cn/pr/<PR编号>（如 /pr/482214），即可查看同轨排队名次及数据来源，以及哈希不匹配或 404 异常的一键修复命令。'
             }
           },
           {
@@ -248,11 +253,11 @@ export async function renderSeoHtml(
   const isEn = searchParams.get('lang')?.toLowerCase() === 'en';
 
   let title = isEn
-    ? 'WinGet Pulse — Find Windows Software & Track WinGet PR Queue ETA'
-    : 'WinGet Pulse — 找 Windows 软件，看 WinGet 审核进度';
+    ? 'WinGet Pulse — Find Windows apps and track WinGet releases'
+    : 'WinGet Pulse — 选对 Windows 软件，跟踪版本收录';
   let description = isEn
-    ? 'Explore 16,600+ official Windows Package Manager (winget) apps, generate shareable .winget DSC setup scripts, and track live microsoft/winget-pkgs PR queue ranks & ETAs.'
-    : 'WinGet 软件库 + PR 审核进度一站看清：检索 16,600+ 官方软件、导出 .winget 批量装机单、实时查询 microsoft/winget-pkgs 排队位次与上线时间。';
+    ? 'Compare software versions, copy precise WinGet commands, follow a release from review to publication and prepare a setup pack for your next PC.'
+    : '查清 WinGet 当前收录的版本，复制安装命令，跟踪新版从审核到收录的进度，也能为新电脑准备装机清单。';
   let canonical = `${SITE_ORIGIN}${cleanPath}`;
   let ogImage = `${SITE_ORIGIN}/og-banner.png`;
   let ssrBodyHtml = '';
@@ -310,8 +315,8 @@ export async function renderSeoHtml(
           </div>
           <h1 class="text-[32px] sm:text-[46px] font-bold leading-[1.14] tracking-[-0.03em]">${
             isEn
-              ? `Find Windows Apps. Track <span style="color:var(--brand)">WinGet</span> Reviews.`
-              : `找 Windows 软件，看 <span style="color:var(--brand)">WinGet</span> 审核进度。`
+              ? `Find Windows apps. Track <span style="color:var(--brand)">WinGet</span> releases.`
+              : `选对 Windows 软件，跟踪<span style="color:var(--brand)">版本收录</span>。`
           }</h1>
           <p class="mt-3.5 sm:mt-4 text-[14px] sm:text-[15px] max-w-xl mx-auto" style="color:var(--muted)">${escHtml(description)}</p>
           <div class="mt-7 sm:mt-8 w-full flex items-center gap-3 h-13 sm:h-14 px-4 sm:px-5 rounded-2xl text-left text-[14px] sm:text-[15px]" style="background:var(--s0);border:1.5px solid var(--line)">
@@ -343,8 +348,9 @@ export async function renderSeoHtml(
   } else if (cleanPath.startsWith('/p/')) {
     activeNav = 'packages';
     const pkgId = decodeURIComponent(cleanPath.slice(3)).replace(/\/+$/, '');
+    const focus = releaseFocus(searchParams);
     const target = isValidWinGetPackageId(pkgId)
-      ? await getPackageBadgeTarget(pkgId)
+      ? await getPackageBadgeTarget(pkgId, focus.pr)
       : { pkg: null, inflightPr: null };
     const pkg = target.pkg;
     const inflightPr = target.inflightPr;
@@ -376,12 +382,18 @@ export async function renderSeoHtml(
                   ? 'Windows Desktop Software'
                   : '桌面精选软件';
 
-      title = isEn
-        ? `${pkg.name} (${pkg.id}) ${ver} — WinGet Install Command & Direct Download | WinGet Pulse`
-        : `${pkg.name} (${pkg.id}) ${ver} — WinGet 安装命令与官方直链下载 | WinGet Pulse`;
+      const release = selectRelease({
+        package: pkg, linkedPr: inflightPr ?? undefined, inflightPrs: [], recentMergedPrs: []
+      }, focus);
+      const releaseText = release.target
+        ? ` · ${isEn ? 'Target' : '目标'} ${release.target} · ${releaseLabel(release.state, isEn ? 'en' : 'zh')}` : '';
+      const install = installCommand(pkg.id, pkg.latestVersion);
+      const check = queryVersionsCommand(pkg.id) ?? pkg.id;
+      const upgrade = installCommand(pkg.id, pkg.latestVersion, {upgrade:true});
+      title = `${pkg.name} (${pkg.id}) ${ver}${releaseText} — WinGet Pulse`;
       description = isEn
-        ? `Install ${pkg.name} (${ver} by ${pkg.publisher}) on Windows via "winget install -e --id ${pkg.id}". View silent/user-scope flags, historical versions, verified direct installer SHA256, and .winget DSC config.`
-        : `一键复制 winget install -e --id ${pkg.id} 安装 ${pkg.name}（发行商 ${pkg.publisher} · 最新正式版 ${ver}），支持静默安装、历史旧版回滚、官方原版安装包直链下载与 SHA256 校验。`;
+        ? `WinGet catalog · ${pkg.name} ${ver} by ${pkg.publisher}${releaseText}. Compare releases, check local availability, and copy commands.`
+        : `WinGet 目录 · ${pkg.name} ${ver}（${pkg.publisher}）${releaseText}。核对本机源中的可用版本，查看历史清单和安装参数。`;
 
       graphNodes.push(
         {
@@ -392,7 +404,6 @@ export async function renderSeoHtml(
           softwareVersion: pkg.latestVersion ?? undefined,
           applicationCategory: toSchemaAppCategory(pkg.category),
           keywords: pkg.tags.length > 0 ? pkg.tags.join(', ') : undefined,
-          offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
           author: { '@type': 'Organization', name: pkg.publisher },
           url: canonical
         },
@@ -439,7 +450,7 @@ export async function renderSeoHtml(
           <p class="mt-3 text-[14px] max-w-2xl leading-relaxed">${escHtml(description)}</p>
         </div>
         <div class="rounded-2xl px-4 py-3.5 mono text-[13px]" style="background:#051026;color:#F1F5F9">
-          <code>winget install -e --id ${escHtml(pkg.id)}</code>
+          <code>${escHtml(install ?? check)}</code>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div class="rounded-2xl p-4" style="background:var(--s1)">
@@ -447,7 +458,7 @@ export async function renderSeoHtml(
             <a href="/packages?publisher=${encodeURIComponent(pkg.publisher)}${isEn ? '&amp;lang=en' : ''}" class="mt-1 font-semibold text-[14px] block truncate" style="color:var(--brand)">${escHtml(pkg.publisher)}</a>
           </div>
           <div class="rounded-2xl p-4" style="background:var(--s1)">
-            <div class="text-[11px]" style="color:var(--muted)">${isEn ? 'Published Version' : '线上正式版本'}</div>
+            <div class="text-[11px]" style="color:var(--muted)">${isEn ? 'Catalog version' : '目录版本'}</div>
             <div class="mt-1 font-semibold mono text-[14px] truncate">${escHtml(ver)}</div>
           </div>
           <div class="rounded-2xl p-4" style="background:var(--s1)">
@@ -460,26 +471,24 @@ export async function renderSeoHtml(
           </div>
         </div>
         <section class="rounded-2xl p-5 space-y-2.5" style="background:var(--s1)">
-          <h2 class="text-[14px] font-bold">${isEn ? `Common WinGet CLI Commands for ${pkg.name}` : `${pkg.name} 常用 WinGet 命令行安装与升级参数`}</h2>
+          <h2 class="text-[14px] font-bold">${isEn ? 'Check local availability' : '本机核对'}</h2>
           <div class="space-y-1.5 text-[12.5px] mono">
-            <div><span style="color:var(--muted)">${isEn ? 'Standard install:' : '标准精确安装：'}</span> <code>winget install -e --id ${escHtml(pkg.id)}</code></div>
-            <div><span style="color:var(--muted)">${isEn ? 'Unattended silent:' : '静默无人值守：'}</span> <code>winget install -e --id ${escHtml(pkg.id)} --silent --accept-package-agreements --accept-source-agreements</code></div>
-            <div><span style="color:var(--muted)">${isEn ? 'User scope (no UAC):' : '当前用户免提权：'}</span> <code>winget install -e --id ${escHtml(pkg.id)} --scope user</code></div>
-            <div><span style="color:var(--muted)">${isEn ? 'Upgrade existing:' : '升级已装版本：'}</span> <code>winget upgrade -e --id ${escHtml(pkg.id)}</code></div>
-            <div><span style="color:var(--muted)">${isEn ? 'Add to setup pack:' : '加入批量装机单：'}</span> <a href="/pack?ids=${encodeURIComponent(pkg.id)}${isEn ? '&amp;lang=en' : ''}" style="color:var(--brand)">/pack?ids=${escHtml(pkg.id)}</a></div>
+            <div><code>${escHtml(check)}</code></div>
+            ${upgrade ? `<div>${isEn ? 'Upgrade' : '升级已装版本'} · <code>${escHtml(upgrade)}</code></div>` : ''}
+            <div><span style="color:var(--muted)">${isEn ? 'Add to setup pack:' : '加入批量装机单：'}</span> <a href="/pack?${escHtml(packParams([pkg.id]).toString())}${isEn ? '&amp;lang=en' : ''}" style="color:var(--brand)">/pack?ids=${escHtml(pkg.id)}</a></div>
           </div>
         </section>
         ${cmdTagsHtml ? `<div class="flex flex-wrap items-center gap-1.5">${cmdTagsHtml}</div>` : ''}
         ${relCards ? `<section class="pt-2"><h2 class="text-[15px] font-bold mb-3">${isEn ? `More Packages Related to ${pkg.name}` : `与 ${pkg.name} 相关的热门 Windows 软件`}</h2><div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">${relCards}</div></section>` : ''}
       </div>`;
     } else if (inflightPr) {
-      const eta = formatEtaRangeZh(inflightPr);
-      title = isEn
-        ? `${inflightPr.packageId} (Pending Review PR #${inflightPr.prNumber}) | WinGet Pulse`
-        : `${inflightPr.packageId}（新包待收录 PR #${inflightPr.prNumber}）| WinGet Pulse`;
+      const state = inflightPr.publication
+        ? publicationLabel(inflightPr.publication, isEn ? 'en' : 'zh')
+        : (isEn ? 'In review' : '审核中');
+      title = `${inflightPr.packageId} · ${state} · PR #${inflightPr.prNumber} | WinGet Pulse`;
       description = isEn
-        ? `${inflightPr.packageId} is currently queued in microsoft/winget-pkgs (PR #${inflightPr.prNumber} by @${inflightPr.author}, estimated merge window: ${eta}).`
-        : `${inflightPr.packageId} 正在 microsoft/winget-pkgs 排队审核中（PR #${inflightPr.prNumber} · 提交者 @${inflightPr.author} · 预计 ${eta}）。`;
+        ? `${inflightPr.packageId} is not listed in this catalog snapshot. PR #${inflightPr.prNumber} · ${state}.`
+        : `本次目录快照尚未收录 ${inflightPr.packageId}。PR #${inflightPr.prNumber} · ${state}。`;
       ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-4">
         <h1 class="text-[26px] sm:text-[30px] font-bold mono">${escHtml(inflightPr.packageId)}</h1>
         <p class="text-[14px]" style="color:var(--muted)">${escHtml(description)}</p>
@@ -523,6 +532,7 @@ export async function renderSeoHtml(
       </div>`;
     } else {
       const diagOrTimeout = await withTimeout(getPrDiagnosis(prNum), 2400, SEO_TIMEOUT);
+      if (diagOrTimeout === SEO_TIMEOUT) throw new UpstreamUnavailable();
       if (diagOrTimeout === null) {
         status = 404;
         robotsMeta = '<meta name="robots" content="noindex, follow" />';
@@ -537,32 +547,29 @@ export async function renderSeoHtml(
           <p class="text-[14px]" style="color:var(--muted)">${escHtml(description)}</p>
           <p><a href="/queue${langSuffix}" style="color:var(--brand)">${isEn ? 'Browse Live PR Queue →' : '查看实时审核队列雷达 →'}</a></p>
         </div>`;
-      } else if (diagOrTimeout !== SEO_TIMEOUT) {
+      } else {
         const pr = diagOrTimeout.pr;
         const hasValidPrPkg = isValidWinGetPackageId(pr.packageId);
         const displayPkgLabel = hasValidPrPkg ? pr.packageId : pr.title;
-        const eta = formatEtaRangeZh(pr);
-        const rankPart =
-          pr.queueRank && pr.laneTotal
-            ? `#${pr.queueRank.toLocaleString('en-US')}/${pr.laneTotal.toLocaleString('en-US')}`
-            : pr.mergedAt
-              ? isEn
-                ? 'Merged'
-                : '已合并'
-              : pr.stage === 'blocked'
-                ? isEn
-                  ? 'Needs Fix'
-                  : '需作者处理'
-                : isEn
-                  ? 'Validating'
-                  : '自动验证中';
-
-        title = isEn
-          ? `PR #${pr.prNumber} ${displayPkgLabel} ${hasValidPrPkg ? (pr.targetVersion ?? '') : ''} · Queue ${rankPart} | WinGet Pulse`
-          : `#${pr.prNumber} ${displayPkgLabel} ${hasValidPrPkg ? (pr.targetVersion ?? '') : ''} · 排队 ${rankPart} | WinGet Pulse`;
+        const language = isEn ? 'en' : 'zh';
+        const stages = {
+          blocked: isEn ? 'Needs attention' : '需要处理',
+          validating: isEn ? 'Validating' : '自动验证中',
+          moderator: isEn ? 'Queued' : '等待审核',
+          publishing: isEn ? 'Approved' : '审核通过'
+        };
+        const rankPart = pr.publication ? publicationLabel(pr.publication, language)
+          : pr.queueRank && pr.laneTotal
+            ? `${pr.rankSource === 'estimated' ? '≈' : ''}#${pr.queueRank.toLocaleString('en-US')}/${pr.laneTotal.toLocaleString('en-US')}`
+            : stages[pr.stage];
+        const eta = pr.publication ? publicationLabel(pr.publication, language)
+          : pr.etaMinMinutes == null ? (isEn ? 'Unavailable' : '暂无预测')
+          : isEn ? `${pr.etaMinMinutes}–${pr.etaMaxMinutes} min` : formatEtaRangeZh(pr);
+        const target = `${displayPkgLabel} ${hasValidPrPkg ? (pr.targetVersion ?? '') : ''}`.trim();
+        title = `${isEn ? 'PR ' : ''}#${pr.prNumber} ${target} · ${rankPart} | WinGet Pulse`;
         description = isEn
-          ? `Live microsoft/winget-pkgs PR #${pr.prNumber} (${displayPkgLabel} by @${pr.author}): ${pr.lane === 'newpkg' ? 'New-Package lane' : 'Update fast lane'} rank ${rankPart}, estimated merge window ${eta}.`
-          : `${pr.lane === 'newpkg' ? '新包慢车道' : '版本更新快车道'} 排队 ${rankPart}，预计上线：${eta}。提交者 @${pr.author}，实时追踪 microsoft/winget-pkgs 审核流水线。`;
+          ? `Review status for ${target} by @${pr.author} in microsoft/winget-pkgs · ${rankPart}.`
+          : `${target} · ${rankPart}。查看 @${pr.author} 提交的 microsoft/winget-pkgs PR #${pr.prNumber} 审核详情。`;
 
         graphNodes.push({
           '@type': 'BreadcrumbList',
@@ -595,31 +602,11 @@ export async function renderSeoHtml(
               <div class="text-[28px] font-bold mono num mt-1">${escHtml(rankPart)}</div>
             </div>
             <div class="rounded-3xl p-5 sm:p-6" style="background:var(--s1)">
-              <div class="text-[12px]" style="color:var(--muted)">${isEn ? 'Estimated Merge Window' : '预计合并上线窗口'}</div>
+              <div class="text-[12px]" style="color:var(--muted)">${pr.publication ? (isEn ? 'Publication' : '发布状态') : (isEn ? 'Estimated wait' : '预计剩余时间')}</div>
               <div class="text-[24px] font-bold mono num mt-1">${escHtml(eta)}</div>
             </div>
           </div>
           <div class="h-28 w-full rounded-3xl skeleton"></div>
-        </div>`;
-      } else {
-        title = isEn
-          ? `PR #${prNum} Queue Position & Merge ETA | WinGet Pulse`
-          : `PR #${prNum} 审核排队进度与预计上线时间 | WinGet Pulse`;
-        description = isEn
-          ? `Check real-time FIFO lane position, optimistic/conservative merge ETA, and validation diagnostics for microsoft/winget-pkgs PR #${prNum}.`
-          : `实时查询 microsoft/winget-pkgs PR #${prNum} 的同轨 FIFO 排名、乐观/保守预计上线区间与自救修复指引。`;
-        ssrBodyHtml = `<div class="max-w-4xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-5">
-          <nav aria-label="Breadcrumb" class="text-[12px] flex items-center gap-1.5" style="color:var(--muted)">
-            <a href="/${langSuffix}">${isEn ? 'Home' : '首页'}</a> <span>/</span>
-            <a href="/queue${langSuffix}">${isEn ? 'Queue Radar' : '队列雷达'}</a> <span>/</span>
-            <span class="mono">#${prNum}</span>
-          </nav>
-          <h1 class="text-[24px] sm:text-[28px] font-bold mono">PR #${prNum}</h1>
-          <div class="grid sm:grid-cols-2 gap-4">
-            <div class="h-28 rounded-3xl skeleton"></div>
-            <div class="h-28 rounded-3xl skeleton"></div>
-          </div>
-          <div class="h-32 w-full rounded-3xl skeleton"></div>
         </div>`;
       }
     }
@@ -639,6 +626,7 @@ export async function renderSeoHtml(
       ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10"><h1 class="text-[24px] font-bold">${escHtml(title)}</h1></div>`;
     } else {
       const profileOrTimeout = await withTimeout(getAuthorProfile(user), 2200, SEO_TIMEOUT);
+      if (profileOrTimeout === SEO_TIMEOUT) throw new UpstreamUnavailable();
       title = isEn
         ? `@${user} — WinGet PR Portfolio & Queue Status | WinGet Pulse`
         : `@${user} 的 WinGet PR 贡献合集 | WinGet Pulse`;
@@ -647,7 +635,6 @@ export async function renderSeoHtml(
         : `一页查看 GitHub 贡献者 @${user} 在 microsoft/winget-pkgs 的全部在途 PR 排队进度与已合并版本记录。`;
 
       if (
-        profileOrTimeout !== SEO_TIMEOUT &&
         profileOrTimeout.totalOpenCount === 0 &&
         profileOrTimeout.totalMergedCount === 0
       ) {
@@ -663,7 +650,7 @@ export async function renderSeoHtml(
       });
 
       const openListHtml =
-        profileOrTimeout !== SEO_TIMEOUT && profileOrTimeout.openPrs.length > 0
+         profileOrTimeout.openPrs.length > 0
           ? `<section class="space-y-2"><h2 class="text-[15px] font-semibold">${escHtml(isEn ? `Open In-Flight PRs (${profileOrTimeout.totalOpenCount})` : `当前在审 PR (${profileOrTimeout.totalOpenCount})`)}</h2><div class="grid gap-2">${profileOrTimeout.openPrs
               .slice(0, 12)
               .map(
@@ -674,7 +661,7 @@ export async function renderSeoHtml(
           : '';
 
       const mergedListHtml =
-        profileOrTimeout !== SEO_TIMEOUT && profileOrTimeout.recentMergedPrs.length > 0
+         profileOrTimeout.recentMergedPrs.length > 0
           ? `<section class="space-y-2"><h2 class="text-[15px] font-semibold">${escHtml(isEn ? `Recently Merged PRs (${profileOrTimeout.totalMergedCount})` : `最近已合并 PR (${profileOrTimeout.totalMergedCount})`)}</h2><div class="grid gap-2">${profileOrTimeout.recentMergedPrs
               .slice(0, 12)
               .map((m) => {
@@ -705,7 +692,7 @@ export async function renderSeoHtml(
       ? 'Queue Radar — Live microsoft/winget-pkgs PR Pipeline & Backlog Telemetry | WinGet Pulse'
       : '队列雷达 — microsoft/winget-pkgs 实时审核分布与吞吐趋势 | WinGet Pulse';
     description = isEn
-      ? 'Real-time breakdown of 6,400+ open PRs in microsoft/winget-pkgs: fast-lane updates vs. New-Package backlog, 7-day throughput chart, and full-repo FIFO search.'
+      ? 'Real-time breakdown of open PRs in microsoft/winget-pkgs: fast-lane updates vs. New-Package backlog, 7-day throughput chart, and full-repo FIFO search.'
       : '实时透视全部在审 WinGet PR 的快慢车道分布、近 7 日合并 vs 新提交净积压趋势与全仓搜索分页明细。';
     graphNodes.push(
       buildFaqSchema(isEn),
@@ -791,11 +778,8 @@ export async function renderSeoHtml(
     </div>`;
   } else if (cleanPath === '/pack') {
     activeNav = 'pack';
-    const rawIds = searchParams.get('ids') ?? '';
-    let ids = rawIds
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const { ids: rawIds } = readPackIds(searchParams);
+    let ids = rawIds;
     const matchedPreset = findPresetPackByKey(searchParams.get('preset'));
     if (ids.length === 0 && matchedPreset) {
       ids = [...matchedPreset.ids];
@@ -816,22 +800,22 @@ export async function renderSeoHtml(
         : isEn
           ? `${actionLabelEn} (${ids.length} Apps) — .winget DSC, UniGetUI & PowerShell | WinGet Pulse`
           : `Windows ${actionLabelZh} (${ids.length} 款软件) | WinGet Pulse`;
-      description = matchedPreset && !rawIds
+      description = matchedPreset && rawIds.length === 0
         ? isEn
           ? `${matchedPreset.descEn} Includes ${matchedPreset.summary}. Run via PowerShell irm | iex, .winget DSC, winget import JSON, or UniGetUI .ubundle.`
           : `${matchedPreset.descZh} 包含 ${matchedPreset.summary} 等 ${ids.length} 款软件，支持一行 PowerShell 直装、官方 .winget DSC、winget import JSON 与 UniGetUI (.ubundle) 导出。`
         : isEn
           ? `Shareable Windows ${isUpgradePack ? 'upgrade' : 'install'} pack${customPackTitle ? ` "${customPackTitle}"` : ''} with ${sample}${ids.length > 4 ? ' and more' : ''}. ${isUpgradePack ? 'Upgrade installed apps via PowerShell (winget upgrade) or irm | iex.' : 'Run via irm | iex, .winget DSC, or UniGetUI .ubundle.'}`
           : `${customPackTitle ? `「${customPackTitle}」：` : ''}包含 ${sample}${ids.length > 4 ? ' 等' : ''} 共 ${ids.length} 款软件的${actionLabelZh}，${isUpgradePack ? '支持 PowerShell (.ps1) / BAT 仅升级已装软件（winget upgrade）及一行命令执行。' : '支持一行 PowerShell 直装、.winget DSC 与 UniGetUI (.ubundle) 导出。'}`;
-      if (matchedPreset && !rawIds && !isUpgradePack) {
+      if (matchedPreset && rawIds.length === 0 && !isUpgradePack) {
         canonical = `${SITE_ORIGIN}/pack?preset=${encodeURIComponent(matchedPreset.key)}`;
       } else {
-        const canonSp = new URLSearchParams({ ids: ids.join(',') });
+        const canonSp = packParams(ids);
         if (customPackTitle) canonSp.set('title', customPackTitle);
         if (isUpgradePack) canonSp.set('mode', 'upgrade');
         canonical = `${SITE_ORIGIN}/pack?${canonSp.toString()}`;
       }
-      const ogSp = new URLSearchParams({ ids: ids.join(',') });
+      const ogSp = packParams(ids);
       if (customPackTitle) ogSp.set('title', customPackTitle);
       if (isUpgradePack) ogSp.set('mode', 'upgrade');
       ogImage = `${SITE_ORIGIN}/og/pack.png?${ogSp.toString()}`;
@@ -998,11 +982,13 @@ export async function renderRouteMarkdown(
   if (cleanPath.startsWith('/p/')) {
     const pkgId = decodeURIComponent(cleanPath.slice(3));
     const fastPkg = await getPackageSummaryFast(pkgId);
-    const detail = await withTimeout(getPackageDetail(pkgId), 3500, null);
+    const detail = await withTimeout(getPackageDetail(pkgId, releaseFocus(searchParams).pr), 3500, undefined);
+    if (detail === undefined && !fastPkg) throw new UpstreamUnavailable();
     const p = detail?.package ?? fastPkg;
     if (!p) {
       return `# ${pkgId}\n\nPackage not found in published WinGet catalog or active PR queue.\n`;
     }
+    const command = (p.latestVersion && installCommand(p.id, p.latestVersion)) || queryVersionsCommand(p.id);
     const m = detail?.manifest ?? null;
     const inflightPrs = detail?.inflightPrs ?? (p.inflight ? [p.inflight] : []);
     const recentMergedPrs = detail?.recentMergedPrs ?? [];
@@ -1011,7 +997,7 @@ export async function renderRouteMarkdown(
       `# ${p.name} (\`${p.id}\`)`,
       '',
       `- **Publisher**: ${p.publisher}`,
-      `- **Latest Published Version**: ${p.latestVersion ? `v${p.latestVersion}` : 'Unlisted (Pending Review)'}`,
+      `- **Latest Published Version**: ${p.latestVersion ? `v${p.latestVersion}` : 'Not in this catalog snapshot'}`,
       p.moniker ? `- **Moniker**: \`${p.moniker}\`` : '',
       p.commands.length > 0 ? `- **CLI Commands**: ${p.commands.map((c) => `\`${c}\``).join(', ')}` : '',
       m?.license ? `- **License**: ${m.license}` : '',
@@ -1026,10 +1012,10 @@ export async function renderRouteMarkdown(
       `- **README Version Badge**: \`[![WinGet](${SITE_ORIGIN}/badge/pkg/${encodeURIComponent(p.id)}.svg)](${SITE_ORIGIN}/p/${encodeURIComponent(p.id)})\``,
       '',
       m?.shortDescription ? `> ${m.shortDescription}\n` : '',
-      '## Install via WinGet',
+      command?.startsWith('winget install') ? '## Install via WinGet' : '## Check availability',
       '',
       '```powershell',
-      `winget install -e --id ${p.id}`,
+      command ?? 'Verify the package ID manually',
       '```',
       '',
       inflightPrs.length > 0
@@ -1059,8 +1045,9 @@ export async function renderRouteMarkdown(
     const prNum = Number(cleanPath.slice(4).replace(/[^0-9]/g, ''));
     const diag =
       Number.isInteger(prNum) && prNum > 0
-        ? await withTimeout(getPrDiagnosis(prNum), 3000, null)
+        ? await withTimeout(getPrDiagnosis(prNum), 3000, undefined)
         : null;
+    if (diag === undefined) throw new UpstreamUnavailable();
     if (!diag) {
       return `# PR #${prNum}\n\nPull Request #${prNum} was not found in microsoft/winget-pkgs.\n`;
     }
@@ -1093,10 +1080,7 @@ export async function renderRouteMarkdown(
 
   if (cleanPath === '/pack') {
     const matchedPreset = findPresetPackByKey(searchParams.get('preset'));
-    const rawIds = (searchParams.get('ids') ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const { ids: rawIds } = readPackIds(searchParams);
     const ids = rawIds.length > 0 ? rawIds : (matchedPreset?.ids ?? []);
     if (ids.length > 0) {
       const heading = matchedPreset
@@ -1117,24 +1101,22 @@ export async function renderRouteMarkdown(
 
 export async function renderLlmsTxt(): Promise<string> {
   const ov = await withTimeout(getOverviewData(), 2500, null);
-  const totalPkgs = ov?.cdnMeta.totalPackages ?? 16630;
-  const totalOpen = ov?.funnel.totalOpen ?? 6400;
-  const updateMod = ov?.funnel.moderatorUpdate ?? 25;
-  const newPkgMod = ov?.funnel.moderatorNewPkg ?? 4950;
-  const updateHrs = ov ? (ov.velocity.p50UpdateMinutes / 60).toFixed(1) : '1.2';
-  const newDays = ov
-    ? `${ov.velocity.newPkgEtaMinDays}–${ov.velocity.newPkgEtaMaxDays}`
-    : '9–27';
+  const totalPkgs = ov?.cdnMeta.totalPackages ?? (await getSitemapShardMeta()).totalPackages;
+  const totalOpen = ov?.funnel.totalOpen.toLocaleString('en-US') ?? 'unavailable';
+  const updateMod = ov?.funnel.moderatorUpdate ?? 'unavailable';
+  const newPkgMod = ov?.funnel.moderatorNewPkg.toLocaleString('en-US') ?? 'unavailable';
+  const updateHrs = ov?.velocity.p50UpdateMinutes == null ? 'unknown' : (ov.velocity.p50UpdateMinutes / 60).toFixed(1);
+  const newDays = ov?.velocity.p50NewPkgMinutes == null ? 'unknown' : (ov.velocity.p50NewPkgMinutes / 1440).toFixed(1);
 
   return `# WinGet Pulse
 
 > WinGet Pulse (${SITE_ORIGIN}) is a real-time Windows Package Manager (winget) catalog explorer, declarative \`.winget\` DSC script generator, and \`microsoft/winget-pkgs\` Pull Request FIFO queue tracker.
 
-## Live Ecosystem Snapshot
+## Ecosystem snapshot (${ov?.syncedAt ?? "queue unavailable"})
 - **Indexed Official Windows Packages**: ${totalPkgs.toLocaleString('en-US')} (synced from Microsoft CDN \`source2.msix\`)
-- **Open Pull Requests in \`microsoft/winget-pkgs\`**: ${totalOpen.toLocaleString('en-US')}
+- **Open Pull Requests in \`microsoft/winget-pkgs\`**: ${totalOpen}
 - **Version Update Fast Lane (\`New-Manifest\`)**: ${updateMod} queued · median merge wait ~${updateHrs} hours
-- **New-Package Slow Lane (\`New-Package\`)**: ${newPkgMod.toLocaleString('en-US')} queued · typical merge window ${newDays} days
+- **New-Package Slow Lane (\`New-Package\`)**: ${newPkgMod} queued · recent median wait ${newDays} days
 
 ## Agent & LLM Access (Markdown + Public JSON API)
 Every page supports \`Accept: text/markdown\` content negotiation or appending \`.md\`, plus unauthenticated read-only JSON endpoints:
@@ -1163,8 +1145,8 @@ export async function renderLlmsFullTxt(): Promise<string> {
 1. **Stage Classification**:
    - \`validating\`: Newly opened PR running Azure Pipeline sandbox SHA256, SmartScreen, and silent install checks (~5–15 min).
    - \`moderator\`: Passed \`Validation-Completed\` with zero blocking labels; reviewed oldest-first (FIFO) in two separate lanes:
-     - \`update\` (\`New-Manifest\`): Updates to existing packages (~1–2 hours median).
-     - \`newpkg\` (\`New-Package\`): Brand-new package submissions requiring manual security review (~9–27 days).
+     - \`update\` (\`New-Manifest\`): Updates to existing packages.
+     - \`newpkg\` (\`New-Package\`): Brand-new package submissions requiring manual security review.
    - \`publishing\`: \`Moderator-Approved\` or recently merged awaiting Microsoft CDN \`source2.msix\` rebuild (~15 min).
    - \`blocked\`: Carrying \`Error-Hash-Mismatch\`, \`Validation-404-Error\`, \`Needs-CLA\`, \`Possible-Duplicate\`, or \`Needs-Author-Feedback\`.
 2. **Embeddable Live SVG Status & Version Badges**:
@@ -1181,17 +1163,27 @@ export function renderOpenApiJson(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'WinGet Pulse Public API',
-      version: '2.0.0',
+      version: '3.0.0',
       description:
         'Public read-only API for searching 16,600+ official Windows Package Manager (winget) packages and querying live microsoft/winget-pkgs Pull Request FIFO queue ranks & merge ETAs.'
     },
     servers: [{ url: SITE_ORIGIN }],
     paths: {
+      '/api/v2/overview': {
+        get: {
+          operationId: 'getOverviewV2',
+          summary: 'Snapshot with freshness, independent CDN time and sample counts',
+          responses: {
+            '200': { description: 'Status fresh, partial or stale. Missing measurements and uncalibrated estimates are null. An empty dailySeries means no measured history.' },
+            '503': { description: 'No usable snapshot. Retry after the indicated delay.' }
+          }
+        }
+      },
       '/api/overview': {
         get: {
           operationId: 'getOverview',
           summary: 'Get live WinGet catalog metadata, PR moderation funnel counts, and 7-day throughput',
-          responses: { '200': { description: 'Overview telemetry snapshot' } }
+          responses: { '200': { description: 'Overview. Unavailable values may be null.' } }
         }
       },
       '/api/search': {
@@ -1199,6 +1191,7 @@ export function renderOpenApiJson(): Record<string, unknown> {
           operationId: 'searchUnified',
           summary: 'Unified search across packages, #PR numbers, and @GitHub authors',
           parameters: [
+            { name: 'lang', in: 'query', schema: { type: 'string', enum: ['zh', 'en'] }, description: 'Preferred locale for edition ranking' },
             { name: 'q', in: 'query', required: true, schema: { type: 'string' } },
             { name: 'limit', in: 'query', required: false, schema: { type: 'integer', default: 16 } }
           ],
@@ -1210,6 +1203,7 @@ export function renderOpenApiJson(): Record<string, unknown> {
           operationId: 'listPackages',
           summary: 'Paginated FTS5 search, category, publisher, and CLI command filter over all WinGet packages',
           parameters: [
+            { name: 'lang', in: 'query', schema: { type: 'string', enum: ['zh', 'en'] }, description: 'Preferred locale for edition ranking' },
             { name: 'q', in: 'query', schema: { type: 'string' } },
             { name: 'category', in: 'query', schema: { type: 'string' } },
             { name: 'publisher', in: 'query', schema: { type: 'string' } },
@@ -1221,13 +1215,27 @@ export function renderOpenApiJson(): Record<string, unknown> {
           responses: { '200': { description: 'Paginated package summaries' } }
         }
       },
+      '/api/packages/batch': {
+        get: {
+          operationId: 'getCatalogBatch',
+          summary: 'Look up up to 100 package IDs in the same catalog snapshot',
+          parameters: [
+            { name: 'ids', in: 'query', schema: {type: 'string'}, description: 'Comma-separated package IDs' },
+            { name: 'id', in: 'query', schema: {type: 'array',items:{type:'string'}}, description: 'Repeated ID parameter for IDs containing commas' }
+          ],
+          responses: { '200': {description:'Items and source file modification time (catalogUpdatedAt)'} }
+        }
+      },
       '/api/packages/{id}': {
         get: {
           operationId: 'getPackageDetail',
           summary: 'Get full package details, YAML manifest metadata, trust signals, active PRs, and related packages',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'pr', in: 'query', schema: { type: 'integer', minimum: 1 }, description: 'Include a PR only if it belongs to this package.' }
+          ],
           responses: {
-            '200': { description: 'Package detail payload' },
+            '200': { description: 'Package detail with catalogUpdatedAt, recent merges and optional linkedPr' },
             '404': { description: 'Package not found' }
           }
         }
@@ -1271,7 +1279,7 @@ export function renderOpenApiJson(): Record<string, unknown> {
       '/api/queue': {
         get: {
           operationId: 'queryQueuePage',
-          summary: 'Search and paginate across all 6,400+ open PRs in microsoft/winget-pkgs',
+          summary: 'Search and paginate across all open PRs in microsoft/winget-pkgs',
           parameters: [
             { name: 'filter', in: 'query', schema: { type: 'string', enum: ['all', 'update', 'newpkg', 'validating', 'publishing', 'blocked'] } },
             { name: 'sort', in: 'query', schema: { type: 'string', enum: ['rank', 'wait_desc', 'newest'] } },
@@ -1341,6 +1349,14 @@ export function renderApiCatalogJson(): Record<string, unknown> {
 }
 
 // ============ FULL 16,630+ SHARDED SITEMAPS & ROBOTS.TXT ============
+
+export async function renderSitemapText(): Promise<string> {
+  const { ids } = await getSitemapPackageSlice(0, Number.MAX_SAFE_INTEGER);
+  return ['/', '/queue', '/packages', '/pack',
+    ...PRESET_PACKS.map(pack => `/pack?preset=${encodeURIComponent(pack.key)}`),
+    ...ids.map(id => `/p/${encodeURIComponent(id)}`)
+  ].map(route => SITE_ORIGIN + route).join('\n') + '\n';
+}
 
 export async function renderSitemapIndexXml(): Promise<string> {
   const { shardCount, syncedAt } = await getSitemapShardMeta(SITEMAP_SHARD_SIZE);

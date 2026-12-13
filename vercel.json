@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "fluid": true,
-  "installCommand": "pnpm install && node scripts/prepare-catalog.mjs",
+  "installCommand": "pnpm install --frozen-lockfile",
   "buildCommand": "pnpm run build",
   "outputDirectory": "dist",
   "functions": {
@@ -36,15 +36,6 @@
           "value": "public, max-age=604800, stale-while-revalidate=2592000"
         }
       ]
-    },
-    {
-      "source": "/(sitemap\\.txt|sitemap\\.xml|sitemaps/.*)",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "public, max-age=3600, stale-while-revalidate=86400"
-        }
-      ]
     }
   ],
   "redirects": [
@@ -55,6 +46,18 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/sitemaps/(.*)",
+      "destination": "/api/index?__path=sitemaps/$1"
+    },
+    {
+      "source": "/sitemap.txt",
+      "destination": "/api/index?__path=sitemap.txt"
+    },
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/index?__path=sitemap.xml"
+    },
     {
       "source": "/api/(.*)",
       "destination": "/api/index?__path=$1"

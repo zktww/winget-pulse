@@ -1,3 +1,4 @@
+import { packParams } from '../../shared/packIds';
 import { useState } from 'react';
 import {
   generatePackScript,
@@ -39,11 +40,11 @@ export function PackDrawer({
 
   const shareUrl =
     selectedPack.length > 0
-      ? `${window.location.origin}/pack?ids=${encodeURIComponent(selectedPack.join(','))}`
+      ? `${window.location.origin}/pack?${packParams(selectedPack)}`
       : `${window.location.origin}/pack`;
   const generated =
     selectedPack.length > 0 ? generatePackScript(selectedPack, format, silent, shareUrl) : null;
-  const ps1Params = new URLSearchParams({ ids: selectedPack.join(',') });
+  const ps1Params = packParams(selectedPack);
   if (!silent) ps1Params.set('silent', '0');
   const oneLinerCmd = `irm "${window.location.origin}/pack.ps1?${ps1Params.toString()}" | iex`;
 
@@ -216,7 +217,7 @@ export function PackDrawer({
                     type="button"
                     onClick={() => {
                       onClose();
-                      onNavigate({ name: 'pack', ids: selectedPack });
+                      onNavigate({ name: 'pack', ids: [] });
                     }}
                     className="text-[12px] font-medium cursor-pointer hover:underline"
                     style={{ color: 'var(--brand)' }}

@@ -1,3 +1,4 @@
+import { publicationLabel } from '../shared/publication.js';
 import type { InflightPrItem, PackageCategory } from '../shared/types';
 export {
   findPresetPackByKey,
@@ -74,12 +75,16 @@ export function formatDuration(minutes: number | null | undefined, locale: Local
 export function formatEtaRange(
   pr: Pick<
     InflightPrItem,
-    'stage' | 'mergedAt' | 'labels' | 'estimatedWaitMinutes' | 'etaMinMinutes' | 'etaMaxMinutes'
+    'publication' | 'stage' | 'mergedAt' | 'labels' | 'estimatedWaitMinutes' | 'etaMinMinutes' | 'etaMaxMinutes'
   > | null,
   locale: Locale
 ): { value: string; unit: string; full: string } {
   if (!pr) {
     const s = locale === 'zh' ? '评估中' : 'Pending';
+    return { value: s, unit: '', full: s };
+  }
+  if (pr.publication) {
+    const s = publicationLabel(pr.publication, locale);
     return { value: s, unit: '', full: s };
   }
   if (pr.mergedAt && pr.labels.includes('CDN-Synced')) {

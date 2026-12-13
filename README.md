@@ -8,7 +8,7 @@
     </picture>
   </a>
 
-  <h3>Find Windows Software. Track WinGet Reviews in Real Time.</h3>
+  <h3>Find Windows apps. Track WinGet releases.</h3>
 
   <p>
     Full-catalog <b>Windows Package Manager</b> explorer, shareable <code>.winget</code> DSC setup builder,<br />
@@ -44,15 +44,15 @@
 
 ## ✨ Why WinGet Pulse?
 
-Most WinGet web tools only solve half the story: catalog frontends let you copy `winget install` commands from stale snapshots, while package contributors are left guessing where their Pull Request sits among **6,300+ open PRs** in [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs/pulls).
+WinGet Pulse connects the WinGet catalog with [winget-pkgs reviews](https://github.com/microsoft/winget-pkgs/pulls). Check the available version, follow a submission or prepare a setup for another PC.
 
-**WinGet Pulse** unifies both worlds in one fast, zero-database web app:
-
-- 🔍 **Sub-Millisecond Full Catalog Search (`16,600+` Apps)** — Extracts `Public/index.db` directly from Microsoft's official `source2.msix` CDN package into Node.js native `:memory:` SQLite + **FTS5** full-text index, including unlisted brand-new packages still in review.
-- 📡 **Dual-Lane FIFO Queue Radar & Range ETA** — Automatically separates the **Update Fast Lane** (`New-Manifest`, ~1.2h median wait) from the **New-Package Slow Lane** (`New-Package`, ~4,940 backlog), computing exact FIFO queue rank and realistic optimistic/conservative ETA windows from 7-day & 30-day review velocities.
+- **Pick the right package.** Try `python 3.12`, `node lts` or `firefox esr`. Search and the catalog prioritize exact IDs, requested branches and languages. Copy a pinned command or keep searching as you build a pack.
+- **Follow a release.** Compare the catalog with a PR target. Follow package updates or a particular submission. Following shows changed targets, blocked submissions and commands for checking local availability. Mark changes as read when ready.
+- **Move to a new PC.** Open PC migration under Setup Pack and load the JSON from `winget export -o apps.json --include-versions`. Keep a version, follow latest or skip each item. Transfer the restore JSON, run `winget import -i winget-restore.json` and compare a new export for missing or different versions. Pins apply to the migration JSON. Regular packs follow latest.
+- 📡 **Queue and release status** — Track new packages and updates separately, with measured recent merge times and rank provenance. New-package estimates stay hidden during calibration.
 - 🛠️ **Actionable Bottleneck Diagnostics** — Translates raw GitHub labels (`Error-Hash-Mismatch`, `Validation-404-Error`, `Needs-CLA`, `Validation-Completed`) into plain-language guidance (`✅ No action needed` vs. copy-paste `komac` / `winget validate` fix commands).
 - 📦 **Shareable `.winget` DSC & Script Packs** — Combine apps into declarative **WinGet Configuration (`.winget`)**, PowerShell (`.ps1`), or CMD (`.bat`) scripts, or share stateless pack URLs (`/pack?ids=...`).
-- 🏷️ **Live SVG README Badges & SEO-Ready Routes** — Embed auto-updating shields (`/badge/pr/:number.svg`) in your repository README, export `1200×630` PNG share cards, and index 16k+ SSR-enriched `/p/:packageId` pages with `SoftwareApplication` JSON-LD.
+- 🏷️ **Live SVG README Badges & SEO-Ready Routes** — Embed auto-updating shields (`/badge/pr/:number.svg`) in your repository README, export `1200×630` PNG share cards, and index SSR-enriched `/p/:packageId` pages with `SoftwareApplication` JSON-LD.
 
 ---
 
@@ -118,10 +118,10 @@ flowchart LR
 | :--- | :--- |
 | `/` | Search-first home, Ecosystem Pulse curve, live merged/new feeds & starter packs |
 | `/p/:packageId` | Package detail, 1-click `winget install`, SHA256/arch metadata, merge timeline & related apps |
-| `/pr/:number` | 5-step PR progress tracker, exact FIFO rank, 7d/30d range ETA, fix commands & PNG card export |
+| `/pr/:number` | 5-step PR progress tracker, rank source, publication evidence, fix commands & PNG card export |
 | `/queue` | Full `microsoft/winget-pkgs` funnel distribution, 7-day throughput chart & filterable queue |
-| `/packages` | Paginated 16,600+ catalog explorer with category, in-flight update & unlisted filters |
-| `/@:username` | Contributor portfolio listing all open queued PRs and recently merged submissions |
+| `/packages` | Paginated catalog explorer with category, in-flight update & unlisted filters |
+| `/@:username` | Contributor portfolio listing sampled open PRs and recently merged submissions |
 | `/pack?ids=...` | Stateless shareable install pack builder (`.winget` DSC, `.ps1`, `.bat`) |
 
 ### Data, Badge & SEO Endpoints
@@ -131,11 +131,11 @@ flowchart LR
 | `GET /api/overview` | `JSON` | Global funnel counts, 24h/7d/30d velocities, 7-day series, live feeds & sampled queue |
 | `GET /api/search?q=` | `JSON` | Unified search across FTS5 packages, `#PR` numbers/URLs, and `@author` handles |
 | `GET /api/packages/:id` | `JSON` | Published package summary, lazy-fetched YAML manifest, active PRs & related apps |
-| `GET /api/prs/:num` | `JSON` | Exact global FIFO lane rank, optimistic/conservative ETA range & local test command |
+| `GET /api/prs/:num` | `JSON` | Lane rank with source, publication status & local test command |
 | `GET /api/author/:handle` | `JSON` | Contributor's open in-flight PRs and recently merged PR history |
 | `GET /badge/pr/:num.svg` | `SVG` | Live shields-style PR status badge (`Cache-Control: s-maxage=300, swr=600`) |
 | `GET /og/pr/:num.svg` | `SVG` | `1200×630` vector social card for PR progress |
-| `GET /sitemap.xml` | `XML` | Dynamic XML sitemap covering core views, active PRs & top catalog packages |
+| `GET /sitemap.xml` | `XML` | Dynamic XML sitemap covering core views, active PRs & all published catalog packages |
 
 ---
 
@@ -143,8 +143,18 @@ flowchart LR
 
 ### Prerequisites
 
-- **Node.js `>= 24`** (Node.js **26 LTS** recommended for native `node:sqlite` `serialize` / `deserialize`)
-- **pnpm `>= 9`**
+- **Node.js `>=26.12.1 <27`** (Node.js **26 LTS** recommended for native `node:sqlite` `serialize` / `deserialize`)
+- **pnpm `9.15.9`**
+
+### Release links and verification
+
+- Link to `/p/Git.Git` for the package or `/p/Git.Git?target=2.56.1&pr=476977` for a release comparison. Links never follow a target, run commands or replace local packs automatically. A merge requires catalog confirmation. Check available versions on Windows with `winget show -e --id Git.Git --source winget --versions`.
+- `/?view=following` shows follows stored in this browser. Revisit to see changes. There are no background notifications. Clearing site data deletes follows and migration plans.
+
+- Shared packs and presets open in preview. Merge or replace explicitly, undo the last save, or keep named copies locally. Export in batches of 100. Repeated `id=` parameters support IDs containing commas and legacy `ids=Git.Git,7zip.7zip` links still work.
+- `/api/v2/overview` and `/api/overview` include snapshot timestamps and status. `partial` denotes missing measurements and `stale` denotes a previous snapshot. Consumers must handle `null` measurements. GitHub outages without a usable snapshot return a non-cacheable 503.
+- The `inflight` and `unlisted` catalog filters sample the PR snapshot. Page totals count browsable packages. `upstreamTotal` counts upstream PRs separately. Sitemaps use the current in-memory catalog.
+- Run `pnpm test:fixture` for an offline build and tests, then `pnpm exec playwright install chromium` and `pnpm test:browser`. Run `pnpm check:catalog` after a production build for the complete catalog check. See [verification notes](docs/verification.md).
 
 ### Local Development
 

@@ -5,7 +5,8 @@ import { AppAvatar } from '../components/AppAvatar';
 import { CopyButton } from '../components/CopyButton';
 import { PaginationBar } from '../components/PaginationBar';
 import { SpaLink } from '../components/SpaLink';
-import { InflightStatusPill } from '../components/StatusPill';
+import { packageRoute, ResultVersions } from '../components/PackageResult';
+import { installCommand } from '../../shared/wingetCommand';
 import { buildHref, withLocaleParam, type RouteState } from '../lib/router';
 
 interface PackagesCatalogViewProps {
@@ -46,6 +47,9 @@ export function PackagesCatalogView({
   const [command, setCommand] = useState(initialCommand || '');
   const [page, setPage] = useState(initialPage > 0 ? initialPage : 1);
   const [items, setItems] = useState<PackageSummary[]>([]);
+  const [partial, setPartial] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const topRef = useRef<HTMLDivElement | null>(null);
@@ -81,8 +85,10 @@ export function PackagesCatalogView({
   }, [query, category, mode, publisher, command, page, locale]);
 
   useEffect(() => {
+    const controller = new AbortController();
     let cancelled = false;
     setLoading(true);
+    setFailed(false);
     const trimmed = query.trim();
     const trimmedPub = publisher.trim();
     const trimmedCmd = command.trim();
@@ -91,6 +97,7 @@ export function PackagesCatalogView({
       async () => {
         try {
           const sp = new URLSearchParams({
+            lang: locale,
             category,
             mode,
             q: trimmed,
@@ -99,15 +106,19 @@ export function PackagesCatalogView({
           });
           if (trimmedPub) sp.set('publisher', trimmedPub);
           if (trimmedCmd) sp.set('command', trimmedCmd);
-          const res = await fetch(`/api/packages?${sp.toString()}`);
+          const res = await fetch(`/api/packages?${sp.toString()}`, { signal: controller.signal });
           if (!res.ok) throw new Error('Catalog fetch failed');
-          const json = (await res.json()) as { items: PackageSummary[]; total: number };
+          const json = (await res.json()) as { items: PackageSummary[]; total: number; partial?: boolean };
           if (!cancelled) {
             setItems(json.items);
             setTotal(json.total);
+            setPartial(!!json.partial);
+            const lastPage = Math.max(1, Math.ceil(json.total / PAGE_SIZE));
+            if (page > lastPage) setPage(lastPage);
           }
         } catch {
           if (!cancelled) {
+            setFailed(true);
             setItems([]);
             setTotal(0);
           }
@@ -119,10 +130,11 @@ export function PackagesCatalogView({
     );
 
     return () => {
+      controller.abort();
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [category, mode, publisher, command, query, page]);
+  }, [category, mode, publisher, command, query, page, retry, locale]);
 
   const handlePageChange = (nextPage: number) => {
     setPage(nextPage);
@@ -150,8 +162,8 @@ export function PackagesCatalogView({
           </h1>
           <p className="text-[13px] mt-1" style={{ color: 'var(--muted)' }}>
             {locale === 'zh'
-              ? `微软官方 source2.msix 全量索引 (${(totalCatalogCount ?? total).toLocaleString('en-US')} 款) · 一键复制安装或加入装机单`
-              : `Full Microsoft source2.msix index (${(totalCatalogCount ?? total).toLocaleString('en-US')} packages)`}
+              ? `微软官方 source2.msix 全量索引 (${totalCatalogCount?.toLocaleString('en-US') ?? '—'} 款) · 一键复制安装或加入装机单`
+              : `Full Microsoft source2.msix index (${totalCatalogCount?.toLocaleString('en-US') ?? '—'} packages)`}
           </p>
         </div>
 
@@ -246,6 +258,9 @@ export function PackagesCatalogView({
       </div>
 
       {/* Grid */}
+      {partial && !loading && !failed && <p className="mt-4 text-xs" style={{ color: 'var(--muted)' }}>
+        {locale === 'zh' ? `当前快照可浏览 ${total} 款软件，未覆盖全部 PR。` : `${total} packages in this snapshot. Some PRs are outside this sample.`}
+      </p>}
       <div className={`mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-4 ${loading && items.length > 0 ? 'opacity-60 transition-opacity' : ''}`}>
         {loading && items.length === 0
           ? Array.from({ length: 9 }).map((_, idx) => (
@@ -253,17 +268,18 @@ export function PackagesCatalogView({
             ))
           : items.map((pkg) => {
               const inPack = selectedPackSet.has(pkg.id);
-              const cmd = `winget install -e --id ${pkg.id}`;
+              const cmd = pkg.latestVersion && installCommand(pkg.id, pkg.latestVersion);
+              const route = packageRoute(pkg);
               return (
                 <div
                   key={pkg.id}
-                  onClick={() => onNavigate({ name: 'package', id: pkg.id })}
+                  onClick={() => onNavigate(route)}
                   className="rounded-3xl p-5 flex flex-col justify-between gap-4 card-hover cursor-pointer"
                   style={{ background: 'var(--s1)' }}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <SpaLink
-                      to={{ name: 'package', id: pkg.id }}
+                      to={route}
                       locale={locale}
                       onNavigate={onNavigate}
                       stopPropagation
@@ -282,39 +298,35 @@ export function PackagesCatalogView({
                         </div>
                       </div>
                     </SpaLink>
-                    {pkg.inflight ? (
-                      <InflightStatusPill pr={pkg.inflight} locale={locale} />
-                    ) : pkg.latestVersion ? (
-                      <span className="px-2 py-0.5 rounded-full text-[11px] mono tint-ok shrink-0">
-                        v{pkg.latestVersion}
-                      </span>
-                    ) : null}
                   </div>
-
+                  <ResultVersions pkg={pkg} locale={locale} />
                   <div className="flex items-center gap-2">
                     {pkg.latestVersion ? (
                       <>
-                        <CopyButton
-                          text={cmd}
-                          label={`$ winget install ${pkg.moniker ?? pkg.id}`}
-                          locale={locale}
-                          title={cmd}
-                          analyticsEvent="copy_install_cmd"
-                          analyticsParams={{
-                            package_id: pkg.id,
-                            source: 'catalog_card'
-                          }}
-                          onCopied={() =>
-                            onToast(locale === 'zh' ? '安装命令已复制' : 'Install command copied')
-                          }
-                          className="flex-1 min-w-0 truncate h-8 px-3 rounded-xl mono text-[11.5px] text-left bg-[var(--s0)] hover:opacity-90"
-                        />
+                        {cmd ? (
+                          <CopyButton
+                            text={cmd}
+                            label={locale === 'zh' ? '复制安装命令' : 'Copy install command'}
+                            locale={locale}
+                            title={cmd}
+                            analyticsEvent="copy_install_cmd"
+                            analyticsParams={{
+                              package_id: pkg.id,
+                              source: 'catalog_card'
+                            }}
+                            onCopied={() =>
+                              onToast(locale === 'zh' ? '安装命令已复制' : 'Install command copied')
+                            }
+                            className="flex-1 min-w-0 truncate h-8 px-3 rounded-xl mono text-[11.5px] text-left bg-[var(--s0)] hover:opacity-90"
+                          />
+                        ) : null}
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             onTogglePack(pkg.id);
                           }}
+                          aria-pressed={inPack}
                           className="h-8 px-3 rounded-xl text-[12px] font-semibold shrink-0 cursor-pointer transition-colors"
                           style={{
                             background: inPack ? 'var(--brand)' : 'var(--s0)',
@@ -349,7 +361,9 @@ export function PackagesCatalogView({
             })}
       </div>
 
-      {!loading && items.length === 0 ? (
+      {failed ? <button className="p-5 underline cursor-pointer" onClick={() => setRetry(n => n+1)}>
+        {locale === 'zh' ? '软件列表暂不可用，重试' : 'Catalog unavailable. Retry'}
+      </button> : !loading && items.length === 0 ? (
         <div className="py-16 text-center text-[14px]" style={{ color: 'var(--muted)' }}>
           {locale === 'zh'
             ? '未找到匹配的软件包，换个关键词或按 ⌘K 搜索试试。'

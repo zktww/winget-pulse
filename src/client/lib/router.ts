@@ -1,9 +1,12 @@
+import { releaseFocus, type ReleaseFocus } from '../../shared/release';
+import { packParams, readPackIds } from '../../shared/packIds';
 import { useCallback, useEffect, useState } from 'react';
 import { sanitizeAnalyticsLocation } from '../../shared/analyticsPrivacy';
 import { findPresetPackByKey } from '../../shared/presetPacks';
 
 export type RouteState =
   | { name: 'home' }
+  | { name: 'following' }
   | {
       name: 'packages';
       q?: string;
@@ -13,13 +16,14 @@ export type RouteState =
       command?: string;
       page?: number;
     }
-  | { name: 'package'; id: string }
+  | ({ name: 'package'; id: string } & ReleaseFocus)
   | { name: 'pr'; num: number }
   | { name: 'queue'; filter?: string; sort?: string; q?: string; page?: number }
   | { name: 'author'; handle: string }
   | {
       name: 'pack';
       ids: string[];
+      rejected?: number;
       title?: string;
       mode?: 'install' | 'upgrade';
       preset?: string;
@@ -29,10 +33,12 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
   const clean = pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search);
 
+  if (clean === '/' && params.get('view') === 'following') return { name: 'following' };
+
   if (clean.startsWith('/p/') || clean.startsWith('/pkg/')) {
     const prefixLen = clean.startsWith('/pkg/') ? 5 : 3;
     const id = decodeURIComponent(clean.slice(prefixLen)).trim();
-    if (id) return { name: 'package', id };
+    if (id) return { name: 'package', id, ...releaseFocus(params) };
   }
 
   if (clean.startsWith('/pr/')) {
@@ -70,11 +76,8 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
   }
 
   if (clean === '/pack') {
-    const rawIds = params.get('ids') ?? '';
-    let ids = rawIds
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const parsed = readPackIds(params);
+    let ids = parsed.ids;
     const rawPreset = (params.get('preset') ?? '').trim() || undefined;
     const matchedPreset = findPresetPackByKey(rawPreset);
     if (ids.length === 0 && matchedPreset) {
@@ -92,6 +95,7 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
     return {
       name: 'pack',
       ids,
+      rejected: parsed.rejected,
       title: effectiveTitle ? effectiveTitle.slice(0, 48) : undefined,
       mode: rawMode,
       preset: matchedPreset?.key
@@ -105,8 +109,14 @@ export function buildHref(route: RouteState): string {
   switch (route.name) {
     case 'home':
       return '/';
-    case 'package':
-      return `/p/${encodeURIComponent(route.id)}`;
+    case 'following':
+      return '/?view=following';
+    case 'package': {
+      const params = new URLSearchParams();
+      if (route.target) params.set('target', route.target);
+      if (route.pr) params.set('pr', String(route.pr));
+      return `/p/${encodeURIComponent(route.id)}${params.size ? '?' + params.toString() : ''}`;
+    }
     case 'pr':
       return `/pr/${route.num}`;
     case 'author':
@@ -144,7 +154,7 @@ export function buildHref(route: RouteState): string {
         ) {
           sp.set('preset', presetObj.key);
         } else {
-          sp.set('ids', route.ids.join(','));
+          packParams(route.ids, sp);
           if (route.title && route.title.trim()) sp.set('title', route.title.trim().slice(0, 48));
         }
       } else if (route.title && route.title.trim()) {
@@ -159,6 +169,7 @@ export function buildHref(route: RouteState): string {
 
 export function getRoutePattern(route: RouteState): { route: string; path: string } {
   switch (route.name) {
+    case 'following':
     case 'home':
       return { route: '/', path: '/' };
     case 'package':

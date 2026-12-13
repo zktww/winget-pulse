@@ -8,7 +8,7 @@
     </picture>
   </a>
 
-  <h3>找 Windows 软件，看 WinGet 审核进度。</h3>
+  <h3>选对 Windows 软件，跟踪版本收录。</h3>
 
   <p>
     全量 <b>Windows Package Manager</b> 软件库检索、可分享 <code>.winget</code> 批量装机单生成器，<br />
@@ -44,15 +44,15 @@
 
 ## ✨ 为什么做 WinGet Pulse？
 
-现有的 WinGet 网页工具大多只做了一半：要么只是静态索引库（用来复制 `winget install` 命令，看不到新版本是不是已经在审核中），要么让提交软件包的贡献者在 [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs/pulls) **6,300+ 个在途 PR** 里盲等，不知道自己排第几、卡在哪一步、还要等多久。
+WinGet Pulse 对照微软 WinGet 目录和 [winget-pkgs 的审核记录](https://github.com/microsoft/winget-pkgs/pulls)。查到一个包后，可以核对版本、跟踪指定提交，或为下一台电脑准备安装清单。
 
-**WinGet Pulse** 把「找软件装机」与「查 PR 进度」彻底打通：
-
-- 🔍 **毫秒级 16,600+ 全量软件检索** — 直接解析微软官方 CDN 的 `source2.msix`（提取 `Public/index.db`），注入 Node.js 原生 `:memory:` SQLite + **FTS5 全文索引**，同时覆盖尚未收录、正在排队的全新软件包。
-- 📡 **快慢双车道 FIFO 算号与区间化 ETA** — 自动区分**老包版本更新快车道**（`New-Manifest`，中位耗时约 1.2 小时）与**新包首次收录慢车道**（`New-Package`，积压 ~4,940 个），结合近 7 日常规速度与近 30 日批量清理节奏给出合理的乐观/保守上线区间与可信度评级。
+- **选择版本**　试试 `python 3.12`、`node lts`、`firefox esr` 或 `微信`。搜索面板和软件库优先显示明确指定的包 ID、分支与语言。可直接复制指定版本的命令，或连续加入装机单。
+- **跟踪收录**　软件页分别展示目录版本和关联 PR 的目标版本。点击「跟踪更新」关注整个包，或跟踪指定提交。打开「我的跟踪」确认目标变化、查看需要处理的 PR、复制本机核对命令。记录保存在当前浏览器，支持主动标为已读。
+- **换机助手**　在装机清单页导入 `winget export -o apps.json --include-versions` 生成的文件。逐项保留指定版本、跟随最新版或跳过。下载还原 JSON，复制到新电脑并运行 `winget import -i winget-restore.json`。再导入新电脑导出的清单，可检查遗漏和版本差异。普通装机单跟随最新版本，只有换机 JSON 保存锁定版本。
+- 📡 **审核队列与发布状态** — 分开展示新包与版本更新。近期开源仓库合并记录用于计算历史耗时中位数。新包预测校准期间仅显示审核进度、可用的排名与样本统计。
 - 🛠️ **清晰直白的卡点自救指引** — 自动识别 `Error-Hash-Mismatch`、`Validation-404-Error`、`Needs-CLA` 等阻塞标签：绿灯排队直接提示 `✅ 你不需要做任何事`，异常拦截则一键生成 `komac` / `winget validate` 修复命令。
 - 📦 **可分享 `.winget` DSC 批量装机单** — 支持导出微软新一代声明式 `WinGet Configuration (.winget)`、`PowerShell (.ps1)` 与 `CMD (.bat)` 脚本，并可一键生成免登录分享链接（`/pack?ids=...`）。
-- 🏷️ **README 动态状态徽章 + 全站独立 SEO 路由** — 提供自动更新的 SVG 徽章（`/badge/pr/:num.svg`）与 `1200×630` PNG 分享卡；16,600+ 个 `/p/:packageId` 页面均由服务端直出独立 `<title>`、`<meta>` 与 `SoftwareApplication` JSON-LD 结构化数据。
+- 🏷️ **README 动态状态徽章 + 全站独立 SEO 路由** — 提供自动更新的 SVG 徽章（`/badge/pr/:num.svg`）与 `1200×630` PNG 分享卡；`/p/:packageId` 页面均由服务端直出独立 `<title>`、`<meta>` 与 `SoftwareApplication` JSON-LD 结构化数据。
 
 ---
 
@@ -114,24 +114,34 @@ flowchart LR
 
 | 路由 / 接口 | 类型 | 说明 |
 | :--- | :---: | :--- |
-| `/` | 页面 | 搜索优先首页、生态脉搏折线、刚刚上线 / 新收录实时流、热门装机单 |
+| `/` | 页面 | 搜索优先首页、生态脉搏折线、最近合并与目录收录状态、热门装机单 |
 | `/p/:packageId` | 页面 | 软件详情页、一键复制安装命令、架构/SHA256、历史过审耗时条、相关推荐 |
-| `/pr/:number` | 页面 | PR 5 步闯关进度条、同轨 FIFO 排名、乐观/保守区间 ETA、修复命令、PNG 分享卡导出 |
+| `/pr/:number` | 页面 | PR 5 步闯关进度条、同轨排名来源、发布状态、修复命令、PNG 分享卡导出 |
 | `/queue` | 页面 | 全量在审 PR 分布条、近 7 日合并 vs 新提交柱图、一句话结论与多维筛选列表 |
 | `/packages` | 页面 | 16,600+ 软件库分类探索、在途新版与待收录新包过滤 |
-| `/@:username` | 页面 | 贡献者个人 PR 合集页（展示全部在审 PR 与近期已合并记录） |
+| `/@:username` | 页面 | 贡献者个人 PR 合集页（展示在审 PR 与近期已合并记录样本） |
 | `/pack?ids=...` | 页面 | 免存储可分享装机单页面，支持 `.winget` DSC / `.ps1` / `.bat` 导出 |
 | `/badge/pr/:num.svg` | `SVG` | 实时 PR 状态徽章（内置 CDN `s-maxage=300, stale-while-revalidate=600`） |
-| `/sitemap.xml` | `XML` | 动态 Sitemap（覆盖核心入口、活跃 PR 与高频软件包详情页） |
+| `/sitemap.xml` | `XML` | 动态 Sitemap（覆盖核心入口、活跃 PR 与全部已收录软件包详情页） |
 
 ---
 
 ## 🚀 本地开发与部署
 
+### 版本链接与数据验证
+
+- 软件永久链接使用 `/p/Git.Git`。需要说明某次发布时使用 `/p/Git.Git?target=2.56.1&pr=476977`。链接参数只定位对比目标，打开链接不会跟踪、安装或覆盖本机清单。PR 合并后仍需目录确认。目录仅提供观测到的版本，历史版本是否可用请在 Windows 终端用 `winget show -e --id Git.Git --source winget --versions` 核对。
+- `/?view=following` 显示本浏览器的全部跟踪。无需登录，不发送后台通知。清除站点数据会清空本机记录和换机方案。
+
+- 装机单分享和预设默认进入预览。手动合并或替换后可撤销，收藏夹仅保存在当前浏览器。单批最多 100 个 ID，超过上限可逐批导出。含逗号的 ID 使用重复的 `id=` 参数，仍支持旧链接 `ids=Git.Git,7zip.7zip`。
+- `/api/v2/overview` 和 `/api/overview` 提供快照状态与采集时间。`partial` 表示部分统计缺失，`stale` 表示沿用上次快照，未知数值为 `null`。GitHub 不可用且没有快照时返回不可缓存的 503。客户端应能处理缺失值。
+- `inflight` 和 `unlisted` 只覆盖当前 PR 快照。分页总数是实际可浏览的软件包数量，`upstreamTotal` 单独表示相关上游 PR 总数。站点地图由当前内存目录动态生成。
+- `pnpm test:fixture` 用独立的小目录和本地 GitHub 数据执行构建与回归。环境准备后运行 `pnpm exec playwright install chromium` 和 `pnpm test:browser`。生产目录构建后用 `pnpm check:catalog` 验证全部包 ID。详见 [验证说明](docs/verification.md)。
+
 ### 环境要求
 
-- **Node.js `>= 24`**（推荐 **Node.js 26 LTS**，内置 `node:sqlite` 内存序列化支持）
-- **pnpm `>= 9`**
+- **Node.js `>=26.12.1 <27`**（推荐 **Node.js 26 LTS**，内置 `node:sqlite` 内存序列化支持）
+- **pnpm `9.15.9`**
 
 ### 启动开发环境
 

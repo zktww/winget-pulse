@@ -1,0 +1,205 @@
+import type { OverviewResponse, PackageDetailResponse } from '../shared/types';
+import { classifyPrLabels } from './classifier';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import { github, pull } from '../../tests/github';
+import { generatePackScript, parseWingetImportText } from '../shared/packParser';
+import { packParams, readPackIds } from '../shared/packIds';
+import { publicationOf } from '../shared/publication';
+
+// The Vercel SDK uses a process-wide fallback store outside Vercel.
+// Keep each simulated upstream scenario isolated while exercising the real in-process cache.
+vi.mock('@vercel/functions', () => ({
+  getCache: () => ({get: async () => undefined, set: async () => {}}),
+  waitUntil: () => {}, metric: () => {}
+}));
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.stubEnv('GITHUB_TOKEN', 'fixture-only');
+  vi.stubGlobal('fetch', async (url: string) => github(url));
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers(); });
+
+describe('snapshot and failure semantics', () => {
+  it.each([403, 503, 'timeout'])('never reports synthetic activity or false 404 on %s', async status => {
+    vi.stubGlobal('fetch', async () => {
+      if (status === 'timeout') throw new DOMException('timeout', 'TimeoutError');
+      return new Response(null, {status: Number(status)});
+    });
+    const { app } = await import('./app');
+    for (const path of ['/api/overview', '/api/queue', '/api/prs/482214',
+        '/api/seo?__route=/pr/482214', '/api/seo?__route=/p/zktww.ChatGPTInstaller',
+        '/api/packages/zktww.ChatGPTInstaller', '/api/author/example']) {
+      const res = await app.request(path);
+      expect(res.status, path).toBe(503);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(await res.text()).not.toContain('noindex');
+    }
+    expect((await app.request('/api/search?q=Git.Git&local=1')).status).toBe(200);
+    expect((await app.request('/api/packages/Git.Git')).status).toBe(200);
+  });
+
+  it('reports true zero and preserves the original sync time on refresh failure', async () => {
+    const { getOverviewData, forceSyncAll } = await import('./store');
+    const first = await getOverviewData();
+    expect(first.status).toBe('fresh');
+    expect(first.funnel.totalOpen).toBe(0);
+    expect(first.velocity.mergedNewPkg7d).toBe(0);
+    expect(first.velocity.p50NewPkgMinutes).toBeNull();
+    vi.stubGlobal('fetch', async () => new Response(null, {status: 503}));
+    await expect(forceSyncAll()).rejects.toThrow();
+    const next = await getOverviewData();
+    expect(next.status).toBe('stale');
+    expect(next.syncedAt).toBe(first.syncedAt);
+  });
+
+  it('does not interpolate seven days for partial GraphQL data', async () => {
+    vi.stubGlobal('fetch', async (url: string) => url.endsWith('/graphql')
+      ? Response.json({ data: {totalOpen: {issueCount: 0}}, errors: [{}] }) : github(url));
+    const { getOverviewData } = await import('./store');
+    expect(await getOverviewData()).toMatchObject({status: 'partial', dailySeries: [],
+      velocity: {opened24h: null, netDelta7d: null}});
+  });
+
+  it('keeps the latest complete backup if one GraphQL series field is missing', async () => {
+    const { getOverviewData, forceSyncAll } = await import('./store');
+    const first = await getOverviewData();
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (!url.endsWith('/graphql')) return github(url);
+      const {data} = await github(url).json() as { data: Record<string, unknown> };
+      delete data.m2;
+      return Response.json({data});
+    });
+    await expect(forceSyncAll()).rejects.toThrow();
+    expect(await getOverviewData()).toMatchObject({...first, status: 'stale'});
+  });
+
+  it('distinguishes a confirmed missing PR and a superseded version', async () => {
+    vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pulls/476977')
+      ? Response.json({...pull(476977), title: 'New version: Git.Git version 1.0', state:'closed',
+          merged_at: '2026-11-20T15:50:35Z', labels: []}) : github(url));
+    const { app } = await import('./app');
+    expect((await app.request('/api/prs/555555')).status).toBe(404);
+    const badge = await (await app.request('/badge/pr/476977.svg')).text();
+    expect(badge).toContain('newer version live');
+    expect(badge).not.toContain('syncing');
+    const html = await (await app.request('/api/seo?__route=/pr/476977')).text();
+    expect(html).toContain('已有后续版本');
+    expect(html).not.toContain('等待目录同步');
+    const item = { lane: 'update' as const, targetVersion:'1.0', publishedVersion:'1.0', mergedAt: '2025-01-01' };
+    expect(publicationOf(item)).toBe('published');
+    expect(publicationOf({...item, lane: 'removal'})).toBe('removed');
+    expect(publicationOf({...item, publishedVersion: null})).toBe('unconfirmed');
+    expect(publicationOf({...item, publishedVersion: null, mergedAt: new Date().toISOString()})).toBe('pending');
+  });
+});
+
+describe('version links', () => {
+  it('preserves first submissions between merging and catalog publication, including SSR', async () => {
+    const recent = { ...pull(505199, 'Sample.NewApp'), state:'closed', merged_at: new Date().toISOString() };
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/pulls/505199')) return Response.json(recent);
+      if (u.pathname.endsWith('/pulls') && u.searchParams.get('state') === 'closed') return Response.json([recent]);
+      return github(url);
+    });
+    const { app } = await import('./app');
+    const overview = await (await app.request('/api/v2/overview')).json() as OverviewResponse;
+    expect(overview.justPublished).toMatchObject([{prNumber:505199,publication:'pending',publishedVersion:null}]);
+    const res = await app.request('/api/packages/Sample.NewApp?pr=505199');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({package:{latestVersion:null},linkedPr:{publication:'pending'}});
+    const html = await app.request('/api/seo?__route=/p/Sample.NewApp&pr=505199&target=1.0');
+    expect(html.status).toBe(200);
+    expect(await html.text()).toContain('等待目录同步');
+    const md = await app.request('/api/seo?__route=/p/Sample.NewApp.md&pr=505199&target=1.0');
+    const text = await md.text();
+    expect(text).toContain('winget show -e --id Sample.NewApp');
+    expect(text).not.toContain('winget install -e');
+  });
+
+  it('does not adopt a PR belonging to another package or a version from a link', async () => {
+    const { app } = await import('./app');
+    const detail = await (await app.request('/api/packages/Git.Git?pr=482214')).json() as PackageDetailResponse;
+    expect(detail.linkedPr).toBeUndefined();
+    const html = await (await app.request('/api/seo?__route=/p/Git.Git&pr=482214&target=99.0')).text();
+    expect(html).toContain('目录待确认');
+    expect(html).not.toContain('-v 99.0');
+    const batch = await (await app.request('/api/packages/batch?ids=Git.Git')).json() as {catalogUpdatedAt:string};
+    expect(Date.parse(batch.catalogUpdatedAt)).toBeGreaterThan(0);
+  });
+});
+
+describe('catalog and pagination', () => {
+  it('prefers authoritative update labels to an inaccurate new-package title', () => {
+    const result = classifyPrLabels(['New-Manifest','Internal-Error-Dynamic-Scan'],
+      'New package: Git.Git version 2.47.0.2', 'newpkg', false);
+    expect(result).toMatchObject({lane:'update', stage:'blocked'});
+  });
+
+  it('uses the same sort across six pages and filters the snapshot before counting', async () => {
+    const rows = Array.from({length:120}, (_, i) => pull(450326 + i, 'Test.App' + i));
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(url);
+      if (url.endsWith('/graphql')) {
+        const {data} = await github(url).json() as { data: Record<string, {issueCount: number}> };
+        data.totalOpen.issueCount = 120;
+        data.modNewPkg.issueCount = 120;
+        return Response.json({data});
+      }
+      if (u.pathname.endsWith('/pulls') && u.searchParams.get('state') === 'open') {
+        const page = Number(u.searchParams.get('page'));
+        if (u.searchParams.get('direction') === 'desc') {
+          return Response.json([pull(1,'Git.Git'), pull(2,'Google.Chrome'), rows[100], rows[0]]);
+        }
+        return Response.json(rows.slice((page - 1) * 20, page * 20));
+      }
+      return github(url);
+    });
+    const { queryQueuePage, listCatalogPackages } = await import('./store');
+    const ids: number[] = [];
+    for (let page = 1; page <= 6; page++) {
+      ids.push(...(await queryQueuePage({page})).items.map(i => i.prNumber));
+    }
+    expect(ids).toEqual(rows.map(r => r.number));
+    expect(await listCatalogPackages({mode:'inflight',q:'Git.Git',command:'git'})).toMatchObject({
+      total:1, items:[{id:'Git.Git'}]
+    });
+    expect(await listCatalogPackages({mode:'unlisted',offset:240})).toMatchObject({total:2,items:[],partial:true});
+  });
+
+  it('lists exactly the runtime catalog in text and XML', async () => {
+    const { renderSitemapText, renderPackageShardSitemapXml } = await import('./seo');
+    const { getSitemapShardMeta } = await import('./store');
+    const meta = await getSitemapShardMeta();
+    const urls = (await renderSitemapText()).split('\n').filter(line => line.includes('/p/'));
+    expect(new Set(urls).size).toBe(meta.totalPackages);
+    const xml: string[] = [];
+    for (let i=1; i<=meta.shardCount; i++) {
+      const text = (await renderPackageShardSitemapXml(i))!;
+      xml.push(...Array.from(text.matchAll(/<loc>(.*?)<\/loc>/g), m => m[1]));
+    }
+    expect(xml).toEqual(urls);
+  });
+});
+
+describe('install packs', () => {
+  it('round-trips 89 previously rejected IDs through JSON, bundles and URLs', () => {
+    const ids = fs.readFileSync('tests/pack-ids.txt','utf8').trim().split(/\r?\n/);
+    expect(ids).toHaveLength(89);
+    for (const format of ['json','ubundle'] as const) {
+      expect(parseWingetImportText(generatePackScript(ids, format, false).code).ids).toEqual(ids);
+    }
+    expect(readPackIds(new URLSearchParams(packParams(ids).toString())).ids).toEqual(ids);
+    expect(readPackIds(new URLSearchParams('ids=Git.Git,git.git')).ids).toEqual(['Git.Git']);
+  });
+
+  it.each([0,1,80,81,95,100,101])('does not truncate %i imported IDs', async size => {
+    const ids = Array.from({length:size}, (_,i)=> 'Test.Package'+i);
+    expect(parseWingetImportText(JSON.stringify(ids)).ids).toEqual(ids);
+    const { app } = await import('./app');
+    const res = await app.request('/pack.ps1?' + packParams(ids));
+    expect(res.status).toBe(size && size <= 100 ? 200 : 400);
+  });
+});

@@ -1,3 +1,5 @@
+import { installCommand, queryVersionsCommand } from '../shared/wingetCommand.js';
+import { publicationLabel } from '../shared/publication.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import satori, { type Font } from 'satori';
@@ -90,6 +92,7 @@ async function resolveFontsForText(text: string): Promise<Font[]> {
 
 function formatEtaEn(pr: InflightPrItem | null): string {
   if (!pr) return 'Checking...';
+  if (pr.publication) return publicationLabel(pr.publication, 'en');
   if (pr.mergedAt && pr.labels.includes('CDN-Synced')) return 'Published on CDN';
   if (pr.stage === 'blocked') return 'Action Required';
   const minM = pr.etaMinMinutes ?? pr.estimatedWaitMinutes;
@@ -199,9 +202,9 @@ export async function renderPrOgPng(
 
   const badge =
     pr?.mergedAt || pr?.stage === 'publishing'
-      ? { text: pr?.mergedAt ? 'PUBLISHED' : 'APPROVED', bg: 'rgba(34,197,139,0.18)', fg: '#34D399' }
+      ? { text: pr?.publication ? publicationLabel(pr.publication, 'en') : 'APPROVED', bg: 'rgba(34,197,139,0.18)', fg: '#34D399' }
       : pr?.stage === 'blocked'
-        ? { text: 'NEEDS FIX', bg: 'rgba(242,99,99,0.18)', fg: '#F87171' }
+        ? { text: pr.publication === 'closed' ? 'CLOSED' : 'NEEDS FIX', bg: 'rgba(242,99,99,0.18)', fg: '#F87171' }
         : { text: `PR #${prNumber}`, bg: 'rgba(49,142,253,0.18)', fg: '#60A5FA' };
 
   const progressPct = pr?.mergedAt
@@ -502,14 +505,10 @@ export async function renderPackageOgPng(
   const verBadge = pkg?.latestVersion
     ? { text: `v${pkg.latestVersion}`, bg: 'rgba(34,197,139,0.18)', fg: '#34D399' }
     : inflightPr
-      ? { text: `IN REVIEW #${inflightPr.prNumber}`, bg: 'rgba(242,169,59,0.18)', fg: '#FBBF24' }
+      ? { text: inflightPr.publication ? publicationLabel(inflightPr.publication, 'en') : `IN REVIEW #${inflightPr.prNumber}`, bg: 'rgba(242,169,59,0.18)', fg: '#FBBF24' }
       : { text: 'WINGET PACKAGE', bg: 'rgba(49,142,253,0.18)', fg: '#60A5FA' };
 
-  const cmd = pkg?.latestVersion
-    ? `winget install -e --id ${canonicalId}`
-    : inflightPr
-      ? `gh pr checkout ${inflightPr.prNumber} -R microsoft/winget-pkgs`
-      : `winget install -e --id ${canonicalId}`;
+  const cmd = (pkg?.latestVersion && installCommand(canonicalId)) || queryVersionsCommand(canonicalId) || canonicalId;
 
   const fonts = await resolveFontsForText(`${name} ${publisher} ${canonicalId}`);
 

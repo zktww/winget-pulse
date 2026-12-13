@@ -1,3 +1,5 @@
+import { beforeAll, afterAll, vi } from 'vitest';
+import { github } from '../../tests/github';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { app } from './app.js';
 import { renderCoreSitemapXml, renderSeoHtml, resetHtmlShellCacheForTests } from './seo.js';
@@ -36,6 +38,9 @@ function parseSeoSignals(html: string) {
     h1s: extractTagHrefs(html, /<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)
   };
 }
+
+beforeAll(() => { vi.stubGlobal('fetch', async (url: string) => github(url)); });
+afterAll(() => { vi.unstubAllGlobals(); });
 
 describe('renderSeoHtml canonical & hreflang deduplication', () => {
   beforeEach(() => {

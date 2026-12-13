@@ -207,3 +207,12 @@ body {
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+:where(button, a, summary, input, select, textarea):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
+}
+
+@media (max-width: 767px) {
+  html { scroll-padding-bottom: 5rem; }
+}

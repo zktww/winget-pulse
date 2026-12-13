@@ -1,3 +1,5 @@
+import { installCommand, queryVersionsCommand } from '../shared/wingetCommand.js';
+import { publicationLabel } from '../shared/publication.js';
 import type {
   BadgeStyleOptions,
   InflightPrItem,
@@ -16,6 +18,7 @@ function esc(raw: string | number | null | undefined): string {
 
 export function formatEtaRangeZh(pr: InflightPrItem | null): string {
   if (!pr) return '查询中';
+  if (pr.publication) return publicationLabel(pr.publication, 'zh');
   if (pr.mergedAt && pr.labels.includes('CDN-Synced')) return '已发布上线';
   if (pr.stage === 'blocked') return '等待作者修复';
   const minM = pr.etaMinMinutes ?? pr.estimatedWaitMinutes;
@@ -179,17 +182,20 @@ export function renderPrBadgeSvg(
 
   if (pr) {
     const ver = pr.targetVersion ? `v${pr.targetVersion}` : '';
-    if (pr.mergedAt && pr.labels.includes('CDN-Synced')) {
+    if (pr.publication === 'published') {
       rightText = ver || 'published';
       titleDetail = ver ? `published ${ver}` : 'published';
       color = '#0E9F6E';
+    } else if (pr.publication) {
+      rightText = publicationLabel(pr.publication, 'en').toLowerCase();
+      titleDetail = pr.publishedVersion ? `${rightText} · current v${pr.publishedVersion}` : rightText;
     } else if (pr.stage === 'publishing') {
       rightText = pr.mergedAt ? 'syncing' : 'approved';
       titleDetail = pr.mergedAt ? `syncing CDN ${ver}`.trim() : `approved ${ver}`.trim();
       color = '#0E9F6E';
     } else if (pr.stage === 'moderator' && pr.lane !== 'newpkg') {
       if (pr.queueRank !== null) {
-        rightText = `#${pr.queueRank}/${pr.laneTotal || '?'}`;
+        rightText = `${pr.rankSource === 'estimated' ? '~' : ''}#${pr.queueRank}/${pr.laneTotal || '?'}`;
         titleDetail = `update queue ${rightText}`;
       } else {
         rightText = 'queued';
@@ -199,8 +205,8 @@ export function renderPrBadgeSvg(
     } else if (pr.stage === 'moderator' && pr.lane === 'newpkg') {
       if (pr.queueRank !== null) {
         const rStr = pr.queueRank.toLocaleString('en-US');
-        const tStr = (pr.laneTotal || 5000).toLocaleString('en-US');
-        rightText = `#${rStr}/${tStr}`;
+        const tStr = pr.laneTotal ? pr.laneTotal.toLocaleString('en-US') : '?';
+        rightText = `${pr.rankSource === 'estimated' ? '~' : ''}#${rStr}/${tStr}`;
         titleDetail = `new-package queue ${rightText}`;
       } else {
         rightText = 'queued';
@@ -290,7 +296,7 @@ export function renderPackageOgSvg(pkg: PackageSummary | null, packageId: string
   const name = pkg?.name ?? packageId;
   const pub = pkg?.publisher ?? 'WinGet Community';
   const ver = pkg?.latestVersion ? `v${pkg.latestVersion}` : 'Unlisted';
-  const cmd = `winget install -e --id ${pkg?.id ?? packageId}`;
+  const cmd = (pkg?.latestVersion && installCommand(pkg.id)) || queryVersionsCommand(packageId) || packageId;
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   <defs>

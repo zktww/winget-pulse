@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { MigrationPanel, type MigrationImport } from '../components/MigrationPanel';
+import { parseInventory } from '../lib/migration';
+import { SavedPacks } from '../components/SavedPacks';
+import { normalizeIds, packParams, PACK_LIMIT } from '../../shared/packIds';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PackageSummary } from '../../shared/types';
 import {
   generatePackScript,
@@ -26,8 +30,9 @@ interface PackPageViewProps {
   urlPreset?: string;
   selectedPack: string[];
   locale: Locale;
-  onReplacePack: (ids: string[]) => void;
-  onRemoveFromPack: (id: string) => void;
+  onReplacePack: (ids: string[]) => boolean;
+  previousPack: string[] | null;
+  rejected?: number;
   onNavigate: (route: RouteState, opts?: { replace?: boolean }) => void;
   onOpenPalette: () => void;
   onToast: (msg: string) => void;
@@ -41,12 +46,24 @@ export function PackPageView({
   selectedPack,
   locale,
   onReplacePack,
-  onRemoveFromPack,
+  previousPack,
+  rejected = 0,
   onNavigate,
   onOpenPalette,
   onToast
 }: PackPageViewProps) {
-  const activeIds = urlIds.length > 0 ? urlIds : selectedPack;
+  const [batches, setBatches] = useState<string[][]>([]);
+  const [batchIndex, setBatchIndex] = useState(0);
+  const [importNote, setImportNote] = useState('');
+  const preview = urlIds.length > 0 || rejected > 0;
+  const sourceIds = preview ? urlIds : selectedPack;
+  const activeIds = useMemo(() => sourceIds.length > PACK_LIMIT
+    ? sourceIds.slice(batchIndex * PACK_LIMIT, (batchIndex + 1) * PACK_LIMIT)
+    : sourceIds, [sourceIds, batchIndex]);
+  const mergedIds = normalizeIds([...selectedPack, ...activeIds]).ids;
+  const added = mergedIds.length - selectedPack.length;
+  const removed = mergedIds.length - activeIds.length;
+  const changed = added > 0 || removed > 0;
   const [resolved, setResolved] = useState<PackageSummary[]>([]);
   const [actionMode, setActionMode] = useState<PackActionMode>(urlMode || 'install');
   const [format, setFormat] = useState<PackExportFormat>(() =>
@@ -58,17 +75,11 @@ export function PackPageView({
   const [galleryExpanded, setGalleryExpanded] = useState<boolean>(() => activeIds.length === 0);
   const [silent, setSilent] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
+  const [migrationImport, setMigrationImport] = useState<MigrationImport | null>(null);
   const [importText, setImportText] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (urlIds.length > 0) {
-      onReplacePack(urlIds);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [urlIds.join(',')]);
 
   useEffect(() => {
     setActivePresetKey(urlPreset);
@@ -80,11 +91,13 @@ export function PackPageView({
       setGalleryExpanded(true);
       return;
     }
+    setResolved([]);
+    const controller = new AbortController();
     let cancelled = false;
     (async () => {
       try {
         const res = await fetch(
-          `/api/packages/batch?ids=${encodeURIComponent(activeIds.join(','))}`
+          `/api/packages/batch?${packParams(activeIds)}`, { signal: controller.signal }
         );
         if (!res.ok) return;
         const json = (await res.json()) as { items: PackageSummary[] };
@@ -95,6 +108,7 @@ export function PackPageView({
     })();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [activeIds]);
 
@@ -110,8 +124,9 @@ export function PackPageView({
     }
   }, [urlMode]);
 
-  // Mirror custom pack title, preset & install/upgrade mode to URL so share links preserve state
+  // Keep the local editor at /pack. Only an explicit preview mirrors its IDs into the URL.
   useEffect(() => {
+    if (sourceIds.length > PACK_LIMIT || rejected > 0) return;
     const trimmedTitle = packTitle.trim().slice(0, 48);
     const matchedPreset = activePresetKey ? findPresetPackByKey(activePresetKey) : null;
     const isExactPreset =
@@ -132,13 +147,13 @@ export function PackPageView({
       locale
     );
     const currentHref = `${window.location.pathname}${window.location.search}`;
-    if (targetHref !== currentHref) {
+    if (preview && targetHref !== currentHref) {
       window.history.replaceState(null, '', targetHref);
     }
     if (trimmedTitle) {
       document.title = `${trimmedTitle} (${activeIds.length}) — WinGet Pulse`;
     }
-  }, [activeIds, packTitle, actionMode, activePresetKey, locale]);
+  }, [activeIds, packTitle, actionMode, activePresetKey, locale, preview]);
 
   const cleanTitle = packTitle.trim().slice(0, 48);
   const matchedPresetForShare = activePresetKey ? findPresetPackByKey(activePresetKey) : null;
@@ -167,7 +182,7 @@ export function PackPageView({
         })
       : null;
 
-  const ps1Params = new URLSearchParams({ ids: activeIds.join(',') });
+  const ps1Params = packParams(activeIds);
   if (actionMode === 'upgrade') ps1Params.set('mode', 'upgrade');
   if (!silent) ps1Params.set('silent', '0');
   if (cleanTitle) ps1Params.set('title', cleanTitle);
@@ -175,10 +190,11 @@ export function PackPageView({
   const oneLinerCmd = `irm "${oneLinerUrl}" | iex`;
 
   const applyIds = (nextIds: string[], presetTitle?: string, presetKey?: string) => {
+    setBatchIndex(0);
     const nextTitle = presetTitle !== undefined ? presetTitle : cleanTitle;
     if (presetTitle !== undefined) setPackTitle(presetTitle);
     setActivePresetKey(presetKey);
-    onReplacePack(nextIds);
+
     onNavigate(
       {
         name: 'pack',
@@ -210,7 +226,23 @@ export function PackPageView({
   };
 
   const handleImportContent = (raw: string, mergeWithExisting = false) => {
-    const { ids, skippedSystemCount, skippedOtherManagerCount, detectedFormat } =
+    // Review versioned WinGet exports locally before putting IDs into the share URL.
+    const inventory = parseInventory(raw);
+    if (inventory && !inventory.items.length && inventory.skipped > 0) {
+      onToast(locale === 'zh' ? '清单中没有支持的 WinGet 项' : 'No supported WinGet entries');
+      return;
+    }
+    if (inventory && (inventory.hasVersions || inventory.skipped > 0)) {
+      setMigrationImport({
+        inventory,
+        importIdsOnly: () => handleImportContent(
+          JSON.stringify(inventory.items.map(item => item.id)), mergeWithExisting
+        )
+      });
+      setImportOpen(false);
+      return;
+    }
+    const { ids, skippedInvalidCount, skippedSystemCount, skippedOtherManagerCount, detectedFormat } =
       parseWingetImportText(raw);
     if (ids.length === 0) {
       onToast(
@@ -221,14 +253,18 @@ export function PackPageView({
       return;
     }
     const merged = mergeWithExisting
-      ? Array.from(new Set([...activeIds, ...ids])).slice(0, 80)
+      ? normalizeIds([...activeIds, ...ids]).ids
       : ids;
     trackEvent('import_pack_file', {
       detected_format: detectedFormat,
       count: ids.length,
       merged: mergeWithExisting
     });
-    applyIds(merged, mergeWithExisting ? cleanTitle : '', undefined);
+    const groups: string[][] = [];
+    for (let i = 0; i < merged.length; i += PACK_LIMIT) groups.push(merged.slice(i, i + PACK_LIMIT));
+    setBatchIndex(0);
+    setBatches(groups.length > 1 ? groups : []);
+    applyIds(groups[0], mergeWithExisting ? cleanTitle : '', undefined);
     setImportOpen(false);
     setImportText('');
     const notes: string[] = [];
@@ -246,6 +282,8 @@ export function PackPageView({
           : `skipped ${skippedOtherManagerCount} non-WinGet entries`
       );
     }
+    if (skippedInvalidCount) notes.push(locale === 'zh' ? `无效 ID ${skippedInvalidCount} 项` : `${skippedInvalidCount} invalid IDs`);
+    setImportNote(notes.join(' · '));
     const sourceBadge =
       detectedFormat === 'ubundle'
         ? 'UniGetUI .ubundle'
@@ -291,12 +329,12 @@ export function PackPageView({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
-            {locale === 'zh' ? '批量装机清单 & 精选广场' : 'Shareable Setup Packs & Curated Gallery'}
+            {locale === 'zh' ? '批量装机清单' : 'Windows setup packs'}
           </h1>
           <p className="text-[13px] mt-1" style={{ color: 'var(--muted)' }}>
             {locale === 'zh'
-              ? '挑选场景方案或自由组合软件，一键执行 PowerShell 直装、导出官方 .winget DSC / winget import JSON / UniGetUI (.ubundle)。'
-              : 'Pick a curated scenario pack or customize your own — run via irm | iex, or export .winget DSC, winget JSON, and UniGetUI .ubundle.'}
+              ? '核对软件与版本，保存、分享或导出安装脚本。'
+              : 'Review your apps, save a copy or export an install script.'}
           </p>
         </div>
 
@@ -334,6 +372,51 @@ export function PackPageView({
         </div>
       </div>
 
+      <MigrationPanel locale={locale} activeIds={activeIds} preview={preview}
+        incoming={migrationImport} setIncoming={setMigrationImport} />
+
+      <div className="rounded-2xl p-4 mt-5 text-[13px] space-y-3" style={{ background: 'var(--s1)' }}>
+        <div className="flex flex-wrap gap-3 items-center">
+          <b>{locale === 'zh' ? `本机清单 · ${selectedPack.length} 项` : `Saved locally · ${selectedPack.length} apps`}</b>
+          {previousPack && <button type="button" className="underline cursor-pointer" onClick={() => {
+            if (onReplacePack(previousPack)) onNavigate({ name: 'pack', ids: [] }, { replace: true });
+          }}>{locale === 'zh' ? '撤销上次保存' : 'Undo last save'}</button>}
+        </div>
+        <SavedPacks ids={activeIds} locale={locale} preview={applyIds} notify={onToast} />
+        {sourceIds.length > PACK_LIMIT && <div className="flex gap-3 flex-wrap">
+          {locale === 'zh' ? '每批最多 100 项，请逐批导出' : 'Export each batch separately, up to 100 apps each'}
+          {Array.from({ length: Math.ceil(sourceIds.length / PACK_LIMIT) }, (_, index) =>
+            <button className="cursor-pointer underline" key={index} onClick={() => setBatchIndex(index)}>#{index+1}</button>)}
+        </div>}
+        {preview && changed && activeIds.length > 0 && <>
+          {mergedIds.length > PACK_LIMIT && <p role="alert">{locale === 'zh' ? '合并后超过 100 项，请先保存副本或分批导出。' : 'Over 100 apps after merging. Save a copy or export separately.'}</p>}
+          <p>{locale === 'zh' ? `正在预览，尚未保存。新增 ${added} 项，已有 ${activeIds.length - added} 项。替换将移除 ${removed} 项。`
+            : `Unsaved preview · ${added} new · ${activeIds.length - added} already saved · replacing removes ${removed}.`}</p>
+          {removed > 0 && <details>
+            <summary className="cursor-pointer">{locale === 'zh' ? '查看替换时移除的项目' : 'Review removals'}</summary>
+            <p className="mt-2 break-all">{selectedPack.filter(id => !activeIds.some(active => active.toLowerCase() === id.toLowerCase())).join(' · ')}</p>
+          </details>}
+          <div className="flex gap-2 flex-wrap">
+            <button disabled={added === 0 || mergedIds.length > PACK_LIMIT} className="rounded-xl px-4 py-2 text-white cursor-pointer disabled:opacity-45" style={{ background: 'var(--brand)' }} onClick={() => {
+              if (onReplacePack(mergedIds)) onNavigate({ name: 'pack', ids: mergedIds, title: cleanTitle, mode: actionMode }, { replace: true });
+            }}>{locale === 'zh' ? '合并到我的清单' : 'Merge into my pack'}</button>
+            <button className="rounded-xl px-4 py-2 cursor-pointer" style={{ background: 'var(--s0)' }} onClick={() => onReplacePack(activeIds)}>
+              {locale === 'zh' ? '替换本机清单' : 'Replace saved pack'}
+            </button>
+            <button className="px-2 cursor-pointer" onClick={() => onNavigate({ name: 'pack', ids: [] }, { replace: true })}>{locale === 'zh' ? '放弃预览' : 'Discard preview'}</button>
+          </div>
+        </>}
+        {rejected > 0 && <p role="alert">{locale === 'zh' ? `跳过 ${rejected} 个无效 ID` : `Skipped ${rejected} invalid IDs`}</p>}
+        {importNote && <p role="status">{importNote}</p>}
+        {resolved.some(p => !p.latestVersion) && <p role="status" className="break-all">
+          {locale === 'zh' ? '目录未收录，请在运行前核对 ' : 'Unlisted, verify before running '}
+          {resolved.filter(p => !p.latestVersion).map(p => p.id).join(' · ')}
+        </p>}
+        {batches.length > 1 && <div className="flex gap-2 flex-wrap items-center">
+          {locale === 'zh' ? '已分批，请逐批导出后再离开' : 'Export each batch before leaving'}
+          {batches.map((batch, index) => <button key={index} className="cursor-pointer underline" onClick={() => applyIds(batch)}>#{index+1} ({batch.length})</button>)}
+        </div>}
+      </div>
       {/* Import winget export JSON / UniGetUI .ubundle / text drawer */}
       {importOpen ? (
         <div
@@ -357,8 +440,8 @@ export function PackPageView({
             <div>
               <b className="text-[14px]">
                 {locale === 'zh'
-                  ? '导入旧电脑配置或 UniGetUI 软件包束（自动过滤 VC++ / Xaml 等系统运行库噪音）'
-                  : 'Import from winget export JSON, UniGetUI .ubundle, .winget DSC, or package IDs'}
+                  ? '普通导入只保留包 ID，带版本的 WinGet 清单会先在换机助手中预览'
+                  : 'Regular packs keep IDs only. Versioned WinGet exports open in PC migration for review.'}
               </b>
               <div className="text-[12px] mt-0.5 flex flex-wrap items-center gap-2" style={{ color: 'var(--muted)' }}>
                 <span>
@@ -445,160 +528,18 @@ export function PackPageView({
         </div>
       ) : null}
 
-      {/* Curated Scenario Pack Gallery */}
-      <section className="mt-6 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 text-[12px]">
-            {groupTabs.map((tab) => {
-              const active = galleryGroup === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => {
-                    setGalleryGroup(tab.key);
-                    setGalleryExpanded(true);
-                  }}
-                  className="px-3 py-1.5 rounded-full whitespace-nowrap font-medium cursor-pointer transition-colors"
-                  style={{
-                    background: active ? 'var(--brand)' : 'var(--s1)',
-                    color: active ? '#FFFFFF' : 'var(--ink)'
-                  }}
-                >
-                  {locale === 'zh' ? tab.zh : tab.en}
-                </button>
-              );
-            })}
-          </div>
-
-          {galleryGroup === 'all' && activeIds.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => setGalleryExpanded((v) => !v)}
-              className="text-[12px] font-semibold cursor-pointer hover:underline"
-              style={{ color: 'var(--brand)' }}
-            >
-              {galleryExpanded
-                ? locale === 'zh'
-                  ? '收起方案广场 ▴'
-                  : 'Collapse Gallery ▴'
-                : locale === 'zh'
-                  ? `展开全部 ${PRESET_PACKS.length} 套精选方案 ▾`
-                  : `View all ${PRESET_PACKS.length} curated packs ▾`}
-            </button>
-          ) : null}
-        </div>
-
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          {visiblePresets.map((preset) => {
-            const isSelectedPreset =
-              activePresetKey === preset.key && preset.ids.join(',') === activeIds.join(',');
-            const presetTitle = locale === 'zh' ? preset.titleZh : preset.titleEn;
-            const presetOneLinerSp = new URLSearchParams({
-              ids: preset.ids.join(','),
-              title: presetTitle
-            });
-            const presetOneLiner = `irm "${window.location.origin}/pack.ps1?${presetOneLinerSp.toString()}" | iex`;
-
-            return (
-              <div
-                key={preset.key}
-                onClick={() => applyPresetPack(preset)}
-                className="rounded-2xl p-4 flex flex-col justify-between gap-3 card-hover cursor-pointer transition-all"
-                style={{
-                  background: 'var(--s1)',
-                  border: isSelectedPreset ? '1.5px solid var(--brand)' : '1px solid transparent'
-                }}
-              >
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <b className="text-[14px] truncate">
-                      {preset.emoji} {presetTitle}
-                    </b>
-                    <span className="text-[11px] px-2 py-0.5 rounded-full tint-brand shrink-0">
-                      {locale === 'zh' ? preset.usesLabelZh : preset.usesLabelEn}
-                    </span>
-                  </div>
-
-                  {/* App Icon Stack */}
-                  <div className="flex items-center gap-1.5">
-                    {preset.ids.slice(0, 5).map((id) => (
-                      <AppAvatar
-                        key={`${preset.key}-${id}`}
-                        id={id}
-                        name={id.split('.').pop() || id}
-                        size="sm"
-                      />
-                    ))}
-                    {preset.ids.length > 5 ? (
-                      <span
-                        className="h-8 px-2 rounded-xl text-[11px] mono font-semibold inline-flex items-center justify-center"
-                        style={{ background: 'var(--s0)', color: 'var(--muted)' }}
-                      >
-                        +{preset.ids.length - 5}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <p className="text-[12px] leading-relaxed line-clamp-2" style={{ color: 'var(--muted)' }}>
-                    {locale === 'zh' ? preset.descZh : preset.descEn}
-                  </p>
-                </div>
-
-                <div className="pt-1 flex items-center justify-between gap-2">
-                  <span
-                    className="text-[11.5px] font-semibold"
-                    style={{ color: isSelectedPreset ? 'var(--ok)' : 'var(--brand)' }}
-                  >
-                    {isSelectedPreset
-                      ? locale === 'zh'
-                        ? '✓ 当前已载入'
-                        : '✓ Active Pack'
-                      : locale === 'zh'
-                        ? '载入并微调 →'
-                        : 'Load & Customize →'}
-                  </span>
-                  <div onClick={(e) => e.stopPropagation()}>
-                    <CopyButton
-                      text={presetOneLiner}
-                      label={locale === 'zh' ? '⚡ 一行直装' : '⚡ One-Liner'}
-                      locale={locale}
-                      title={presetOneLiner}
-                      analyticsEvent="copy_pack_oneliner"
-                      analyticsParams={{
-                        source: 'preset_card',
-                        preset_key: preset.key,
-                        count: preset.ids.length
-                      }}
-                      onCopied={() =>
-                        onToast(
-                          locale === 'zh'
-                            ? `已复制「${preset.titleZh}」PowerShell 一行直装命令`
-                            : `Copied "${preset.titleEn}" PowerShell one-liner`
-                        )
-                      }
-                      className="h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-[var(--s0)] hover:opacity-90"
-                    />
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
       {activeIds.length === 0 ? (
         <div
           className="mt-8 rounded-3xl p-10 text-center space-y-3"
           style={{ background: 'var(--s1)' }}
         >
           <div className="text-[16px] font-semibold">
-            {locale === 'zh' ? '还没有选择任何软件' : 'No packages selected yet'}
+            {locale === 'zh' ? '普通装机单尚未选择软件' : 'No apps in the regular pack yet'}
           </div>
           <p className="text-[13px]" style={{ color: 'var(--muted)' }}>
             {locale === 'zh'
-              ? '点击上方任意精选方案快速载入，或按 ⌘K 搜索 1.66 万款软件自由组合。'
-              : 'Choose any curated scenario pack above or press ⌘K to search 16,600+ packages.'}
+              ? '选择下方方案，或按 ⌘K 搜索软件。'
+              : 'Choose a preset below or press ⌘K to search for apps.'}
           </p>
           <button
             type="button"
@@ -612,7 +553,7 @@ export function PackPageView({
       ) : (
         <div ref={editorRef} className="mt-8 grid lg:grid-cols-5 gap-6">
           {/* Left: Resolved Package Cards */}
-          <div className="lg:col-span-2 space-y-2.5">
+          <div className="lg:col-span-2 space-y-2.5 max-h-[54vh] lg:max-h-[74vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="text-[14px] font-semibold">
                 {locale === 'zh'
@@ -621,11 +562,11 @@ export function PackPageView({
               </h2>
               <button
                 type="button"
-                onClick={() => applyIds([], '', undefined)}
+                onClick={() => { if ((!preview || !changed) && !onReplacePack([])) return; applyIds([], '', undefined); }}
                 className="text-[12px] cursor-pointer hover:underline"
                 style={{ color: 'var(--err)' }}
               >
-                {locale === 'zh' ? '清空' : 'Clear'}
+                {preview && changed ? (locale === 'zh' ? '关闭预览' : 'Close preview') : (locale === 'zh' ? '清空' : 'Clear')}
               </button>
             </div>
 
@@ -664,15 +605,9 @@ export function PackPageView({
                 <button
                   type="button"
                   onClick={() => {
-                    const next = activeIds.filter((x) => x !== pkg.id);
-                    setActivePresetKey(undefined);
-                    onRemoveFromPack(pkg.id);
-                    onNavigate({
-                      name: 'pack',
-                      ids: next,
-                      title: cleanTitle || undefined,
-                      mode: actionMode === 'upgrade' ? 'upgrade' : undefined
-                    });
+                    const next = activeIds.filter(x => x.toLowerCase() !== pkg.id.toLowerCase());
+                    if (!next.length && !changed && !onReplacePack([])) return;
+                    applyIds(next);
                   }}
                   aria-label={`Remove ${pkg.id}`}
                   className="w-7 h-7 rounded-lg grid place-items-center text-[12px] cursor-pointer"
@@ -685,7 +620,7 @@ export function PackPageView({
           </div>
 
           {/* Right: Custom Pack Title + Install/Upgrade Mode + One-Liner + Multi-Format Export */}
-          <div className="lg:col-span-3 rounded-3xl p-5 sm:p-6 space-y-4" style={{ background: 'var(--s1)' }}>
+          <div className="lg:col-span-3 min-w-0 rounded-3xl p-5 sm:p-6 space-y-4" style={{ background: 'var(--s1)' }}>
             {/* Pack Title & Install / Upgrade Action Switcher */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
               <input
@@ -915,6 +850,147 @@ export function PackPageView({
           </div>
         </div>
       )}
+      {/* Curated Scenario Pack Gallery */}
+      <section className="mt-6 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 text-[12px]">
+            {groupTabs.map((tab) => {
+              const active = galleryGroup === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => {
+                    setGalleryGroup(tab.key);
+                    setGalleryExpanded(true);
+                  }}
+                  className="px-3 py-1.5 rounded-full whitespace-nowrap font-medium cursor-pointer transition-colors"
+                  style={{
+                    background: active ? 'var(--brand)' : 'var(--s1)',
+                    color: active ? '#FFFFFF' : 'var(--ink)'
+                  }}
+                >
+                  {locale === 'zh' ? tab.zh : tab.en}
+                </button>
+              );
+            })}
+          </div>
+
+          {galleryGroup === 'all' && activeIds.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setGalleryExpanded((v) => !v)}
+              className="text-[12px] font-semibold cursor-pointer hover:underline"
+              style={{ color: 'var(--brand)' }}
+            >
+              {galleryExpanded
+                ? locale === 'zh'
+                  ? '收起方案广场 ▴'
+                  : 'Collapse Gallery ▴'
+                : locale === 'zh'
+                  ? `展开全部 ${PRESET_PACKS.length} 套精选方案 ▾`
+                  : `View all ${PRESET_PACKS.length} curated packs ▾`}
+            </button>
+          ) : null}
+        </div>
+
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          {visiblePresets.map((preset) => {
+            const isSelectedPreset =
+              activePresetKey === preset.key && preset.ids.join(',') === activeIds.join(',');
+            const presetTitle = locale === 'zh' ? preset.titleZh : preset.titleEn;
+            const presetOneLinerSp = new URLSearchParams({
+              ids: preset.ids.join(','),
+              title: presetTitle
+            });
+            const presetOneLiner = `irm "${window.location.origin}/pack.ps1?${presetOneLinerSp.toString()}" | iex`;
+
+            return (
+              <div
+                key={preset.key}
+                onClick={() => applyPresetPack(preset)}
+                className="rounded-2xl p-4 flex flex-col justify-between gap-3 card-hover cursor-pointer transition-all"
+                style={{
+                  background: 'var(--s1)',
+                  border: isSelectedPreset ? '1.5px solid var(--brand)' : '1px solid transparent'
+                }}
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <b className="text-[14px] truncate">
+                      {preset.emoji} {presetTitle}
+                    </b>
+                    <span className="text-[11px] px-2 py-0.5 rounded-full tint-brand shrink-0">
+                      {preset.ids.length} {locale === 'zh' ? '款软件' : 'apps'}
+                    </span>
+                  </div>
+
+                  {/* App Icon Stack */}
+                  <div className="flex items-center gap-1.5">
+                    {preset.ids.slice(0, 5).map((id) => (
+                      <AppAvatar
+                        key={`${preset.key}-${id}`}
+                        id={id}
+                        name={id.split('.').pop() || id}
+                        size="sm"
+                      />
+                    ))}
+                    {preset.ids.length > 5 ? (
+                      <span
+                        className="h-8 px-2 rounded-xl text-[11px] mono font-semibold inline-flex items-center justify-center"
+                        style={{ background: 'var(--s0)', color: 'var(--muted)' }}
+                      >
+                        +{preset.ids.length - 5}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <p className="text-[12px] leading-relaxed line-clamp-2" style={{ color: 'var(--muted)' }}>
+                    {locale === 'zh' ? preset.descZh : preset.descEn}
+                  </p>
+                </div>
+
+                <div className="pt-1 flex items-center justify-between gap-2">
+                  <span
+                    className="text-[11.5px] font-semibold"
+                    style={{ color: isSelectedPreset ? 'var(--ok)' : 'var(--brand)' }}
+                  >
+                    {isSelectedPreset
+                      ? locale === 'zh'
+                        ? '✓ 当前已载入'
+                        : '✓ Active Pack'
+                      : locale === 'zh'
+                        ? '载入并微调 →'
+                        : 'Load & Customize →'}
+                  </span>
+                  <div onClick={(e) => e.stopPropagation()}>
+                    <CopyButton
+                      text={presetOneLiner}
+                      label={locale === 'zh' ? '⚡ 一行直装' : '⚡ One-Liner'}
+                      locale={locale}
+                      title={presetOneLiner}
+                      analyticsEvent="copy_pack_oneliner"
+                      analyticsParams={{
+                        source: 'preset_card',
+                        preset_key: preset.key,
+                        count: preset.ids.length
+                      }}
+                      onCopied={() =>
+                        onToast(
+                          locale === 'zh'
+                            ? `已复制「${preset.titleZh}」PowerShell 一行直装命令`
+                            : `Copied "${preset.titleEn}" PowerShell one-liner`
+                        )
+                      }
+                      className="h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-[var(--s0)] hover:opacity-90"
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
     </div>
   );
 }
