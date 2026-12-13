@@ -8,7 +8,6 @@ permissions:
   contents: read
 jobs:
   offline:
-    # Playwright 1.58.2 ships a dependency map for Ubuntu 24.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -20,8 +19,16 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:fixture
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:browser
+      - name: Run browser checks
+        timeout-minutes: 4
+        run: |
+          if command -v google-chrome >/dev/null; then
+            google-chrome --version
+            export PULSE_USE_CHROME=1
+          else
+            pnpm exec playwright install --only-shell chromium
+          fi
+          pnpm test:browser
   windows:
     runs-on: windows-latest
     timeout-minutes: 10

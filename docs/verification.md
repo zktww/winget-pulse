@@ -5,7 +5,7 @@
 | 检查 | 方法 |
 | --- | --- |
 | 不依赖远程 API 的构建和回归 | `pnpm test:fixture` 使用 `tmp/test-data`，不会覆盖生产索引。测试模拟正常、部分缺失、超时、限流、上游失败和真实 404 |
-| 浏览器 | 先运行上一步和 `pnpm exec playwright install chromium`，再运行 `pnpm test:browser`。使用独立浏览器配置和本地响应 |
+| 浏览器 | 先运行上一步。已安装 Chrome 时运行 `PULSE_USE_CHROME=1 pnpm test:browser`。也可以运行 `pnpm exec playwright install --only-shell chromium` 和 `pnpm test:browser`。两种方式都使用独立浏览器配置和本地响应 |
 | 真实目录 | `pnpm build` 下载微软索引，然后运行 `pnpm test` 和 `pnpm check:catalog`。显式过滤的系统组件单列计数 |
 | Windows | `pwsh -File tests/pack-windows.ps1` 使用替身记录参数。真实安装与升级需另外在可回滚的 Windows 环境验收 |
 | 部署预览 | 检查中文和英文页面、`/api/v2/overview`、`/pr/482214`、`/badge/pr/476977.svg`、`/sitemap.xml`、`/sitemap.txt` 和各 XML 分片。使用相同目录版本比对集合 |

@@ -13,7 +13,9 @@ process.env.PULSE_FIXTURE = '1';
 process.env.GITHUB_TOKEN = 'offline';
 const { app } = await import('../src/server/app.ts');
 globalThis.fetch = async input => github(input);
-const browser = await chromium.launch();
+const browser = await chromium.launch({
+  channel: process.env.PULSE_USE_CHROME === '1' ? 'chrome' : undefined
+});
 try {
   const page = await browser.newPage();
   await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
