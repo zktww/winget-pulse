@@ -21,6 +21,21 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 
+it('reports the package release version in health and OpenAPI', async () => {
+  const { app } = await import('./app');
+  const { version } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  expect(await (await app.request('/api/health')).json()).toMatchObject({ version });
+  expect(await (await app.request('/openapi.json')).json()).toMatchObject({ info: { version } });
+});
+
+// Advancing the PR clock also triggers the background catalog HEAD probe.
+// Keep it pinned to whichever database (real or fixture) this run loaded.
+function sameCatalog(url: string, dataDir: string) {
+  if (!url.startsWith('https://cdn.winget.microsoft.com/')) return github(url);
+  const { etag } = JSON.parse(fs.readFileSync(dataDir + '/catalog-meta.json', 'utf8'));
+  return new Response(null, { headers: { etag } });
+}
+
 describe('snapshot and failure semantics', () => {
   it.each([403, 503, 'timeout'])('never reports synthetic activity or false 404 on %s', async status => {
     vi.stubGlobal('fetch', async () => {
@@ -29,6 +44,7 @@ describe('snapshot and failure semantics', () => {
     });
     const { app } = await import('./app');
     for (const path of ['/api/overview', '/api/queue', '/api/prs/482214',
+        '/api/updates', '/updates.rss', '/updates.atom', '/api/seo?__route=/updates',
         '/api/seo?__route=/pr/482214', '/api/seo?__route=/p/zktww.ChatGPTInstaller',
         '/api/packages/zktww.ChatGPTInstaller', '/api/author/example']) {
       const res = await app.request(path);
@@ -38,6 +54,39 @@ describe('snapshot and failure semantics', () => {
     }
     expect((await app.request('/api/search?q=Git.Git&local=1')).status).toBe(200);
     expect((await app.request('/api/packages/Git.Git')).status).toBe(200);
+  });
+
+  it('joins a quick refresh for concurrent overview and feed requests', async () => {
+    vi.useFakeTimers();
+    const { getOverviewData, getRecentUpdates, resolveBundledDataDir } = await import('./store');
+    const first = await getOverviewData();
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    const fetcher = vi.fn(async (url: string) => sameCatalog(url, resolveBundledDataDir()));
+    vi.stubGlobal('fetch', fetcher);
+    const [next, feed] = await Promise.all([getOverviewData(), getRecentUpdates()]);
+    expect(next.status).toBe('fresh');
+    expect(next.syncedAt).not.toBe(first.syncedAt);
+    expect(feed.syncedAt).toBe(next.syncedAt);
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/graphql'))).toHaveLength(1);
+  });
+
+  it('bounds the wait on a slow upstream and recovers after it completes', async () => {
+    vi.useFakeTimers();
+    const { getOverviewData, forceSyncAll, resolveBundledDataDir } = await import('./store');
+    const first = await getOverviewData();
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock = resolve; });
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/graphql')) await gate;
+      return sameCatalog(url, resolveBundledDataDir());
+    });
+    const pending = getOverviewData();
+    await vi.advanceTimersByTimeAsync(950);
+    expect(await pending).toMatchObject({ status: 'stale', syncedAt: first.syncedAt });
+    unblock();
+    await forceSyncAll();
+    expect((await getOverviewData()).status).toBe('fresh');
   });
 
   it('reports true zero and preserves the original sync time on refresh failure', async () => {

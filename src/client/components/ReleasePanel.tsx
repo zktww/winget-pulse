@@ -1,7 +1,10 @@
-import { ArrowRight, ArrowRightLeft, BookmarkCheck, BookmarkPlus, Database, GitMerge, GitPullRequest } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowRight, ArrowRightLeft, BookmarkCheck, BookmarkPlus, Database, ExternalLink, GitMerge, GitPullRequest } from 'lucide-react';
 import { releaseLabel, releaseState, selectRelease, type ReleaseFocus, type ReleaseSource } from '../../shared/release';
+import { compareUpstream, upstreamSource, type UpstreamResponse } from '../../shared/upstream';
 import type { PackageDetailResponse } from '../../shared/types';
 import type { Locale } from '../i18n';
+import { trackEvent } from '../lib/analytics';
 import { buildHref, withLocaleParam, type RouteState } from '../lib/router';
 import type { WatchedPrEntry } from '../lib/tracking';
 import { CopyButton } from './CopyButton';
@@ -33,6 +36,7 @@ export function ReleasePanel(props: Props) {
   const href = buildHref({ name: 'package', id: pkg.id, target: target ?? current ?? undefined, pr });
   const share = new URL(withLocaleParam(href, locale), window.location.origin).href;
   const stamp = observedAt(data.catalogUpdatedAt, locale);
+  const upstream = upstreamSource(pkg.id);
   const canWatch = source && (watched || (!changed && !stale && state !== 'published' &&
     state !== 'superseded' && state !== 'removed' && state !== 'closed'));
   const tone = state === 'published' ? 'tint-ok' : state === 'blocked' ? 'tint-err' : 'tint-warn';
@@ -94,6 +98,72 @@ export function ReleasePanel(props: Props) {
           analyticsEvent="copy_release_link" className="sm:ml-auto tint-brand font-semibold px-3 py-1.5 rounded-lg"
           onCopied={() => onToast(zh ? '版本链接已复制' : 'Release link copied')} />
       </div>
+      {upstream && <UpstreamComparison key={upstream.id} upstream={upstream} data={data}
+        locale={locale} onNavigate={onNavigate} />}
     </section>
+  );
+}
+
+function UpstreamComparison({ upstream, data, locale, onNavigate }:
+  Pick<Props, 'data' | 'locale' | 'onNavigate'> & { upstream: UpstreamResponse['source'] }) {
+  const zh = locale === 'zh';
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<UpstreamResponse | null | undefined>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 6000);
+    let active = true;
+    setResult(undefined);
+    fetch(`/api/packages/${encodeURIComponent(upstream.id)}/upstream`, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) return null;
+        const value: UpstreamResponse = await response.json();
+        return value?.source?.id === upstream.id && value.release?.tag ? value : null;
+      })
+      .then(value => { if (active) setResult(value); })
+      .catch(() => { if (active) setResult(null); })
+      .finally(() => window.clearTimeout(timer));
+    return () => { active = false; window.clearTimeout(timer); controller.abort(); };
+  }, [upstream.id, retry]);
+
+  const release = result?.release;
+  const version = release?.version;
+  // Compare against the snapshot already visible on this page, even across a catalog refresh.
+  const comparison = result && !result.stale ? compareUpstream(version ?? null, data.package.latestVersion) : 'unknown';
+  const label = result === undefined ? (zh ? '正在核对官方版本…' : 'Checking upstream…')
+    : !result ? (zh ? '暂时无法获取官方版本' : 'Release unavailable')
+    : result.stale ? (zh ? '上次查询结果，待重新核对' : 'Cached release, recheck needed')
+    : comparison === 'match' ? (zh ? '目录版本一致' : 'Matches catalog')
+    : comparison === 'upstream-newer' ? (zh ? '官方版本较新' : 'Upstream is newer')
+    : comparison === 'catalog-newer' ? (zh ? '目录版本较新' : 'Catalog is newer')
+    : (zh ? '暂无法比较版本' : 'Cannot compare versions');
+  const matching = version && !result?.stale ? selectRelease(data, { target: version }) : null;
+  const href = release ? `${upstream.url}/tag/${encodeURIComponent(release.tag)}` : upstream.url;
+  return (
+    <div className="mt-3 pt-3 space-y-2 text-xs" style={{ borderTop: '1px solid var(--line)', color: 'var(--muted)' }}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <a href={href} target="_blank" rel="noreferrer" onClick={() => trackEvent('open_upstream_release')}
+          className="inline-flex gap-1 items-center min-w-0 hover:underline break-all" style={{color:'var(--brand)'}}>
+          <span>GitHub · {upstream.repo} {release && <b className="mono">{release.tag}</b>}</span>
+          <ExternalLink size={13} className="shrink-0" aria-hidden />
+        </a>
+        <span aria-live="polite" className={comparison === 'match' ? 'tint-ok px-2 py-1 rounded-md'
+          : comparison === 'upstream-newer' ? 'tint-warn px-2 py-1 rounded-md' : ''}>{label}</span>
+        {result === null && <button type="button" className="underline cursor-pointer"
+          onClick={() => setRetry(value => value + 1)}>{zh ? '重试' : 'Retry'}</button>}
+        {matching?.source && <SpaLink to={{name:'pr', num:matching.source.prNumber}} locale={locale} onNavigate={onNavigate}
+          className="inline-flex items-center gap-1 hover:underline" style={{color:'var(--brand)'}}>
+          <GitPullRequest size={14} aria-hidden /> #{matching.source.prNumber}
+          {' · '}{releaseLabel(matching.state, locale)}
+        </SpaLink>}
+      </div>
+      {release && <div className="flex items-center flex-wrap gap-x-3 gap-y-1">
+        <span>{zh ? '官方发布' : 'Released'} · {observedAt(release.publishedAt, locale)}</span>
+        <span>{zh ? '查询于' : 'Checked'} · {observedAt(release.checkedAt, locale)}</span>
+        <a className="underline" href={upstream.manifestUrl} target="_blank" rel="noreferrer">
+          {zh ? '仓库对应的 WinGet 清单示例' : 'Example WinGet manifest'}
+        </a>
+      </div>}
+    </div>
   );
 }

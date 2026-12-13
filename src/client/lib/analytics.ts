@@ -1,6 +1,6 @@
 import { ALLOWED_UI_EVENTS } from '../../shared/events';
 import {
-  sanitizeAnalyticsEventParams,
+  allowAnalytics, ANALYTICS_OPT_OUT, sanitizeAnalyticsEventParams,
   sanitizeAnalyticsLocation,
   sanitizeAnalyticsTitle
 } from '../../shared/analyticsPrivacy';
@@ -14,7 +14,56 @@ declare global {
 }
 
 let initializedGaId: string | null = null;
-let configFetched = false;
+let pendingConfig: Promise<string | null> | undefined;
+let lastLocation = '';
+const SHARE_VISIT = 'wp-share-visit:v1';
+type ShareSource = 'readme' | 'release';
+let sessionSource: ShareSource | undefined;
+
+// Keep only an enum and a local clock. No persistent identifier, URL, package or PR number.
+function recordShareVisit(location: string) {
+  const ref = new URL(location).searchParams.get('ref');
+  const source = ref === 'readme' || ref === 'release' ? ref : undefined;
+  const now = Date.now();
+  try {
+    const storage = window.localStorage;
+    const [firstSource, timestamp, counted] = (storage.getItem(SHARE_VISIT) ?? '').split('|');
+    const first = Number(timestamp);
+    const valid = (firstSource === 'readme' || firstSource === 'release') &&
+      first > 0 && first <= now && now - first <= 7 * 86400_000;
+    if (valid && !counted && new Date(first).toDateString() !== new Date(now).toDateString()) {
+      storage.setItem(SHARE_VISIT, `${firstSource}|${first}|1`);
+      trackEvent('share_return_7d', { share_source: firstSource });
+    } else if (source && !valid) {
+      storage.setItem(SHARE_VISIT, `${source}|${now}`);
+    } else if (!valid && firstSource) {
+      storage.removeItem(SHARE_VISIT);
+    }
+  } catch { /* Optional local counters. */ }
+  if (source) sessionSource = source;
+  return source;
+}
+
+export function analyticsDisabled() {
+  try { return window.localStorage.getItem(ANALYTICS_OPT_OUT) === '1'; }
+  catch { return true; }
+}
+
+export function analyticsEnabled() {
+  return typeof window !== 'undefined' &&
+    allowAnalytics(window.location.hostname, !!window.navigator.webdriver, analyticsDisabled());
+}
+
+export function toggleAnalytics() {
+  try {
+    window.localStorage.setItem(ANALYTICS_OPT_OUT, analyticsDisabled() ? '0' : '1');
+    if (analyticsDisabled()) {
+      sessionSource = undefined;
+      window.localStorage.removeItem?.(SHARE_VISIT);
+    }
+    window.location.reload();
+  } catch { /* Storage blocked. Keep analytics disabled. */ }
+}
 
 function buildCurrentSanitizedContext(pathnameOverride?: string, titleOverride?: string) {
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://winget.zktww.cn';
@@ -23,7 +72,8 @@ function buildCurrentSanitizedContext(pathnameOverride?: string, titleOverride?:
     (typeof window !== 'undefined' ? window.location.href : '/');
   const safeLoc = sanitizeAnalyticsLocation(rawUrl, origin);
   const safeTitle = sanitizeAnalyticsTitle(
-    titleOverride ?? (typeof document !== 'undefined' ? document.title : ''),
+    titleOverride ?? (/[?&]target=/.test(rawUrl) ? 'WinGet Pulse' : undefined)
+      ?? (typeof document !== 'undefined' ? document.title : ''),
     safeLoc.pagePath
   );
   return {
@@ -76,7 +126,7 @@ function injectGtagScript(gaId: string): void {
 }
 
 export async function ensureAnalyticsReady(): Promise<string | null> {
-  if (typeof window === 'undefined') return null;
+  if (!analyticsEnabled()) return null;
   if (initializedGaId) return initializedGaId;
 
   const envId = (
@@ -89,34 +139,33 @@ export async function ensureAnalyticsReady(): Promise<string | null> {
     return id;
   }
 
-  if (configFetched) return initializedGaId;
-  configFetched = true;
-
-  try {
-    const res = await fetch('/api/config');
-    if (res.ok) {
-      const json = (await res.json()) as { gaMeasurementId?: string };
-      if (json.gaMeasurementId) {
-        injectGtagScript(json.gaMeasurementId);
-        return json.gaMeasurementId;
-      }
-    }
-  } catch {
-    // Ignore network error
-  }
-  return null;
+  // All callers share one in-flight config request, including React strict mode.
+  pendingConfig ??= fetch('/api/config').then(async res => {
+    if (!res.ok || !analyticsEnabled()) return null;
+    const { gaMeasurementId: id } = await res.json() as { gaMeasurementId?: string };
+    if (!analyticsEnabled()) return null;
+    if (id) injectGtagScript(id);
+    return id || null;
+  }).catch(() => null).finally(() => { pendingConfig = undefined; });
+  return pendingConfig;
 }
 
 export async function trackPageView(pathname: string, title?: string): Promise<void> {
-  const gaId = await ensureAnalyticsReady();
-  if (!gaId || !window.gtag) return;
+  if (!analyticsEnabled()) return;
   const ctx = buildCurrentSanitizedContext(pathname, title);
+  const gaId = await ensureAnalyticsReady();
+  if (!analyticsEnabled() || !gaId || !window.gtag || lastLocation === ctx.pageLocation) return;
+  const previous = lastLocation;
+  lastLocation = ctx.pageLocation;
   window.gtag('set', {
     page_location: ctx.pageLocation,
     page_path: ctx.pagePath,
     page_title: ctx.pageTitle
   });
+  const source = recordShareVisit(ctx.pageLocation);
   window.gtag('event', 'page_view', {
+    ...(source ? { share_source: source } : {}),
+    ...(previous ? { page_referrer: previous } : {}),
     page_path: ctx.pagePath,
     page_location: ctx.pageLocation,
     page_title: ctx.pageTitle
@@ -127,7 +176,7 @@ export function trackEvent(
   eventName: string,
   params?: Record<string, string | number | boolean>
 ): void {
-  if (typeof window === 'undefined') return;
+  if (!analyticsEnabled()) return;
 
   if (ALLOWED_UI_EVENTS.has(eventName) && typeof navigator !== 'undefined' && !navigator.webdriver) {
     try {
@@ -149,10 +198,14 @@ export function trackEvent(
   }
 
   const safeParams = sanitizeAnalyticsEventParams(params);
+  if (sessionSource && ['switch_version', 'copy_query_cmd', 'copy_install_cmd', 'open_upstream_release',
+    'watch_first', 'watch_target', 'watch_package'].includes(eventName)) {
+    safeParams.share_source = sessionSource;
+  }
 
   void (async () => {
     const gaId = initializedGaId ?? (await ensureAnalyticsReady());
-    if (gaId && window.gtag) {
+    if (gaId && analyticsEnabled() && window.gtag) {
       const ctx = buildCurrentSanitizedContext();
       window.gtag('set', {
         page_location: ctx.pageLocation,

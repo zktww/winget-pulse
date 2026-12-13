@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { maintainerSnippets } from '../../shared/maintainer';
 import type { Locale } from '../i18n';
 import { trackEvent } from '../lib/analytics';
 import { triggerTextDownload } from '../lib/packGenerator';
@@ -6,21 +7,29 @@ import { CopyButton } from './CopyButton';
 
 interface MaintainerAutomationCardProps {
   packageId: string;
-  sampleVersion?: string | null;
+  catalogVersion: string | null;
+  targetVersion?: string | null;
+  prNumber?: number;
   locale: Locale;
   onToast: (msg: string) => void;
 }
 
 export function MaintainerAutomationCard({
   packageId,
-  sampleVersion,
+  catalogVersion,
+  targetVersion,
+  prNumber,
   locale,
   onToast
 }: MaintainerAutomationCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [tab, setTab] = useState<'action' | 'cli'>('action');
 
-  const nextVer = sampleVersion || '1.0.0';
+  const zh = locale === 'zh';
+  const snippets = maintainerSnippets({ packageId, catalogVersion, targetVersion, prNumber, locale });
+  if (!snippets) return null;
+  const sample = targetVersion || catalogVersion;
+  const nextVer = sample && /^[a-z0-9][a-z0-9._+-]{0,79}$/i.test(sample) ? sample : '1.0.0';
 
   const workflowYaml = `name: Publish to WinGet
 
@@ -56,6 +65,28 @@ wingetcreate update ${packageId} --version ${nextVer} --urls https://example.com
 
   return (
     <div className="mt-4 rounded-2xl p-5" style={{ background: 'var(--s1)' }}>
+      <div className="space-y-2">
+        <h3 className="font-semibold text-sm">{zh ? '向用户分享 WinGet 安装方式' : 'Share WinGet instructions'}</h3>
+        <p className="text-xs leading-relaxed" style={{color:'var(--muted)'}}>
+          {zh ? 'README 包含动态徽章和命令，始终指向软件包主页。'
+            : 'The README snippet includes a live badge, a command and a link to the package.'}
+          {snippets.release && (snippets.pinned
+            ? zh ? ` Release 片段指定安装版本 ${targetVersion}。` : ` The release snippet pins ${targetVersion}.`
+            : zh ? ` Release 片段链接到 ${targetVersion} 的收录状态，仅提供查询命令。`
+              : ` The release snippet links to ${targetVersion} and checks availability.`)}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <CopyButton text={snippets.readme} label={zh ? '复制 README 片段' : 'Copy README snippet'}
+            locale={locale} analyticsEvent="copy_readme_snippet" className="tint-brand px-3 py-2 text-xs font-semibold rounded-lg" />
+          {snippets.release && <CopyButton text={snippets.release} label={zh ? '复制 Release 片段' : 'Copy release snippet'}
+            locale={locale} analyticsEvent="copy_release_snippet" className="tint-brand px-3 py-2 text-xs font-semibold rounded-lg" />}
+          {snippets.compare && <CopyButton text={snippets.compare} label={zh ? '复制对比徽章' : 'Copy comparison badge'}
+            locale={locale} analyticsEvent="copy_badge_code" analyticsParams={{scope:'compare', format:'markdown'}}
+            title={zh ? '比较 GitHub 官方发布和 WinGet 目录版本' : 'Compare GitHub Releases with WinGet'}
+            className="tint-brand px-3 py-2 text-xs font-semibold rounded-lg" />}
+        </div>
+      </div>
+      {/^[a-z0-9_.+-]+$/i.test(packageId) && <div className="mt-4 pt-4" style={{ borderTop: '1px solid var(--line)' }}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -182,6 +213,7 @@ wingetcreate update ${packageId} --version ${nextVer} --urls https://example.com
           ) : null}
         </div>
       ) : null}
+      </div>}
     </div>
   );
 }

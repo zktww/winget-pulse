@@ -87,7 +87,7 @@ export function resolveBadgeColorOverride(raw: string | undefined, fallback: str
   return named ?? fallback;
 }
 
-function renderFlatBadgeSvg(opts: {
+export function renderFlatBadgeSvg(opts: {
   rightText: string;
   color: string;
   ariaLabel: string;

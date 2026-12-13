@@ -115,13 +115,17 @@ flowchart LR
 | 路由 / 接口 | 类型 | 说明 |
 | :--- | :---: | :--- |
 | `/` | 页面 | 搜索优先首页、生态脉搏折线、最近合并与目录收录状态、热门装机单 |
+| `/guides`、`/guides/:slug` | 页面 | 31 篇中英文选包指南，按用途比较目录版本，核对命令后复制 |
+| `/updates`、`/api/updates` | 页面 / JSON | 近 7 天合并样本、收录状态、审核中版本及快照时间 |
+| `/updates.rss`、`/updates.atom` | XML | 仅订阅目标版本与目录一致的合并记录，日期取 PR 合并时间 |
+| `/api/packages/:id/upstream`、`/badge/compare/:id.svg` | JSON / SVG | 已核实来源的软件包与 GitHub 最新正式版对比 |
 | `/p/:packageId` | 页面 | 软件详情页、一键复制安装命令、架构/SHA256、历史过审耗时条、相关推荐 |
 | `/pr/:number` | 页面 | PR 5 步闯关进度条、同轨排名来源、发布状态、修复命令、PNG 分享卡导出 |
 | `/queue` | 页面 | 全量在审 PR 分布条、近 7 日合并 vs 新提交柱图、一句话结论与多维筛选列表 |
-| `/packages` | 页面 | 16,600+ 软件库分类探索、在途新版与待收录新包过滤 |
+| `/packages` | 页面 | 分页分类探索、在途新版与待收录新包过滤 |
 | `/@:username` | 页面 | 贡献者个人 PR 合集页（展示在审 PR 与近期已合并记录样本） |
 | `/pack?ids=...` | 页面 | 免存储可分享装机单页面，支持 `.winget` DSC / `.ps1` / `.bat` 导出 |
-| `/badge/pr/:num.svg` | `SVG` | 实时 PR 状态徽章（内置 CDN `s-maxage=300, stale-while-revalidate=600`） |
+| `/badge/pr/:num.svg` | `SVG` | 实时 PR 状态徽章，外部嵌入仅做服务端聚合计数 |
 | `/sitemap.xml` | `XML` | 动态 Sitemap（覆盖核心入口、活跃 PR 与全部已收录软件包详情页） |
 
 ---
@@ -137,6 +141,11 @@ flowchart LR
 - `/api/v2/overview` 和 `/api/overview` 提供快照状态与采集时间。`partial` 表示部分统计缺失，`stale` 表示沿用上次快照，未知数值为 `null`。GitHub 不可用且没有快照时返回不可缓存的 503。客户端应能处理缺失值。
 - `inflight` 和 `unlisted` 只覆盖当前 PR 快照。分页总数是实际可浏览的软件包数量，`upstreamTotal` 单独表示相关上游 PR 总数。站点地图由当前内存目录动态生成。
 - `pnpm test:fixture` 用独立的小目录和本地 GitHub 数据执行构建与回归。环境准备后运行 `pnpm exec playwright install chromium` 和 `pnpm test:browser`。生产目录构建后用 `pnpm check:catalog` 验证全部包 ID。详见 [验证说明](docs/verification.md)。
+
+### 运行监测与统计
+
+- `pnpm check:production` 只读检查线上服务。`pnpm check:production --retry` 在一分钟后复查失败项。`pnpm seo:indexnow` 预览已部署站点相对本地基线的差异，构建不会通知搜索引擎。自动巡检与增量提交的触发条件见[验证说明](docs/verification.md)。
+- 维护者可在软件或 PR 页面复制 README、Release 片段。仅当声明的目标版本与目录一致时才提供该版本的安装命令。浏览器页脚可关闭本机访问统计。
 
 ### 环境要求
 

@@ -1,10 +1,11 @@
+import { guidesForPackage } from '../../shared/guides';
 import { getLibrary, saveLibrary, recordVisit } from '../lib/packageLibrary';
 import { rememberFirstWatch, type WatchedPrEntry } from '../lib/tracking';
 import { pinMigrationVersion } from '../lib/migration';
 import { ReleasePanel } from '../components/ReleasePanel';
 import { newerVersion } from '../../shared/publication';
 import { installCommand, queryVersionsCommand } from '../../shared/wingetCommand';
-import type { ReleaseFocus, ReleaseSource } from '../../shared/release';
+import { selectRelease, type ReleaseFocus, type ReleaseSource } from '../../shared/release';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ManifestInstallerItem,
@@ -341,13 +342,17 @@ export function PackageDetailView({
   }
 
   const { package: pkg, manifest, inflightPrs, recentMergedPrs, relatedPackages } = data;
-  const activePr = data.linkedPr ?? inflightPrs[0] ?? null;
   const inPack = selectedPackSet.has(pkg.id);
 
   const isHistorical = Boolean(
     selectedVersion && pkg.latestVersion && selectedVersion !== pkg.latestVersion
   );
   const activeVersion = selectedVersion ?? pkg.latestVersion;
+  const focus = selectRelease(data, { target: selectedVersion ?? target, pr: isHistorical ? undefined : pr });
+  const sharePr = !focus.changed && !focus.stale && focus.state !== 'closed' && focus.source?.lane !== 'removal'
+    ? focus.source : undefined;
+  // A URL alone is not evidence for an install command or a generated publishing workflow.
+  const shareTarget = sharePr?.targetVersion ?? (focus.target && focus.target !== activeVersion ? null : activeVersion);
   // Version-specific assets (direct download URLs, SHA256, YAML path, release notes) come strictly
   // from historicalManifest when viewing an older version so latest hashes never bleed into historical views.
   const activeManifest = isHistorical ? historicalManifest : manifest;
@@ -375,7 +380,7 @@ export function PackageDetailView({
     : upgrading ? (zh ? '升级命令' : 'upgrade command') : (zh ? '安装命令' : 'install command');
 
   const badgeStyleQs = badgeStyle === 'flat-square' ? '?style=flat-square' : '';
-  const pkgUrl = `https://winget.zktww.cn/p/${encodeURIComponent(pkg.id)}`;
+  const pkgUrl = `https://winget.zktww.cn/p/${encodeURIComponent(pkg.id)}?ref=readme`;
   const pkgBadgeUrl = `https://winget.zktww.cn/badge/pkg/${encodeURIComponent(pkg.id)}.svg${badgeStyleQs}`;
   const pkgBadgePreviewSrc = `/badge/pkg/${encodeURIComponent(pkg.id)}.svg${badgeStyleQs}`;
   const pkgBadgeMd = `[![WinGet](${pkgBadgeUrl})](${pkgUrl})`;
@@ -1411,8 +1416,8 @@ export function PackageDetailView({
           </div>
           <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>
             {locale === 'zh'
-              ? '嵌入开源仓库 README，微软官方源每次更新版本号自动同步（待收录新包排队期自动显示实时位次）。'
-              : 'Embed in your GitHub README — auto-updates whenever a new version lands on Microsoft CDN.'}
+              ? '嵌入 README 后，徽章随 WinGet 目录快照更新，点击可查看版本状态。'
+              : 'The badge updates with the WinGet catalog snapshot and links to release status.'}
           </div>
         </div>
 
@@ -1455,7 +1460,9 @@ export function PackageDetailView({
       {/* Maintainer CI/CD Automation Generator */}
       <MaintainerAutomationCard
         packageId={pkg.id}
-        sampleVersion={pkg.latestVersion ?? activePr?.targetVersion}
+        catalogVersion={pkg.latestVersion}
+        targetVersion={shareTarget}
+        prNumber={sharePr?.prNumber}
         locale={locale}
         onToast={onToast}
       />
@@ -1479,12 +1486,18 @@ export function PackageDetailView({
       ) : null}
 
       {/* Related Packages */}
+      {guidesForPackage(pkg.id).map(g => (
+        <SpaLink key={g.slug} to={{ name: 'guides', slug: g.slug }} locale={locale} onNavigate={onNavigate}
+          className="block tint-brand rounded-2xl px-5 py-4 font-semibold text-sm hover:underline">
+          {locale === 'zh' ? '选包指南' : 'Guide'} · {g.title[locale]} →
+        </SpaLink>
+      ))}
       {relatedPackages.length > 0 ? (
         <div className="mt-10">
           <h2 className="mb-4 text-[15px] font-semibold">
             {locale === 'zh'
-              ? `装了 ${pkg.name} 的人也装了`
-              : `People who installed ${pkg.name} also installed`}
+              ? `与 ${pkg.name} 相关的软件包`
+              : `Packages related to ${pkg.name}`}
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
             {relatedPackages.map((rel) => (

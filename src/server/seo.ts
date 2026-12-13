@@ -1,3 +1,8 @@
+import {
+  CATALOG_CATEGORIES, CATALOG_PAGE_SIZE, catalogCategory, catalogHeading,
+  catalogPageNumbers, catalogPath, catalogTitle
+} from '../shared/catalog.js';
+import { guideFor, guidePaths, guides, guidesForPackage } from '../shared/guides.js';
 import { releaseFocus, releaseLabel, selectRelease } from '../shared/release.js';
 import { installCommand, queryVersionsCommand } from '../shared/wingetCommand.js';
 import { publicationLabel } from '../shared/publication.js';
@@ -13,6 +18,8 @@ import {
   getPackageDetail,
   getPackageSummaryFast,
   getPopularPackagesFast,
+  getPackagesBatch,
+  getRecentUpdates,
   getPrDiagnosis,
   getRelatedPackagesFast,
   getSitemapPackageSlice,
@@ -23,6 +30,7 @@ import { isValidWinGetPackageId } from './classifier.js';
 import { formatEtaRangeZh } from './svg-cards.js';
 import { findPresetPackByKey, PRESET_PACKS } from '../shared/presetPacks.js';
 import {
+  ANALYTICS_OPT_OUT,
   sanitizeAnalyticsLocation,
   sanitizeAnalyticsTitle
 } from '../shared/analyticsPrivacy.js';
@@ -87,7 +95,9 @@ function renderIsomorphicShell(opts: {
     <main class="flex-1">${mainHtml}</main>
     <footer class="max-w-6xl w-full mx-auto px-4 sm:px-5 py-8 flex flex-wrap items-center justify-between gap-3 text-[12px]" style="color:var(--muted);border-top:1px solid var(--line)">
       <span><b style="color:var(--ink)">WinGet</b> Pulse · ${isEn ? 'Real-time Windows Package Manager Catalog &amp; PR Pipeline' : '实时追踪 Windows Package Manager 软件库与审核队列'}</span>
-      <div class="flex items-center gap-4 mono">
+      <div class="flex flex-wrap items-center gap-4 mono">
+        <a href="/updates${langSuffix}">${isEn ? 'Updates' : '近期更新'}</a>
+        <a href="/guides${langSuffix}">${isEn ? 'Guides' : '选包指南'}</a>
         <a href="https://github.com/zktww/winget-pulse" target="_blank" rel="noreferrer">GitHub ↗</a>
         <a href="https://github.com/microsoft/winget-pkgs/pulls" target="_blank" rel="noreferrer">winget-pkgs ↗</a>
       </div>
@@ -110,6 +120,10 @@ function toSchemaAppCategory(category: string): string {
   }
 }
 
+function scriptJson(value: unknown) {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
+
 function escHtml(raw: string | number | null | undefined): string {
   return String(raw ?? '')
     .replace(/&/g, '&amp;')
@@ -117,6 +131,26 @@ function escHtml(raw: string | number | null | undefined): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function catalogCategoryLinks(locale: 'en' | 'zh', active?: string): string {
+  return CATALOG_CATEGORIES.map(c =>
+    `<a href="${escHtml(catalogPath(c.id, 1, locale))}"${active === c.id ? ' aria-current="page"' : ''} class="px-3 py-1.5 rounded-full" style="background:var(--s1)">${escHtml(c[locale])}</a>`
+  ).join('');
+}
+
+function catalogPagination(category: string | undefined, page: number, totalPages: number, locale: 'en' | 'zh') {
+  if (totalPages < 2) return '';
+  const isEn = locale === 'en';
+  const link = (n: number, label: string, rel?: 'prev' | 'next') =>
+    `<a href="${escHtml(catalogPath(category, n, locale))}"${rel ? ` rel="${rel}"` : ''} class="rounded-lg px-3 py-2" style="background:var(--s1)">${label}</a>`;
+  return `<nav aria-label="${isEn ? 'Catalog pages' : '软件库分页'}" class="mt-6 flex items-center flex-wrap gap-2">
+    ${page > 1 ? link(page - 1, isEn ? '← Prev' : '← 上一页', 'prev') : ''}
+    ${catalogPageNumbers(page, totalPages).map(n => n === page
+      ? `<span aria-current="page" class="px-3 font-bold">${n}</span>`
+      : link(n, String(n))).join('')}
+    ${page < totalPages ? link(page + 1, isEn ? 'Next →' : '下一页 →', 'next') : ''}
+  </nav>`;
 }
 
 let cachedShellTemplate: string | null = null;
@@ -325,9 +359,7 @@ export async function renderSeoHtml(
           </div>
           <nav class="mt-4 flex flex-wrap items-center justify-center gap-2 text-[12px]">
             <a href="/packages${langSuffix}" class="px-2.5 py-1 rounded-full font-medium" style="color:var(--brand);background:var(--s1)">${isEn ? 'All Apps →' : '全部软件库 →'}</a>
-            <a href="/packages?category=dev${isEn ? '&amp;lang=en' : ''}" class="px-2.5 py-1 rounded-full" style="background:var(--s1)">${isEn ? 'Dev &amp; CLI' : '开发与终端'}</a>
-            <a href="/packages?category=productivity${isEn ? '&amp;lang=en' : ''}" class="px-2.5 py-1 rounded-full" style="background:var(--s1)">${isEn ? 'Productivity' : '效率与笔记'}</a>
-            <a href="/packages?category=utility${isEn ? '&amp;lang=en' : ''}" class="px-2.5 py-1 rounded-full" style="background:var(--s1)">${isEn ? 'Utilities' : '系统与网络'}</a>
+            ${catalogCategoryLinks(isEn ? 'en' : 'zh')}
             <a href="/queue${langSuffix}" class="px-2.5 py-1 rounded-full" style="background:var(--s1)">${isEn ? 'Queue Radar' : 'PR 队列雷达'}</a>
             <a href="/pack${langSuffix}" class="px-2.5 py-1 rounded-full" style="background:var(--s1)">${isEn ? 'Setup Pack' : '批量装机清单'}</a>
             <a href="/pr/482214${langSuffix}" class="px-2.5 py-1 rounded-full mono" style="background:var(--s1)">#482214</a>
@@ -360,27 +392,9 @@ export async function renderSeoHtml(
 
     if (pkg) {
       const ver = pkg.latestVersion ? `v${pkg.latestVersion}` : isEn ? 'Unlisted' : '待收录';
-      const related = await getRelatedPackagesFast(pkg.id, pkg.publisher, pkg.category, 8);
-      const catText =
-        pkg.category === 'dev'
-          ? isEn
-            ? 'Developer & Terminal'
-            : '开发与终端'
-          : pkg.category === 'productivity'
-            ? isEn
-              ? 'Productivity & Office'
-              : '效率与笔记'
-            : pkg.category === 'utility'
-              ? isEn
-                ? 'System & Utilities'
-                : '系统与网络'
-              : pkg.category === 'media'
-                ? isEn
-                  ? 'Design & Media'
-                  : '设计影音'
-                : isEn
-                  ? 'Windows Desktop Software'
-                  : '桌面精选软件';
+      const related = await getRelatedPackagesFast(pkg);
+      const catText = catalogHeading(pkg.category, isEn ? 'en' : 'zh');
+      const categoryUrl = catalogPath(pkg.category, 1, isEn ? 'en' : 'zh');
 
       const release = selectRelease({
         package: pkg, linkedPr: inflightPr ?? undefined, inflightPrs: [], recentMergedPrs: []
@@ -411,8 +425,8 @@ export async function renderSeoHtml(
           '@type': 'BreadcrumbList',
           itemListElement: [
             { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
-            { '@type': 'ListItem', position: 2, name: isEn ? 'Packages' : '软件库', item: `${SITE_ORIGIN}/packages` },
-            { '@type': 'ListItem', position: 3, name: `${pkg.name} (${pkg.id})`, item: canonical }
+            { '@type': 'ListItem', position: 2, name: catText, item: SITE_ORIGIN + categoryUrl },
+            { '@type': 'ListItem', position: 3, name: `${pkg.name} (${pkg.id})`, item: canonical + langSuffix }
           ]
         }
       );
@@ -441,7 +455,7 @@ export async function renderSeoHtml(
       ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10 space-y-6">
         <nav aria-label="Breadcrumb" class="text-[12px] flex flex-wrap items-center gap-1.5" style="color:var(--muted)">
           <a href="/${langSuffix}">${isEn ? 'Home' : '首页'}</a> <span>/</span>
-          <a href="/packages?category=${encodeURIComponent(pkg.category)}${isEn ? '&amp;lang=en' : ''}">${escHtml(catText)}</a> <span>/</span>
+          <a href="${escHtml(categoryUrl)}">${escHtml(catText)}</a> <span>/</span>
           <span class="mono truncate">${escHtml(pkg.id)}</span>
         </nav>
         <div>
@@ -479,7 +493,8 @@ export async function renderSeoHtml(
           </div>
         </section>
         ${cmdTagsHtml ? `<div class="flex flex-wrap items-center gap-1.5">${cmdTagsHtml}</div>` : ''}
-        ${relCards ? `<section class="pt-2"><h2 class="text-[15px] font-bold mb-3">${isEn ? `More Packages Related to ${pkg.name}` : `与 ${pkg.name} 相关的热门 Windows 软件`}</h2><div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">${relCards}</div></section>` : ''}
+        ${guidesForPackage(pkg.id).map(g => `<p><a href="/guides/${g.slug}${langSuffix}" class="text-[var(--brand)]">${escHtml(g.title[isEn ? 'en' : 'zh'])} →</a></p>`).join('')}
+        ${relCards ? `<section class="pt-2"><h2 class="text-[15px] font-bold mb-3">${isEn ? `Packages related to ${escHtml(pkg.name)}` : `与 ${escHtml(pkg.name)} 相关的软件包`}</h2><div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">${relCards}</div></section>` : ''}
       </div>`;
     } else if (inflightPr) {
       const state = inflightPr.publication
@@ -740,42 +755,122 @@ export async function renderSeoHtml(
     </div>`;
   } else if (cleanPath === '/packages') {
     activeNav = 'packages';
-    const reqCat = searchParams.get('category');
-    const hub = await getCatalogHubSliceFast(reqCat, 48);
-    title = isEn
-      ? 'Windows Software Catalog (16,600+ Official WinGet Packages) | WinGet Pulse'
-      : 'Windows 全量软件库检索 (16,600+ 官方索引包) | WinGet Pulse';
-    description = isEn
-      ? 'Search all 16,600+ official Windows packages from Microsoft CDN source2.msix. Copy winget install commands or build declarative .winget setup packs.'
-      : '极速检索微软官方 source2.msix 全量 Windows 软件包与待收录新包，一键复制 winget install 命令或批量生成装机脚本。';
-    graphNodes.push({
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
-        { '@type': 'ListItem', position: 2, name: isEn ? 'Packages' : '软件库', item: canonical }
-      ]
-    });
-    const hubCards = hub.items
-      .map(
-        (p) =>
-          `<a href="/p/${encodeURIComponent(p.id)}${langSuffix}" class="rounded-2xl p-4 block" style="background:var(--s1)">
-            <div class="font-semibold truncate">${escHtml(p.name)}</div>
-            <div class="mono text-[12px] truncate mt-0.5" style="color:var(--muted)">${escHtml(p.id)}${p.latestVersion ? ` · v${escHtml(p.latestVersion)}` : ''}</div>
-          </a>`
-      )
-      .join('');
+    const locale = isEn ? 'en' : 'zh';
+    const requested = searchParams.get('category');
+    const category = catalogCategory(requested)?.id;
+    const rawPage = searchParams.get('page') ?? '1';
+    const page = Number(rawPage);
+    const invalid = (!!requested && requested !== 'all' && !category)
+      || !/^\d+$/.test(rawPage) || page < 1 || !Number.isSafeInteger(page * CATALOG_PAGE_SIZE);
+    const filtered = ['q', 'publisher', 'command'].some(key => searchParams.get(key)?.trim())
+      || (searchParams.get('mode') || 'all') !== 'all';
+
+    // Arbitrary searches and live PR filters belong to the interactive UI.
+    // Do not expose those queries in metadata, trigger GitHub fetches, or show unfiltered cards.
+    const hub = invalid || filtered ? null : await getCatalogHubSliceFast(category ?? null, page);
+    const totalPages = Math.max(1, Math.ceil((hub?.total ?? 0) / CATALOG_PAGE_SIZE));
+    const missing = invalid || (!!hub && page > totalPages);
+    const heading = catalogHeading(category, locale);
+    const root = catalogPath(category, 1, locale);
+    canonical = SITE_ORIGIN + catalogPath(category, missing || filtered ? 1 : page);
+    title = catalogTitle(category, page, locale);
+    let content = '';
+    if (!hub || missing) {
+      if (missing) status = 404;
+      robotsMeta = '<meta name="robots" content="noindex, follow" />';
+      title = missing
+        ? (isEn ? 'Catalog page not found | WinGet Pulse' : '未找到软件库页面 | WinGet Pulse')
+        : (isEn ? 'Filtered catalog | WinGet Pulse' : '软件库筛选结果 | WinGet Pulse');
+      description = missing
+        ? (isEn ? 'This catalog page does not exist.' : '此分类或页码不存在。')
+        : (isEn ? 'Enable JavaScript to view filtered results.' : '启用 JavaScript 即可查看筛选结果。');
+      content = `<a class="mt-6 inline-block underline" href="${escHtml(root)}">${isEn ? 'Browse from page one' : '从第一页开始浏览'}</a>`;
+    } else {
+      const total = hub.total.toLocaleString('en-US');
+      description = isEn
+        ? `${heading} · ${total} Windows packages · Page ${page} of ${totalPages}. Check WinGet versions, copy install commands or add apps to a setup pack.`
+        : `${heading}共 ${total} 款 Windows 软件，第 ${page} 页，共 ${totalPages} 页。查看 WinGet 收录版本，复制安装命令或加入装机单。`;
+      graphNodes.push({
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/${langSuffix}` },
+          { '@type': 'ListItem', position: 2, name: catalogHeading(undefined, locale), item: SITE_ORIGIN + catalogPath(undefined, 1, locale) },
+          ...(category ? [{ '@type': 'ListItem', position: 3, name: heading, item: SITE_ORIGIN + root }] : [])
+        ]
+      }, {
+        '@type': 'ItemList',
+        numberOfItems: hub.total,
+        itemListElement: hub.items.map((p, index) => ({
+          '@type': 'ListItem',
+          position: (page - 1) * CATALOG_PAGE_SIZE + index + 1,
+          url: `${SITE_ORIGIN}/p/${encodeURIComponent(p.id)}${langSuffix}`
+        }))
+      });
+      const cards = hub.items.map(p =>
+        `<a href="/p/${encodeURIComponent(p.id)}${langSuffix}" class="rounded-2xl p-4 block" style="background:var(--s1)">
+          <div class="font-semibold truncate">${escHtml(p.name)}</div>
+          <div class="mono text-[12px] truncate mt-0.5" style="color:var(--muted)">${escHtml(p.id)}${p.latestVersion ? ` · v${escHtml(p.latestVersion)}` : ''}</div>
+        </a>`
+      ).join('');
+      content = `<div class="mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-3">${cards}</div>
+        ${catalogPagination(category, page, totalPages, locale)}`;
+    }
     ssrBodyHtml = `<div class="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
-      <h1 class="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">${isEn ? 'Software Catalog' : '软件库'}</h1>
+      <h1 class="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">${escHtml(heading)}</h1>
       <p class="text-[13px] mt-1" style="color:var(--muted)">${escHtml(description)}</p>
       <nav class="mt-5 flex flex-wrap gap-2 text-[12px]">
-        <a href="/packages${langSuffix}" class="px-3 py-1.5 rounded-full font-medium" style="background:var(--s1)">${isEn ? 'All' : '全部'} (${hub.totalPackages.toLocaleString('en-US')})</a>
-        <a href="/packages?category=dev${isEn ? '&amp;lang=en' : ''}" class="px-3 py-1.5 rounded-full" style="background:var(--s1)">${isEn ? 'Dev &amp; Terminal' : '开发与终端'}</a>
-        <a href="/packages?category=productivity${isEn ? '&amp;lang=en' : ''}" class="px-3 py-1.5 rounded-full" style="background:var(--s1)">${isEn ? 'Productivity' : '效率与笔记'}</a>
-        <a href="/packages?category=utility${isEn ? '&amp;lang=en' : ''}" class="px-3 py-1.5 rounded-full" style="background:var(--s1)">${isEn ? 'System &amp; Utilities' : '系统与网络'}</a>
-        <a href="/packages?category=media${isEn ? '&amp;lang=en' : ''}" class="px-3 py-1.5 rounded-full" style="background:var(--s1)">${isEn ? 'Design &amp; Media' : '设计影音'}</a>
+        <a href="/packages${langSuffix}" class="px-3 py-1.5 rounded-full font-medium" style="background:var(--s1)">${isEn ? 'All Apps' : '全部软件'}</a>
+        ${catalogCategoryLinks(locale, category)}
       </nav>
-      <div class="mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-3">${hubCards}</div>
+      ${content}
     </div>`;
+  } else if (cleanPath === '/updates') {
+    const sample = await withTimeout(getRecentUpdates(), 4000, null);
+    if (!sample) throw new UpstreamUnavailable();
+    title = isEn ? 'Recent updates — WinGet Pulse' : '近期更新 — WinGet Pulse';
+    description = isEn
+      ? 'Sampled WinGet merges from the last seven days by merge time. Subscribe to versions confirmed in the catalog.'
+      : '近七天 WinGet 合并样本，按合并时间排列。通过 RSS 或 Atom 订阅已核对收录的版本。';
+    const rows = sample.items.map(p => {
+      const pkgHref = `/p/${encodeURIComponent(p.packageId)}?target=${encodeURIComponent(p.targetVersion ?? '')}&pr=${p.prNumber}${isEn ? '&lang=en' : ''}`;
+      return `<li class="py-3 [overflow-wrap:anywhere]"><a href="${escHtml(pkgHref)}">${escHtml(p.packageId)} · ${escHtml(p.targetVersion ?? '')}</a> · ${publicationLabel(p.publication, isEn ? 'en' : 'zh')} · <a href="/pr/${p.prNumber}${langSuffix}">#${p.prNumber}</a> · <time>${escHtml(p.mergedAt)}</time></li>`;
+    }).join('');
+    ssrBodyHtml = `<section class="max-w-5xl mx-auto py-10 px-5 space-y-5"><h1 class="font-bold text-3xl">${isEn ? 'Recent updates' : '近期更新'}</h1>
+      <p>${escHtml(description)}</p><p><a href="/updates.rss">RSS</a> · <a href="/updates.atom">Atom</a> · <a href="/queue${langSuffix}">${isEn ? 'In review' : '审核中'}</a></p>
+      <p>${isEn ? 'Catalog' : '目录'} · ${escHtml(sample.catalogUpdatedAt)} · GitHub · ${escHtml(sample.syncedAt)} (${sample.status})</p>
+      <ul>${rows}</ul></section>`;
+  } else if (cleanPath === '/guides' || cleanPath.startsWith('/guides/')) {
+    const locale = isEn ? 'en' : 'zh';
+    const heading = isEn ? 'Package guides' : '选包指南';
+    const guide = guideFor(cleanPath.slice(8));
+    let name = heading;
+    let body = '';
+    if (guide) {
+      name = guide.title[locale];
+      description = guide.tip[locale];
+      const packages = await getPackagesBatch(guide.choices.map(p => p.id));
+      body = guide.choices.map(({ id, use }) => {
+        const version = packages.find(p => p.id === id)?.latestVersion;
+        const command = (version && installCommand(id, version)) || queryVersionsCommand(id);
+        return `<article class="rounded-2xl p-5 space-y-3 bg-[var(--s1)] [overflow-wrap:anywhere]"><h2 class="font-semibold">${escHtml(use[locale])}</h2>
+          <a href="/p/${encodeURIComponent(id)}${langSuffix}">${escHtml(id)}</a> ${version ? '· v' + escHtml(version) : ''}
+          <p><code>${escHtml(command ?? '')}</code></p></article>`;
+      }).join('');
+      graphNodes.push({ '@type': 'Article', headline: name, description, url: canonical + langSuffix, inLanguage: locale });
+    } else if (cleanPath === '/guides') {
+      description = isEn ? 'Compare Windows app editions, package IDs, catalog versions and install commands by task.'
+        : '按实际用途对比 Windows 软件发行版、软件 ID、目录版本和安装命令。';
+      body = guides.map(g => `<a class="block rounded-2xl p-4 bg-[var(--s1)]" href="/guides/${g.slug}${langSuffix}">${escHtml(g.title[locale])}</a>`).join('');
+    } else {
+      status = 404;
+      robotsMeta = '<meta name="robots" content="noindex, follow" />';
+      name = isEn ? 'Guide not found' : '未找到这篇指南';
+      description = name;
+    }
+    title = name + ' — WinGet Pulse';
+    ssrBodyHtml = `<section class="max-w-5xl mx-auto py-10 px-5 space-y-5">
+      ${cleanPath === '/guides' ? '' : `<a href="/guides${langSuffix}">← ${heading}</a>`}
+      <h1 class="font-bold text-3xl">${escHtml(name)}</h1><p>${escHtml(description)}</p>${body}</section>`;
   } else if (cleanPath === '/pack') {
     activeNav = 'pack';
     const { ids: rawIds } = readPackIds(searchParams);
@@ -884,23 +979,31 @@ export async function renderSeoHtml(
   };
 
   const hasShellGa = /googletagmanager\.com\/gtag\/js/i.test(shell);
-  const safeGaLoc = sanitizeAnalyticsLocation(canonical, SITE_ORIGIN);
-  const safeGaTitle = sanitizeAnalyticsTitle(title, safeGaLoc.pagePath);
-  const safeGaConfigObj = JSON.stringify({
+  const safeGaLoc = sanitizeAnalyticsLocation(`${cleanPath}?${searchParams}`, SITE_ORIGIN);
+  const safeGaTitle = sanitizeAnalyticsTitle(searchParams.has('target') ? 'WinGet Pulse' : title, safeGaLoc.pagePath);
+  const safeGaConfigObj = scriptJson({
     send_page_view: false,
     page_location: safeGaLoc.pageLocation,
     page_path: safeGaLoc.pagePath,
     page_title: safeGaTitle
   });
-  const safeGaSetObj = JSON.stringify({
+  const safeGaSetObj = scriptJson({
     page_location: safeGaLoc.pageLocation,
     page_path: safeGaLoc.pagePath,
     page_title: safeGaTitle
   });
   const gaSnippet =
     gaId && !hasShellGa
-      ? `<script async src="https://www.googletagmanager.com/gtag/js?id=${escHtml(gaId)}"></script>
-    <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}window.__WP_GA_ID__=${JSON.stringify(gaId)};gtag('js',new Date());gtag('set',${safeGaSetObj});gtag('config',${JSON.stringify(gaId)},${safeGaConfigObj});</script>`
+      ? `<script>(function(){
+      if(location.hostname!=='winget.zktww.cn'||navigator.webdriver)return;
+      try{if(localStorage.getItem('${ANALYTICS_OPT_OUT}')==='1')return;}catch(e){return;}
+      window.dataLayer=window.dataLayer||[];
+      var gtag=window.gtag=function(){window.dataLayer.push(arguments);};
+      window.__WP_GA_ID__=${scriptJson(gaId)};
+      gtag('js',new Date());gtag('set',${safeGaSetObj});gtag('config',${scriptJson(gaId)},${safeGaConfigObj});
+      var tag=document.createElement('script');tag.async=true;
+      tag.src="https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(gaId)}";document.head.appendChild(tag);
+    })();</script>`
       : '';
 
   const seoHeadBlock = [
@@ -909,6 +1012,8 @@ export async function renderSeoHtml(
     `<meta name="description" content="${safeDesc}" />`,
     robotsMeta,
     `<link rel="canonical" href="${safeCanonical}" />`,
+    `<link rel="alternate" type="application/rss+xml" title="WinGet Pulse RSS" href="${SITE_ORIGIN}/updates.rss" />`,
+    `<link rel="alternate" type="application/atom+xml" title="WinGet Pulse Atom" href="${SITE_ORIGIN}/updates.atom" />`,
     `<link rel="alternate" hreflang="zh-CN" href="${safeZhHref}" />`,
     `<link rel="alternate" hreflang="en" href="${safeEnHref}" />`,
     `<link rel="alternate" hreflang="x-default" href="${safeXDefaultHref}" />`,
@@ -923,7 +1028,7 @@ export async function renderSeoHtml(
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:image" content="${safeOgImage}" />`,
     gscCode ? `<meta name="google-site-verification" content="${escHtml(gscCode)}" />` : '',
-    `<script type="application/ld+json">${JSON.stringify(jsonLdPayload)}</script>`,
+    `<script type="application/ld+json">${scriptJson(jsonLdPayload)}</script>`,
     gaSnippet,
     '<!-- WP_SEO_HEAD_END -->'
   ]
@@ -1163,12 +1268,23 @@ export function renderOpenApiJson(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'WinGet Pulse Public API',
-      version: '3.0.0',
+      version: '3.1.0',
       description:
         'Public read-only API for searching 16,600+ official Windows Package Manager (winget) packages and querying live microsoft/winget-pkgs Pull Request FIFO queue ranks & merge ETAs.'
     },
     servers: [{ url: SITE_ORIGIN }],
     paths: {
+      '/api/updates': {
+        get: { operationId: 'getRecentUpdates', summary: 'Recent sampled merges, catalog status and reviews',
+          responses: { '200': { description: 'Up to 200 merges, timestamps and freshness' },
+            '503': { description: 'No usable PR snapshot' } } }
+      },
+      '/api/packages/{id}/upstream': {
+        get: { operationId: 'compareUpstream', summary: 'Compare an explicitly mapped GitHub release with the WinGet catalog',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': { description: 'Comparison with source and freshness' },
+            '404': { description: 'No audited mapping' }, '503': { description: 'No usable release data' } } }
+      },
       '/api/v2/overview': {
         get: {
           operationId: 'getOverviewV2',
@@ -1348,26 +1464,33 @@ export function renderApiCatalogJson(): Record<string, unknown> {
   };
 }
 
-// ============ FULL 16,630+ SHARDED SITEMAPS & ROBOTS.TXT ============
+// A catalog sync time says when the snapshot was taken. It cannot tell us
+// which package pages changed, so omit lastmod until per-URL dates exist.
+function discoveryPaths() {
+  return ['/updates', ...guidePaths(), ...CATALOG_CATEGORIES.map(c => catalogPath(c.id))];
+}
+
+export function coreSitemapPaths() {
+  return ['/', '/queue', '/packages', '/pack', ...discoveryPaths(),
+    ...PRESET_PACKS.map(pack => `/pack?preset=${encodeURIComponent(pack.key)}`)
+  ];
+}
 
 export async function renderSitemapText(): Promise<string> {
   const { ids } = await getSitemapPackageSlice(0, Number.MAX_SAFE_INTEGER);
-  return ['/', '/queue', '/packages', '/pack',
-    ...PRESET_PACKS.map(pack => `/pack?preset=${encodeURIComponent(pack.key)}`),
-    ...ids.map(id => `/p/${encodeURIComponent(id)}`)
-  ].map(route => SITE_ORIGIN + route).join('\n') + '\n';
+  return [...coreSitemapPaths(), ...ids.map(id => `/p/${encodeURIComponent(id)}`)]
+    .map(route => SITE_ORIGIN + route).join('\n') + '\n';
 }
 
 export async function renderSitemapIndexXml(): Promise<string> {
-  const { shardCount, syncedAt } = await getSitemapShardMeta(SITEMAP_SHARD_SIZE);
-  const lastmod = syncedAt.slice(0, 10);
+  const { shardCount } = await getSitemapShardMeta(SITEMAP_SHARD_SIZE);
 
   const entries = [
-    `  <sitemap><loc>${SITE_ORIGIN}/sitemaps/core.xml</loc><lastmod>${lastmod}</lastmod></sitemap>`
+    `  <sitemap><loc>${SITE_ORIGIN}/sitemaps/core.xml</loc></sitemap>`
   ];
   for (let i = 1; i <= shardCount; i++) {
     entries.push(
-      `  <sitemap><loc>${SITE_ORIGIN}/sitemaps/packages-${i}.xml</loc><lastmod>${lastmod}</lastmod></sitemap>`
+      `  <sitemap><loc>${SITE_ORIGIN}/sitemaps/packages-${i}.xml</loc></sitemap>`
     );
   }
 
@@ -1375,19 +1498,22 @@ export async function renderSitemapIndexXml(): Promise<string> {
 }
 
 export async function renderCoreSitemapXml(): Promise<string> {
-  const { prNumbers, syncedAt } = await getSitemapShardMeta(SITEMAP_SHARD_SIZE);
-  const lastmod = syncedAt.slice(0, 10);
+  const { prNumbers } = await getSitemapShardMeta(SITEMAP_SHARD_SIZE);
 
   const urls: string[] = [
-    `  <url><loc>${SITE_ORIGIN}/</loc><lastmod>${lastmod}</lastmod><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
-    `  <url><loc>${SITE_ORIGIN}/queue</loc><lastmod>${lastmod}</lastmod><changefreq>hourly</changefreq><priority>0.9</priority></url>`,
-    `  <url><loc>${SITE_ORIGIN}/packages</loc><lastmod>${lastmod}</lastmod><changefreq>daily</changefreq><priority>0.9</priority></url>`,
-    `  <url><loc>${SITE_ORIGIN}/pack</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>`
+    `  <url><loc>${SITE_ORIGIN}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
+    `  <url><loc>${SITE_ORIGIN}/queue</loc><changefreq>hourly</changefreq><priority>0.9</priority></url>`,
+    `  <url><loc>${SITE_ORIGIN}/packages</loc><changefreq>daily</changefreq><priority>0.9</priority></url>`,
+    `  <url><loc>${SITE_ORIGIN}/pack</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>`
   ];
+
+  for (const route of discoveryPaths()) {
+    urls.push(`  <url><loc>${escHtml(SITE_ORIGIN + route)}</loc></url>`);
+  }
 
   for (const preset of PRESET_PACKS) {
     urls.push(
-      `  <url><loc>${SITE_ORIGIN}/pack?preset=${escHtml(encodeURIComponent(preset.key))}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.75</priority></url>`
+      `  <url><loc>${SITE_ORIGIN}/pack?preset=${escHtml(encodeURIComponent(preset.key))}</loc><changefreq>weekly</changefreq><priority>0.75</priority></url>`
     );
   }
 
@@ -1406,12 +1532,11 @@ export async function renderPackageShardSitemapXml(shardIndex: number): Promise<
     return null;
   }
   const offset = (shardIndex - 1) * SITEMAP_SHARD_SIZE;
-  const { ids, syncedAt } = await getSitemapPackageSlice(offset, SITEMAP_SHARD_SIZE);
-  const lastmod = syncedAt.slice(0, 10);
+  const { ids } = await getSitemapPackageSlice(offset, SITEMAP_SHARD_SIZE);
 
   const urls = ids.map(
     (id) =>
-      `  <url><loc>${SITE_ORIGIN}/p/${escHtml(encodeURIComponent(id))}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.6</priority></url>`
+      `  <url><loc>${SITE_ORIGIN}/p/${escHtml(encodeURIComponent(id))}</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>`
   );
 
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
@@ -1451,6 +1576,7 @@ export function renderRobotsTxt(): string {
     'Allow: /',
     '',
     `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
+    `Sitemap: ${SITE_ORIGIN}/sitemap.txt`,
     ''
   ].join('\n');
 }

@@ -117,6 +117,8 @@ flowchart LR
 | Route | Description |
 | :--- | :--- |
 | `/` | Search-first home, Ecosystem Pulse curve, live merged/new feeds & starter packs |
+| `/guides` and `/guides/:slug` | 31 bilingual task guides with live package IDs, versions and WinGet commands |
+| `/updates` | Recent sampled merges, review links, catalog status and feed subscriptions |
 | `/p/:packageId` | Package detail, 1-click `winget install`, SHA256/arch metadata, merge timeline & related apps |
 | `/pr/:number` | 5-step PR progress tracker, rank source, publication evidence, fix commands & PNG card export |
 | `/queue` | Full `microsoft/winget-pkgs` funnel distribution, 7-day throughput chart & filterable queue |
@@ -128,12 +130,15 @@ flowchart LR
 
 | Endpoint | Format | Description |
 | :--- | :---: | :--- |
+| `GET /api/updates` | `JSON` | Sampled merges in the last seven days, pending reviews and snapshot times |
+| `GET /updates.rss` and `GET /updates.atom` | `XML` | Only exact catalog matches, dated by merge time |
+| `GET /api/packages/:id/upstream` and `GET /badge/compare/:id.svg` | `JSON` / `SVG` | Compare audited package IDs with official GitHub releases |
 | `GET /api/overview` | `JSON` | Global funnel counts, 24h/7d/30d velocities, 7-day series, live feeds & sampled queue |
 | `GET /api/search?q=` | `JSON` | Unified search across FTS5 packages, `#PR` numbers/URLs, and `@author` handles |
 | `GET /api/packages/:id` | `JSON` | Published package summary, lazy-fetched YAML manifest, active PRs & related apps |
 | `GET /api/prs/:num` | `JSON` | Lane rank with source, publication status & local test command |
 | `GET /api/author/:handle` | `JSON` | Contributor's open in-flight PRs and recently merged PR history |
-| `GET /badge/pr/:num.svg` | `SVG` | Live shields-style PR status badge (`Cache-Control: s-maxage=300, swr=600`) |
+| `GET /badge/pr/:num.svg` | `SVG` | PR status badge with aggregate external embed counts |
 | `GET /og/pr/:num.svg` | `SVG` | `1200×630` vector social card for PR progress |
 | `GET /sitemap.xml` | `XML` | Dynamic XML sitemap covering core views, active PRs & all published catalog packages |
 
@@ -155,6 +160,11 @@ flowchart LR
 - `/api/v2/overview` and `/api/overview` include snapshot timestamps and status. `partial` denotes missing measurements and `stale` denotes a previous snapshot. Consumers must handle `null` measurements. GitHub outages without a usable snapshot return a non-cacheable 503.
 - The `inflight` and `unlisted` catalog filters sample the PR snapshot. Page totals count browsable packages. `upstreamTotal` counts upstream PRs separately. Sitemaps use the current in-memory catalog.
 - Run `pnpm test:fixture` for an offline build and tests, then `pnpm exec playwright install chromium` and `pnpm test:browser`. Run `pnpm check:catalog` after a production build for the complete catalog check. See [verification notes](docs/verification.md).
+
+### Monitoring and analytics
+
+- `pnpm check:production` probes the live service. Append `--retry` to repeat failed checks after one minute. `pnpm seo:indexnow` previews changed URLs on the deployed site against a local baseline. Builds do not notify search engines. See [verification notes](docs/verification.md).
+- Maintainers can copy README and Release snippets from package or PR pages. Version-specific install commands require a matching catalog entry. The footer lets visitors opt out of analytics on the current device.
 
 ### Local Development
 

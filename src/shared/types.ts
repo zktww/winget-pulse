@@ -113,6 +113,17 @@ export interface RecentMergedPrItem {
   htmlUrl: string;
 }
 
+export interface UpdatesResponse {
+  status: OverviewResponse['status'];
+  syncedAt: string;
+  catalogUpdatedAt: string;
+  items: (Pick<RecentMergedPrItem, 'prNumber' | 'packageId' | 'lane' | 'mergedAt' | 'targetVersion' | 'publishedVersion'> & {
+    publication: Publication;
+    category: PackageCategory | null;
+  })[];
+  reviewing: Pick<InflightPrItem, 'prNumber' | 'packageId' | 'targetVersion'>[];
+}
+
 export interface PackageDetailResponse {
   catalogUpdatedAt?: string;
   linkedPr?: InflightPrItem;
@@ -182,6 +193,7 @@ export interface OverviewResponse {
 }
 
 export interface UnifiedSearchResponse {
+  correction?: string;
   query: string;
   intent: 'pr_number' | 'author' | 'package';
   packages: PackageSummary[];

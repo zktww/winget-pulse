@@ -3,11 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { buildCatalogDbFromMsixBytes } from '../src/server/catalog/builder.ts';
-import { PRESET_PACKS } from '../src/shared/presetPacks.ts';
 
 const CDN_URL =
   process.env.WINGET_CDN_MSIX_URL || 'https://cdn.winget.microsoft.com/cache/source2.msix';
-const SITE_ORIGIN = (process.env.SITE_ORIGIN || 'https://winget.zktww.cn').replace(/\/+$/, '');
 const DATA_DIR = path.resolve(process.cwd(), process.argv.includes('--fixture') ? 'tmp/test-data' : 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -25,7 +23,6 @@ async function main() {
   const lastModified = res.headers.get('last-modified') ?? new Date().toUTCString();
   const sourceVersion = res.headers.get('x-ms-meta-sourceversion') ?? (fixture ? 'fixture' : 'live');
   const { db: outDb, totalPackages } = buildCatalogDbFromMsixBytes(new Uint8Array(await res.arrayBuffer()));
-  const sortedIds = outDb.prepare('SELECT id FROM packages ORDER BY id').all().map(p => p.id);
   const serialized = outDb.serialize();
   outDb.close();
 
@@ -53,21 +50,6 @@ async function main() {
     ).toFixed(2)} MB).`
   );
 
-  // The deployed sitemap is served from the runtime catalog. This copy is for the IndexNow CLI.
-  const presetKeys = PRESET_PACKS.map(p => p.key);
-  const coreUrls = [
-    `${SITE_ORIGIN}/`,
-    `${SITE_ORIGIN}/queue`,
-    `${SITE_ORIGIN}/packages`,
-    `${SITE_ORIGIN}/pack`,
-    ...presetKeys.map((k) => `${SITE_ORIGIN}/pack?preset=${encodeURIComponent(k)}`)
-  ];
-  const packageUrls = sortedIds.map((id) => `${SITE_ORIGIN}/p/${encodeURIComponent(id)}`);
-  const allTxtUrls = [...coreUrls, ...packageUrls];
-
-  fs.mkdirSync('tmp', { recursive: true });
-  if (!fixture) fs.writeFileSync('tmp/indexnow-urls.txt', allTxtUrls.join('\n') + '\n');
-
   // Copy WASM & WOFF font assets into data/ so Vercel Serverless Function includeFiles ("data/**") always bundles them
   const runtimeAssets = [
     ['node_modules/@resvg/resvg-wasm/index_bg.wasm', 'resvg.wasm'],
@@ -80,25 +62,6 @@ async function main() {
     if (fs.existsSync(srcPath)) {
       fs.copyFileSync(srcPath, path.join(DATA_DIR, destName));
     }
-  }
-
-  // On Vercel production builds, ping IndexNow with core & top seed URLs (non-blocking)
-  if (process.env.VERCEL_ENV === 'production') {
-    const indexNowKey = process.env.INDEXNOW_KEY || 'a4f8b92e1c7d43059e6a8b1f2c3d4e5f';
-    const host = new URL(SITE_ORIGIN).host;
-    const seedUrls = allTxtUrls.slice(0, 200);
-    fetch('https://api.indexnow.org/IndexNow', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({
-        host,
-        key: indexNowKey,
-        keyLocation: `${SITE_ORIGIN}/${indexNowKey}.txt`,
-        urlList: seedUrls
-      })
-    })
-      .then((r) => console.log(`[prepare-catalog] IndexNow seed ping -> HTTP ${r.status}`))
-      .catch(() => {});
   }
 }
 

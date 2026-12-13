@@ -233,6 +233,7 @@ export function PackPageView({
       return;
     }
     if (inventory && (inventory.hasVersions || inventory.skipped > 0)) {
+      trackEvent('migration_preview');
       setMigrationImport({
         inventory,
         importIdsOnly: () => handleImportContent(

@@ -1,3 +1,4 @@
+import { trackEvent } from '../lib/analytics';
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Download, Monitor, Upload } from 'lucide-react';
 import { generateWingetJson } from '../../shared/packParser';
@@ -69,11 +70,13 @@ export function MigrationPanel({ locale, activeIds, preview, incoming, setIncomi
 
   function persist(next: MigrationItem[]) {
     setItems(next);
-    setUnsaved(!saveMigration(next));
+    const saved = saveMigration(next);
+    setUnsaved(!saved);
+    return saved;
   }
 
   function apply(next: MigrationItem[]) {
-    persist(next);
+    if (persist(next) && next.length) trackEvent('migration_save');
     setResult(null);
     setDiffOnly(false);
     setIncoming(null);
@@ -93,10 +96,12 @@ export function MigrationPanel({ locale, activeIds, preview, incoming, setIncomi
         return;
       }
       if (compare) {
+        trackEvent('migration_compare');
         setResult(inventory);
         setDiffOnly(false);
         setLimit(pageSize);
       } else {
+        trackEvent('migration_preview');
         setIncoming({ inventory });
       }
     } catch {
@@ -237,7 +242,10 @@ export function MigrationPanel({ locale, activeIds, preview, incoming, setIncomi
                 <p className={muted}>{zh ? `指定版本 ${pins} · 跟随最新 ${selected.length - pins} · 跳过 ${items.length - selected.length}`
                   : `${pins} pinned · ${selected.length - pins} latest · ${items.length - selected.length} skipped`}</p>
                 <button type="button" className={primary} disabled={!selected.length}
-                  onClick={() => triggerTextDownload(fileName, generateWingetJson(selected))}>
+                  onClick={() => {
+                    triggerTextDownload(fileName, generateWingetJson(selected));
+                    trackEvent('migration_export');
+                  }}>
                   <Download size={15}/>{zh ? '下载还原 JSON' : 'Download restore JSON'} ({selected.length})
                 </button>
               </div>

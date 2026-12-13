@@ -1,3 +1,6 @@
+import { discoveryChecks } from './discovery.mjs';
+import { catalogChecks } from './catalog-browser.mjs';
+import { sharingChecks } from './sharing.mjs';
 import { searchChecks } from './search.mjs';
 import { migrationChecks } from './migration.mjs';
 import { checkTracking } from './tracking-browser.mjs';
@@ -99,11 +102,14 @@ try {
   await migrationChecks(page);
   await releaseChecks(page);
   await checkTracking(page);
+  await catalogChecks(page);
+  await sharingChecks(page);
+  await discoveryChecks(page);
 
   for (const [width,lang,theme] of [[360,'zh','light'],[390,'en','dark'],[768,'zh','dark'],[1440,'en','light']]) {
     await page.setViewportSize({width,height:850});
     await page.evaluate(v => localStorage.setItem('wp-theme', v), theme);
-    for (const route of ['/','/?view=following','/pack?ids=Git.Git','/packages','/queue','/pr/482214','/p/Git.Git','/@tester']) {
+    for (const route of ['/','/?view=following','/pack?ids=Git.Git','/packages','/queue','/guides','/guides/git-for-windows','/updates','/pr/482214','/p/Git.Git','/@tester']) {
       await page.goto(`http://localhost${route}${route.includes('?')?'&':'?'}lang=${lang}`);
       await page.locator('main').getByRole('heading').first().waitFor();
       await page.waitForTimeout(300);
@@ -112,7 +118,7 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log('Passed pack, migration, search, release, follow and 32 responsive page checks');
+  console.log('Passed pack, migration, search, release, follow, guides, feeds, sharing and 44 responsive page checks');
 } finally {
   await browser.close();
 }

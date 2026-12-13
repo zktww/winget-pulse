@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { catalogPageNumbers } from '../../shared/catalog';
 import type { Locale } from '../i18n';
 
 interface PaginationBarProps {
@@ -9,6 +10,37 @@ interface PaginationBarProps {
   loading?: boolean;
   note?: string;
   onPageChange: (nextPage: number) => void;
+  pageHref?: (nextPage: number) => string;
+}
+
+function PageControl({ href, rel, disabled, onSelect, children, ...props }: {
+  href?: string;
+  rel?: 'prev' | 'next';
+  'aria-current'?: 'page';
+  disabled?: boolean;
+  className: string;
+  style: React.CSSProperties;
+  onSelect: () => void;
+  children: React.ReactNode;
+}) {
+  if (!href || disabled) {
+    return <button type="button" disabled={disabled} onClick={onSelect} {...props}>{children}</button>;
+  }
+  return (
+    <a
+      href={href}
+      rel={rel}
+      {...props}
+      onClick={event => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey
+          || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        onSelect();
+      }}
+    >
+      {children}
+    </a>
+  );
 }
 
 function buildPageTokens(current: number, total: number): Array<number | 'ellipsis'> {
@@ -35,6 +67,7 @@ export function PaginationBar({
   locale,
   loading = false,
   note,
+  pageHref,
   onPageChange
 }: PaginationBarProps) {
   const [jumpVal, setJumpVal] = useState('');
@@ -42,7 +75,9 @@ export function PaginationBar({
   if (totalItems <= 0) return null;
 
   const safeTotalPages = Math.max(1, totalPages);
-  const tokens = buildPageTokens(page, safeTotalPages);
+  const tokens = pageHref
+    ? catalogPageNumbers(page, safeTotalPages)
+    : buildPageTokens(page, safeTotalPages);
 
   const handleJumpSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,17 +111,18 @@ export function PaginationBar({
 
       {safeTotalPages > 1 ? (
         <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
+          <PageControl
+            href={page > 1 ? pageHref?.(page - 1) : undefined}
+            rel="prev"
             disabled={page <= 1 || loading}
-            onClick={() => onPageChange(page - 1)}
-            className="h-8 px-2.5 rounded-lg font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            onSelect={() => onPageChange(page - 1)}
+            className="inline-flex items-center h-8 px-2.5 rounded-lg font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
           >
             {locale === 'zh' ? '← 上一页' : '← Prev'}
-          </button>
+          </PageControl>
 
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             {tokens.map((tok, idx) =>
               tok === 'ellipsis' ? (
                 <span
@@ -97,12 +133,13 @@ export function PaginationBar({
                   …
                 </span>
               ) : (
-                <button
+                <PageControl
                   key={tok}
-                  type="button"
+                  href={tok !== page ? pageHref?.(tok) : undefined}
+                  aria-current={tok === page ? 'page' : undefined}
                   disabled={loading}
-                  onClick={() => onPageChange(tok)}
-                  className="min-w-8 h-8 px-2 rounded-lg mono font-semibold cursor-pointer transition-colors"
+                  onSelect={() => onPageChange(tok)}
+                  className="inline-flex items-center justify-center min-w-8 h-8 px-2 rounded-lg mono font-semibold cursor-pointer transition-colors"
                   style={{
                     background: tok === page ? 'var(--brand)' : 'var(--s0)',
                     color: tok === page ? '#FFFFFF' : 'var(--ink)',
@@ -110,20 +147,21 @@ export function PaginationBar({
                   }}
                 >
                   {tok}
-                </button>
+                </PageControl>
               )
             )}
           </div>
 
-          <button
-            type="button"
+          <PageControl
+            href={page < safeTotalPages ? pageHref?.(page + 1) : undefined}
+            rel="next"
             disabled={page >= safeTotalPages || loading}
-            onClick={() => onPageChange(page + 1)}
-            className="h-8 px-2.5 rounded-lg font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            onSelect={() => onPageChange(page + 1)}
+            className="inline-flex items-center h-8 px-2.5 rounded-lg font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             style={{ background: 'var(--s0)', border: '1px solid var(--line)' }}
           >
             {locale === 'zh' ? '下一页 →' : 'Next →'}
-          </button>
+          </PageControl>
 
           {safeTotalPages > 7 ? (
             <form onSubmit={handleJumpSubmit} className="hidden md:inline-flex items-center gap-1 ml-1">

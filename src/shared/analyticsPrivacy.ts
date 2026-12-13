@@ -14,6 +14,10 @@ const FORBIDDEN_EVENT_PARAM_KEYS = new Set([
   'query',
   'snippet_prefix',
   'title',
+  'filename',
+  'file_name',
+  'inventory',
+  'ids',
   'email'
 ]);
 
@@ -47,7 +51,7 @@ export function sanitizeAnalyticsLocation(
     return { pagePath: '/', pageLocation: `${fallbackOrigin}/` };
   }
 
-  const origin = parsed.origin && parsed.origin !== 'null' ? parsed.origin : fallbackOrigin;
+  const origin = fallbackOrigin;
   const cleanPathname = parsed.pathname.replace(/\/+$/, '') || '/';
 
   let safePathname = '/';
@@ -55,11 +59,14 @@ export function sanitizeAnalyticsLocation(
     cleanPathname === '/' ||
     cleanPathname === '/queue' ||
     cleanPathname === '/packages' ||
+    cleanPathname === '/following' ||
+    cleanPathname === '/updates' ||
+    /^\/guides(?:\/[a-z0-9-]{1,48})?$/.test(cleanPathname) ||
     cleanPathname === '/pack'
   ) {
     safePathname = cleanPathname;
   } else if (cleanPathname.startsWith('/pr/')) {
-    const rawNum = decodeURIComponent(cleanPathname.slice(4)).trim();
+    const rawNum = cleanPathname.slice(4);
     safePathname = /^\d{1,8}$/.test(rawNum) ? `/pr/${rawNum}` : '/pr/[redacted]';
   } else if (cleanPathname.startsWith('/@')) {
     let rawHandle = cleanPathname.slice(2);
@@ -80,10 +87,11 @@ export function sanitizeAnalyticsLocation(
     safePathname = isSafeAnalyticsPackageSegment(rawPkg)
       ? `/p/${encodeURIComponent(rawPkg)}`
       : '/p/[redacted]';
-  } else if (/@|%40|\s/i.test(cleanPathname)) {
-    safePathname = '/[redacted]';
   } else {
-    safePathname = cleanPathname;
+    safePathname = '/[redacted]';
+  }
+  if (safePathname === '/' && parsed.searchParams.get('view') === 'following') {
+    safePathname = '/following';
   }
 
   // Strictly allowlist bounded enum/pagination query parameters; strip free-text (?q=, ?title=, ?publisher=, ?command=, ?ids=, etc.)
@@ -93,6 +101,10 @@ export function sanitizeAnalyticsLocation(
     safeParams.set('lang', 'en');
   }
 
+  const referral = parsed.searchParams.get('ref');
+  if ((safePathname.startsWith('/p/') || safePathname.startsWith('/pr/')) && (referral === 'readme' || referral === 'release')) {
+    safeParams.set('ref', referral);
+  }
   if (safePathname === '/packages') {
     const category = parsed.searchParams.get('category') ?? '';
     if (category && category !== 'all' && SAFE_ENUM_TOKEN_RE.test(category)) {
@@ -181,4 +193,10 @@ export function sanitizeAnalyticsEventParams(
     }
   }
   return safe;
+}
+
+export const ANALYTICS_OPT_OUT = 'wp-analytics-disabled';
+
+export function allowAnalytics(host: string, automated: boolean, disabled: boolean) {
+  return host === 'winget.zktww.cn' && !automated && !disabled;
 }

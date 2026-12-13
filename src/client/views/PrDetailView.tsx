@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { InflightPrItem, PrEstimatorResponse } from '../../shared/types';
+import { validPackId } from '../../shared/packIds';
 import { formatEtaRange, formatRelativeAgo, type Locale } from '../i18n';
 import { CopyButton } from '../components/CopyButton';
 import { MaintainerAutomationCard } from '../components/MaintainerAutomationCard';
@@ -309,9 +310,7 @@ export function PrDetailView({
 
   const shareUrl = `${window.location.origin}/pr/${pr.prNumber}`;
   const canonicalOrigin = 'https://winget.zktww.cn';
-  const hasValidPkgId = Boolean(
-    pr.packageId && pr.packageId.includes('.') && pr.packageId !== 'Unknown.PRTitle'
-  );
+  const hasValidPkgId = validPackId(pr.packageId);
   const effectiveBadgeScope = hasValidPkgId ? badgeScope : 'pr';
   const encPkgId = encodeURIComponent(pr.packageId);
   const badgeStyleQs = badgeStyle === 'flat-square' ? '?style=flat-square' : '';
@@ -322,12 +321,12 @@ export function PrDetailView({
       : `/badge/pr/${pr.prNumber}.svg${badgeStyleQs}`;
   const badgeMd =
     effectiveBadgeScope === 'pkg'
-      ? `[![WinGet](${canonicalOrigin}/badge/pkg/${encPkgId}.svg${badgeStyleQs})](${canonicalOrigin}/p/${encPkgId})`
-      : `[![WinGet](${canonicalOrigin}/badge/pr/${pr.prNumber}.svg${badgeStyleQs})](${canonicalOrigin}/pr/${pr.prNumber})`;
+      ? `[![WinGet](${canonicalOrigin}/badge/pkg/${encPkgId}.svg${badgeStyleQs})](${canonicalOrigin}/p/${encPkgId}?ref=readme)`
+      : `[![WinGet](${canonicalOrigin}/badge/pr/${pr.prNumber}.svg${badgeStyleQs})](${canonicalOrigin}/pr/${pr.prNumber}?ref=readme)`;
   const badgeHtml =
     effectiveBadgeScope === 'pkg'
-      ? `<a href="${canonicalOrigin}/p/${encPkgId}"><img src="${canonicalOrigin}/badge/pkg/${encPkgId}.svg${badgeStyleQs}" alt="WinGet ${pr.packageId}" height="20" /></a>`
-      : `<a href="${canonicalOrigin}/pr/${pr.prNumber}"><img src="${canonicalOrigin}/badge/pr/${pr.prNumber}.svg${badgeStyleQs}" alt="WinGet PR #${pr.prNumber}" height="20" /></a>`;
+      ? `<a href="${canonicalOrigin}/p/${encPkgId}?ref=readme"><img src="${canonicalOrigin}/badge/pkg/${encPkgId}.svg${badgeStyleQs}" alt="WinGet ${pr.packageId}" height="20" /></a>`
+      : `<a href="${canonicalOrigin}/pr/${pr.prNumber}?ref=readme"><img src="${canonicalOrigin}/badge/pr/${pr.prNumber}.svg${badgeStyleQs}" alt="WinGet PR #${pr.prNumber}" height="20" /></a>`;
 
   const confidenceLabel =
     pr.etaConfidence === 'high'
@@ -925,7 +924,9 @@ export function PrDetailView({
       {hasValidPkgId ? (
         <MaintainerAutomationCard
           packageId={pr.packageId}
-          sampleVersion={pr.targetVersion}
+          catalogVersion={pr.stale ? null : pr.publishedVersion}
+          targetVersion={pr.lane === 'removal' || pr.publication === 'closed' ? null : pr.targetVersion}
+          prNumber={pr.prNumber}
           locale={locale}
           onToast={onToast}
         />

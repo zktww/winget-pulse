@@ -346,10 +346,20 @@ export function CommandPalette({
           </button>
         </div>
 
+        {results?.correction && results.packages.length > 0 && (
+          <div role="status" className="px-5 pt-2 text-xs" style={{ color: 'var(--muted)' }}>
+            {locale === 'zh' ? `已按“${results.correction}”搜索软件` : `Showing package results for “${results.correction}”`}
+          </div>
+        )}
         <div ref={resultList} className="overflow-y-auto overscroll-contain p-2 text-[13px] space-y-0.5">
           {options.length === 0 && !loading ? (
             <div className="py-8 text-center text-[13px]" style={{ color: 'var(--muted)' }}>
-              {failed ? (locale === 'zh' ? '搜索暂不可用，请重试' : 'Search unavailable. Try again.') : locale === 'zh'
+              {failed ? (locale === 'zh' ? '搜索暂不可用，请重试' : 'Search unavailable. Try again.')
+                : /\d+\.\d+\.\d+$/.test(query.trim())
+                ? (locale === 'zh'
+                  ? '当前目录未匹配到此版本。试试去掉版本号搜索，再到软件详情查看历史版本。'
+                  : 'No catalog match for this version. Search without the version, then check version history on the package page.')
+                : locale === 'zh'
                 ? '未找到匹配软件或 PR，试试输入完整包 ID 或 #PR 编号'
                 : 'No matching package or PR found.'}
             </div>

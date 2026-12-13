@@ -1,3 +1,4 @@
+import { catalogTitle } from '../shared/catalog';
 import { BookmarkCheck } from 'lucide-react';
 import { PackageLibrary } from './components/PackageLibrary';
 import { normalizeIds, PACK_LIMIT } from '../shared/packIds';
@@ -12,12 +13,14 @@ import {
   formatRelativeAgo,
   type Locale
 } from './i18n';
-import { trackEvent, trackPageView } from './lib/analytics';
+import { analyticsDisabled, analyticsEnabled, toggleAnalytics, trackEvent, trackPageView } from './lib/analytics';
 import { sanitizeAnalyticsLocation } from '../shared/analyticsPrivacy';
 import { buildHref, getRoutePattern, useRouter, withLocaleParam } from './lib/router';
 import { HomeView } from './views/HomeView';
 import { useWatchedPrs } from './lib/useWatchedPrs';
 
+const GuidesView = lazy(() => import('./views/GuidesView'));
+const UpdatesView = lazy(() => import('./views/UpdatesView'));
 const PackDrawer = lazy(() => import('./components/PackDrawer').then(m => ({ default: m.PackDrawer })));
 const AuthorProfileView = lazy(() => import('./views/AuthorProfileView').then(m => ({ default: m.AuthorProfileView })));
 const PackageDetailView = lazy(() => import('./views/PackageDetailView').then(m => ({ default: m.PackageDetailView })));
@@ -173,6 +176,14 @@ export function App() {
     };
   }, [fetchOverview]);
 
+  // A stale response may have started an asynchronous refresh. Retry once for this
+  // timestamp instead of waiting for the next regular poll or repeatedly hitting GitHub.
+  useEffect(() => {
+    if (overview?.status !== 'stale') return;
+    const retry = window.setTimeout(() => void fetchOverview(false), 12_000);
+    return () => window.clearTimeout(retry);
+  }, [overview?.status, overview?.syncedAt, fetchOverview]);
+
   // Global ⌘K / Ctrl+K listener
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -199,13 +210,20 @@ export function App() {
       document.title =
         locale === 'zh' ? '队列雷达 — WinGet Pulse' : 'Queue Radar — WinGet Pulse';
     } else if (route.name === 'packages') {
-      document.title =
-        locale === 'zh' ? '软件库 — WinGet Pulse' : 'Software Catalog — WinGet Pulse';
+      document.title = catalogTitle(route.category, route.page, locale);
+    } else if (route.name === 'updates') {
+      document.title = locale === 'zh' ? '近期更新 — WinGet Pulse' : 'Recent updates — WinGet Pulse';
+    } else if (route.name === 'guides' && !route.slug) {
+      document.title = locale === 'zh' ? '选包指南 — WinGet Pulse' : 'Package guides — WinGet Pulse';
     } else if (route.name === 'pack') {
       document.title =
         locale === 'zh' ? '批量装机清单 — WinGet Pulse' : 'Install Pack — WinGet Pulse';
     }
-    trackPageView(withLocaleParam(buildHref(route), locale), document.title);
+    // Dynamic views set their titles after fetching. Never send the previous page's title.
+    const path = window.location.pathname + window.location.search;
+    const dynamic = ['package', 'pr', 'author'].includes(route.name) || (route.name === 'guides' && route.slug);
+    const title = dynamic ? `${sanitizeAnalyticsLocation(path).pagePath.split('?')[0]} — WinGet Pulse` : document.title;
+    void trackPageView(path, title);
   }, [route, locale]);
 
   const selectedPackSet = useMemo(() => new Set(selectedPack), [selectedPack]);
@@ -435,7 +453,11 @@ export function App() {
           </div>
         )}
         <Suspense fallback={<div role="status" className="skeleton max-w-5xl mx-auto h-44 mt-10 rounded-3xl" />}>
-        {route.name === 'following' ? (
+        {route.name === 'updates' ? (
+          <UpdatesView locale={locale} onNavigate={navigate} refreshKey={trackingRefresh} />
+        ) : route.name === 'guides' ? (
+          <GuidesView key={route.slug} slug={route.slug} locale={locale} onNavigate={navigate} />
+        ) : route.name === 'following' ? (
           <section className="py-6 sm:py-10">
             <div className="flex flex-wrap gap-3 items-center justify-between max-w-6xl mx-auto px-4 sm:px-5 mb-5">
               <h1 className="text-2xl font-bold">{locale === 'zh' ? '我的跟踪' : 'Following'}</h1>
@@ -549,7 +571,17 @@ export function App() {
             ? '实时追踪 Windows Package Manager 软件库与审核队列'
             : 'Real-time Windows Package Manager Catalog & PR Pipeline'}
         </span>
-        <div className="flex items-center gap-4 mono">
+        <div className="flex flex-wrap items-center gap-4">
+          <SpaLink to={{ name: 'updates' }} locale={locale} onNavigate={navigate} className="hover:underline">
+            {locale === 'zh' ? '近期更新' : 'Updates'}
+          </SpaLink>
+          <SpaLink to={{ name: 'guides' }} locale={locale} onNavigate={navigate} className="hover:underline">
+            {locale === 'zh' ? '选包指南' : 'Guides'}
+          </SpaLink>
+          {window.location.hostname === 'winget.zktww.cn' && <button type="button" onClick={toggleAnalytics}
+            className="cursor-pointer hover:underline">{analyticsDisabled()
+              ? (locale === 'zh' ? '允许本机访问统计' : 'Enable analytics on this device')
+              : (locale === 'zh' ? '关闭本机访问统计' : 'Disable analytics on this device')}</button>}
           <a
             href="https://github.com/zktww/winget-pulse"
             target="_blank"
@@ -688,7 +720,7 @@ export function App() {
         </div>
       ) : null}
 
-      <Analytics
+      {analyticsEnabled() && <Analytics
         framework="vite"
         route={analyticsRoute.route}
         path={analyticsRoute.path}
@@ -696,7 +728,7 @@ export function App() {
           const safe = sanitizeAnalyticsLocation(event.url);
           return { ...event, url: safe.pageLocation };
         }}
-      />
+      />}
     </div>
   );
 }

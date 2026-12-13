@@ -1,3 +1,6 @@
+import { indexNowRoutes } from './indexnow.js';
+import { renderUpdatesFeed } from './updates.js';
+import { upstreamRoutes } from './upstream.js';
 import { releaseFocus } from '../shared/release.js';
 import { ALLOWED_UI_EVENTS } from '../shared/events.js';
 import { UpstreamUnavailable } from './github/client.js';
@@ -10,6 +13,7 @@ import {
   forceSyncAll,
   getAuthorProfile,
   getOverviewData,
+  getRecentUpdates,
   getPackageBadgeTarget,
   getPackageDetail,
   getCatalogBatch,
@@ -155,7 +159,7 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'winget-pulse',
-    version: '3.0.0',
+    version: '3.1.0',
     runtime: `node-${process.versions.node}`,
     timestamp: new Date().toISOString()
   });
@@ -185,6 +189,22 @@ for (const path of ['/api/overview', '/api/v2/overview']) app.get(path, async (c
   c.header('Link', DISCOVERY_LINK_HEADER);
   return c.json(overview);
 });
+
+for (const route of ['/api/updates', '/api/updates.atom', '/api/updates.rss', '/updates.atom', '/updates.rss']) {
+  app.get(route, async c => {
+    const data = await getRecentUpdates();
+    c.header('Cache-Control', data.status === 'fresh' ? REALTIME_BROWSER_CACHE : 'no-store');
+    if (data.status === 'fresh') c.header('CDN-Cache-Control', REALTIME_CDN_CACHE);
+    if (route === '/api/updates') return c.json(data);
+    const format = route.endsWith('.atom') ? 'atom' : 'rss';
+    const feed = renderUpdatesFeed(data, process.env.SITE_ORIGIN || 'https://winget.zktww.cn', format);
+    const tag = computeWeakEtag(feed);
+    c.header('ETag', tag);
+    c.header('Content-Type', `application/${format}+xml; charset=utf-8`);
+    if (c.req.header('if-none-match') === tag) return c.body(null, 304);
+    return c.body(feed);
+  });
+}
 
 app.post('/api/event', async (c) => {
   try {
@@ -271,6 +291,9 @@ app.get('/api/packages', async (c) => {
   c.header('Cache-Control', isRealtimeMode ? REALTIME_BROWSER_CACHE : CATALOG_BROWSER_CACHE);
   return c.json(result);
 });
+
+app.route('/', indexNowRoutes);
+app.route('/', upstreamRoutes);
 
 app.get('/api/packages/:id/versions', async (c) => {
   const t0 = performance.now();
@@ -412,11 +435,6 @@ async function handlePrBadge(
   safeMetric('pulse.badge.pr.duration_ms', Math.round(performance.now() - startedAt));
   trackBadgeImpression({
     kind: 'pr',
-    target:
-      pr?.packageId && pr.packageId !== 'Unknown.PRTitle'
-        ? `${pr.packageId} (#${prNum})`
-        : `#${prNum}`,
-    state: pr ? pr.stage : 'not_found',
     requestHeaders: reqHeaders
   });
   return buildBadgeSvgResponse(renderPrBadgeSvg(pr, prNum, styleOpts), reqHeaders, isHealthy);
@@ -455,8 +473,6 @@ async function handlePackageBadge(
   safeMetric('pulse.badge.pkg.duration_ms', Math.round(performance.now() - startedAt));
   trackBadgeImpression({
     kind: 'pkg',
-    target: pkg?.id ?? inflightPr?.packageId ?? pkgId,
-    state,
     requestHeaders: reqHeaders
   });
   return buildBadgeSvgResponse(
@@ -758,6 +774,7 @@ app.get('/api/seo', async (c) => {
     cleanRoute === '/' ||
     cleanRoute.startsWith('/p/') ||
     cleanRoute === '/packages' ||
+    cleanRoute === '/guides' || cleanRoute.startsWith('/guides/') ||
     cleanRoute === '/pack';
   const cdnCache = isCatalogRoute && !reqUrl.searchParams.has('pr') && !reqUrl.searchParams.has('target')
     ? CATALOG_CDN_CACHE : REALTIME_CDN_CACHE;

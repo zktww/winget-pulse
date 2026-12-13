@@ -1,8 +1,12 @@
+import { guidesForPackage } from '../shared/guides.js';
+import { updateSample } from './updates.js';
 import {
   BLOCKING_LABELS_CSV, GREEN_MOD_FILTER, NO_BLOCKING_FILTER, WINGET_REPO,
   computeEtaRange, fetchLivePrSnapshot, friendlyNameFromId, mapMergedPrItem, mapRawRestPrToItem,
   type GitHubRestPr, type GitHubSearchResponse, type PrSnapshot
 } from './queue/snapshot.js';
+import { CATALOG_PAGE_SIZE } from '../shared/catalog.js';
+import { relatedBranchIds } from './catalog/branches.js';
 import { publicationOf } from '../shared/publication.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,7 +29,8 @@ import type {
   PaginatedQueueResponse,
   PrEstimatorResponse,
   RecentMergedPrItem,
-  UnifiedSearchResponse
+  UnifiedSearchResponse,
+  UpdatesResponse
 } from '../shared/types';
 import {
   isValidWinGetPackageId,
@@ -38,6 +43,7 @@ const CDN_MSIX_URL =
 
 const CATALOG_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const PR_STALE_INTERVAL_MS = 5 * 60 * 1000;
+const SNAPSHOT_GRACE_MS = 900;
 
 const GENERIC_TAGS = new Set([
   'foss',
@@ -292,8 +298,23 @@ async function peekPrSnapshotNonBlocking(cat?: CatalogState): Promise<PrSnapshot
   return prSnapshotState;
 }
 
-async function ensurePrSnapshot(cat: CatalogState): Promise<PrSnapshot> {
+async function ensurePrSnapshot(cat: CatalogState, graceMs = 0): Promise<PrSnapshot> {
   const snap = await peekPrSnapshotNonBlocking(cat);
+  // Overview and feed readers can briefly join a refresh already in progress.
+  // A slow or failed refresh must not discard the previous sample or change its timestamp.
+  if (snap && graceMs && prRefreshPromise && Date.now() - snap.fetchedAtMs >= PR_STALE_INTERVAL_MS) {
+    const refresh = prRefreshPromise;
+    return new Promise(resolve => {
+      const timer = setTimeout(() => resolve(snap), graceMs);
+      refresh.then(fresh => {
+        clearTimeout(timer);
+        resolve(fresh);
+      }, () => {
+        clearTimeout(timer);
+        resolve(snap);
+      });
+    });
+  }
   if (snap) return snap;
   if (prRefreshPromise) return prRefreshPromise;
   if (prSnapshotState) return prSnapshotState;
@@ -779,6 +800,18 @@ export async function getSitemapShardMeta(shardSize = 5000): Promise<{
   };
 }
 
+export async function getIndexNowCatalog() {
+  const cat = await ensureCatalogReady();
+  const rows = cat.db.prepare('SELECT id, latest_version FROM packages ORDER BY id')
+    .all() as Array<{ id: string; latest_version: string }>;
+  if (!rows.length || rows.length !== cat.totalPackages) throw new Error('Incomplete catalog snapshot');
+  return {
+    catalogLastModified: new Date(cat.lastModified).toISOString(),
+    totalPackages: rows.length,
+    packages: Object.fromEntries(rows.map(row => [row.id, row.latest_version]))
+  };
+}
+
 export async function getSitemapPackageSlice(
   offset: number,
   limit = 5000
@@ -815,74 +848,73 @@ export async function getPopularPackagesFast(limit = 16): Promise<PackageSummary
   return getPackagesBatch(curatedIds);
 }
 
-export async function getRelatedPackagesFast(
-  pkgId: string,
-  publisher: string,
-  category: string,
-  limit = 8
-): Promise<PackageSummary[]> {
-  const cat = await ensureCatalogReady();
-  const samePubRows = cat.db
-    .prepare(`SELECT * FROM packages WHERE publisher = ? AND id != ? LIMIT ?`)
-    .all(publisher, pkgId, Math.min(4, limit)) as unknown as DbPackageRow[];
-  const seen = new Set<string>([pkgId, ...samePubRows.map((r) => r.id)]);
-  const remaining = Math.max(0, limit - samePubRows.length);
-  const sameCatRows =
-    remaining > 0
-      ? (cat.db
-          .prepare(`SELECT * FROM packages WHERE category = ? AND id != ? LIMIT ?`)
-          .all(category, pkgId, remaining + 6) as unknown as DbPackageRow[])
-      : [];
-
-  const merged: PackageSummary[] = samePubRows.map((r) => mapPackageRow(r, null));
-  for (const r of sameCatRows) {
-    if (merged.length >= limit) break;
-    if (seen.has(r.id)) continue;
-    seen.add(r.id);
-    merged.push(mapPackageRow(r, null));
-  }
-  return merged;
+export async function getRelatedPackagesFast(pkg: PackageSummary): Promise<PackageSummary[]> {
+  return findRelatedPackages(await ensureCatalogReady(), pkg, new Map());
 }
 
-export async function getCatalogHubSliceFast(
-  category?: string | null,
-  limit = 48
-): Promise<{ items: PackageSummary[]; totalPackages: number }> {
+export async function getCatalogHubSliceFast(category: string | null, page: number) {
   const cat = await ensureCatalogReady();
-  const safeLimit = Math.min(80, Math.max(12, limit));
-  const validCat =
-    category && ['dev', 'productivity', 'utility', 'media', 'other'].includes(category)
-      ? category
-      : null;
+  return readCatalogSlice(cat, category, null, CATALOG_PAGE_SIZE, (page - 1) * CATALOG_PAGE_SIZE);
+}
 
-  if (validCat) {
-    const rows = cat.db
-      .prepare(`SELECT * FROM packages WHERE category = ? ORDER BY moniker IS NULL ASC, id ASC LIMIT ?`)
-      .all(validCat, safeLimit) as unknown as DbPackageRow[];
-    return {
-      items: rows.map((r) => mapPackageRow(r, null)),
-      totalPackages: cat.totalPackages
-    };
+// Use one deterministic order for server HTML and the interactive listing.
+// Many packages have identical display names, particularly localized editions.
+function readCatalogSlice(
+  cat: CatalogState,
+  category: string | null,
+  publisher: string | null,
+  limit: number,
+  offset: number,
+  prByPkg: Map<string, InflightPrItem> = new Map()
+) {
+  const whereClauses: string[] = [];
+  const whereArgs: Array<string | number> = [];
+  if (category) {
+    whereClauses.push('category = ?');
+    whereArgs.push(category);
   }
+  if (publisher) {
+    whereClauses.push('publisher = ? COLLATE NOCASE');
+    whereArgs.push(publisher);
+  }
+  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-  const popular = await getPopularPackagesFast(16);
-  const seen = new Set(popular.map((p) => p.id));
-  const extraRows = cat.db
-    .prepare(`SELECT * FROM packages WHERE moniker IS NOT NULL ORDER BY id ASC LIMIT ?`)
-    .all(safeLimit) as unknown as DbPackageRow[];
-  const combined = [...popular];
-  for (const r of extraRows) {
-    if (combined.length >= safeLimit) break;
-    if (seen.has(r.id)) continue;
-    seen.add(r.id);
-    combined.push(mapPackageRow(r, null));
-  }
-  return { items: combined, totalPackages: cat.totalPackages };
+  const rows = cat.db
+    .prepare(
+      `SELECT * FROM packages
+       ${whereSql}
+       ORDER BY CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC, id ASC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...whereArgs, limit, offset) as unknown as DbPackageRow[];
+
+  const cntRow = cat.db
+    .prepare(`SELECT COUNT(*) AS cnt FROM packages ${whereSql}`)
+    .get(...whereArgs) as { cnt: number };
+
+  return {
+    items: rows.map((r) => mapPackageRow(r, prByPkg.get(r.id.toLowerCase()) ?? null)),
+    total: cntRow?.cnt ?? 0
+  };
+}
+
+function snapshotStatus(snap: PrSnapshot): OverviewResponse['status'] {
+  return Date.now() - snap.fetchedAtMs >= PR_STALE_INTERVAL_MS || retryAfter > Date.now()
+    ? 'stale' : snap.complete ? 'fresh' : 'partial';
+}
+
+export async function getRecentUpdates(): Promise<UpdatesResponse> {
+  const cat = await ensureCatalogReady();
+  const snap = await ensurePrSnapshot(cat, SNAPSHOT_GRACE_MS);
+  const stmt = cat.db.prepare('SELECT latest_version, category FROM packages WHERE id = ? COLLATE NOCASE');
+  const sample = updateSample([...snap.newlyAddedPrs, ...snap.recentMergedPrs], snap.inflightPrs,
+    id => stmt.get(id) as unknown as Pick<DbPackageRow, 'latest_version' | 'category'> | undefined);
+  return { status: snapshotStatus(snap), syncedAt: snap.syncedAt, catalogUpdatedAt: cat.lastModified, ...sample };
 }
 
 export async function getOverviewData(): Promise<OverviewResponse> {
   const cat = await ensureCatalogReady();
-  const snap = await ensurePrSnapshot(cat);
+  const snap = await ensurePrSnapshot(cat, SNAPSHOT_GRACE_MS);
 
   const sortedQueue = [...snap.inflightPrs].sort((a, b) => {
     const stageOrder = (s: string) =>
@@ -921,8 +953,7 @@ export async function getOverviewData(): Promise<OverviewResponse> {
   }
 
   return {
-    status: Date.now() - snap.fetchedAtMs >= PR_STALE_INTERVAL_MS || retryAfter > Date.now()
-      ? 'stale' : snap.complete ? 'fresh' : 'partial',
+    status: snapshotStatus(snap),
     syncedAt: snap.syncedAt,
     cdnMeta: {
       sourceVersion: cat.sourceVersion,
@@ -1017,7 +1048,7 @@ export async function searchUnified(
   const snap = localOnly ? prSnapshotState : await peekPrSnapshotNonBlocking(cat);
   const inflightList = snap?.inflightPrs ?? [];
 
-  const { rows: pkgRows } = searchCatalogRows(cat.db, q, { limit, locale });
+  const { rows: pkgRows, correction } = searchCatalogRows(cat.db, q, { limit, locale });
 
   const lowerQ = q.toLowerCase();
   const localPrs = inflightList.filter(
@@ -1085,6 +1116,7 @@ export async function searchUnified(
   return {
     query: q,
     intent: 'package',
+    ...(correction ? { correction } : {}),
     packages: packages.slice(0, limit),
     prs
   };
@@ -1244,35 +1276,7 @@ export async function listCatalogPackages(opts: {
     return { items: items.slice(0, limit), total };
   }
 
-  const whereClauses: string[] = [];
-  const whereArgs: Array<string | number> = [];
-  if (category) {
-    whereClauses.push('category = ?');
-    whereArgs.push(category);
-  }
-  if (publisher) {
-    whereClauses.push('publisher = ? COLLATE NOCASE');
-    whereArgs.push(publisher);
-  }
-  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-
-  const rows = cat.db
-    .prepare(
-      `SELECT * FROM packages
-       ${whereSql}
-       ORDER BY CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC
-       LIMIT ? OFFSET ?`
-    )
-    .all(...whereArgs, limit, offset) as unknown as DbPackageRow[];
-
-  const cntRow = cat.db
-    .prepare(`SELECT COUNT(*) AS cnt FROM packages ${whereSql}`)
-    .get(...whereArgs) as { cnt: number };
-
-  return {
-    items: rows.map((r) => mapPackageRow(r, prByPkg.get(r.id) ?? null)),
-    total: cntRow?.cnt ?? 0
-  };
+  return readCatalogSlice(cat, category, publisher, limit, offset, prByPkg);
 }
 
 function findRelatedPackages(
@@ -1281,6 +1285,18 @@ function findRelatedPackages(
   prByPkg: Map<string, InflightPrItem>
 ): PackageSummary[] {
   const relatedMap = new Map<string, PackageSummary>();
+  const alternatives = guidesForPackage(pkgSummary.id).flatMap(guide => guide.choices.map(choice => choice.id));
+  const candidates = new Set([...relatedBranchIds(cat.db, pkgSummary.id).slice(0, 3), ...alternatives]);
+  if (candidates.size) {
+    const lookup = cat.db.prepare('SELECT * FROM packages WHERE id = ? COLLATE NOCASE');
+    for (const id of candidates) {
+      if (id.toLowerCase() === pkgSummary.id.toLowerCase()) continue;
+      const row = lookup.get(id) as unknown as DbPackageRow | undefined;
+      if (row) relatedMap.set(row.id, mapPackageRow(row, prByPkg.get(row.id) ?? null));
+      if (relatedMap.size >= 4) break;
+    }
+  }
+
   const specificTags = pkgSummary.tags
     .map((t) => t.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
     .filter((t) => t.length >= 2 && !GENERIC_TAGS.has(t))
@@ -1295,7 +1311,7 @@ function findRelatedPackages(
            FROM packages_fts f
            JOIN packages p ON p.rowid = f.rowid
            WHERE packages_fts MATCH ? AND LOWER(p.id) != LOWER(?)
-           ORDER BY CASE WHEN p.category = ? THEN 0 ELSE 1 END, bm25(packages_fts)
+           ORDER BY CASE WHEN p.category = ? THEN 0 ELSE 1 END, bm25(packages_fts), p.id
            LIMIT 6`
         )
         .all(ftsOr, pkgSummary.id, pkgSummary.category) as unknown as DbPackageRow[];

@@ -262,6 +262,14 @@ export function HomeView({
               className="rounded-full px-3 py-1 font-semibold tint-brand">
               {locale === 'zh' ? '我的装机单' : 'My pack'} · {packCount}
             </SpaLink>
+            <SpaLink to={{ name: 'updates' }} locale={locale} onNavigate={onNavigate}
+              className="rounded-full px-3 py-1 font-semibold tint-brand">
+              {locale === 'zh' ? '近期更新 · RSS' : 'Updates · RSS'}
+            </SpaLink>
+            <SpaLink to={{ name: 'guides' }} locale={locale} onNavigate={onNavigate}
+              className="rounded-full px-3 py-1 font-semibold tint-brand">
+              {locale === 'zh' ? '选包指南' : 'Package guides'}
+            </SpaLink>
             {HOT_CHIPS.map((chip) => (
               <SpaLink
                 key={chip.label}

@@ -17,6 +17,10 @@ function branchLabel(id: string, zh: boolean) {
   if (branch) return `${branch[1] || branch[2]}.x ${zh ? '分支' : 'branch'}`;
   if (id === 'OpenJS.NodeJS.LTS') return zh ? '长期支持版' : 'Long-term support';
   if (id === 'OpenJS.NodeJS') return zh ? '不限定主版本' : 'Any major version';
+  if (/^(?:Microsoft\.OpenJDK|Oracle\.JDK|BellSoft\.LibericaJDK)\.\d+$|\.\d+\.JDK$/.test(id)) {
+    return zh ? 'JDK · 开发工具包' : 'JDK · Development kit';
+  }
+  if (/\.\d+\.JRE$/.test(id)) return zh ? 'JRE · 运行环境' : 'JRE · Runtime';
   if (id === 'Tencent.WeChat.Universal') return zh ? '微信 · Universal' : 'Universal';
   if (id === 'Tencent.WeChat') return zh ? '微信 · WeChat' : 'WeChat';
   if (id === 'Tencent.WeType') return zh ? '微信输入法' : 'Input method';

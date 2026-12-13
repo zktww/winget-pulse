@@ -7,6 +7,8 @@ import { findPresetPackByKey } from '../../shared/presetPacks';
 export type RouteState =
   | { name: 'home' }
   | { name: 'following' }
+  | { name: 'updates' }
+  | { name: 'guides'; slug?: string }
   | {
       name: 'packages';
       q?: string;
@@ -32,6 +34,10 @@ export type RouteState =
 export function parseCurrentRoute(pathname: string, search: string): RouteState {
   const clean = pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search);
+
+  if (clean === '/updates') return { name: 'updates' };
+  if (clean === '/guides') return { name: 'guides' };
+  if (clean.startsWith('/guides/')) return { name: 'guides', slug: clean.slice(8) };
 
   if (clean === '/' && params.get('view') === 'following') return { name: 'following' };
 
@@ -109,6 +115,10 @@ export function buildHref(route: RouteState): string {
   switch (route.name) {
     case 'home':
       return '/';
+    case 'updates':
+      return '/updates';
+    case 'guides':
+      return route.slug ? `/guides/${encodeURIComponent(route.slug)}` : '/guides';
     case 'following':
       return '/?view=following';
     case 'package': {
@@ -170,6 +180,12 @@ export function buildHref(route: RouteState): string {
 export function getRoutePattern(route: RouteState): { route: string; path: string } {
   switch (route.name) {
     case 'following':
+      return { route: '/following', path: '/following' };
+    case 'updates':
+      return { route: '/updates', path: '/updates' };
+    case 'guides':
+      return { route: route.slug ? '/guides/[slug]' : '/guides',
+        path: sanitizeAnalyticsLocation(buildHref(route)).pagePath };
     case 'home':
       return { route: '/', path: '/' };
     case 'package':

@@ -39,3 +39,18 @@
 同类设备与语言比较首周的搜索延迟、零结果率、选择率、命令复制与导出次数。复制不是安装成功的证明。检查 `pulse.pr_sync`、`pulse.github.failure`、`pulse.catalog_sync` 的上游错误与采集间隔。保留原始搜索词和清单内容在客户端的隐私过滤。
 
 异常时回退前端或 API 的对应构建。保留 `wp-pack:v2`、`wp-pack:v2:undo` 与 `wp-pack-library:v1`。不要清空浏览器存储。旧前端会直接覆盖链接接收者的清单，避免重新开放该路径。
+
+## 发现、订阅与统计
+
+- 打开 `/packages?page=2`、`/packages?category=dev&page=2&lang=en`，比对禁用 JavaScript 后的软件链接、规范网址和加载完成的结果。每页 24 个，越界返回 404。分页和分类可索引，任意查询组合设为 `noindex`。站点地图不使用整份快照日期代替每个包的修改日期。`robots.txt` 同时提供 XML 索引和独立文本地图，后者直接列出目录与指南链接。
+- `/guides` 使用已审核的双语内容，软件版本从本次目录读取。若包暂时缺失，页面提供查询命令。真实目录测试会标出需要复审的 ID。
+- `/updates` 按本地合并日期分组。`/api/updates` 从已有 GitHub 样本筛选近 7 天最多 200 条合并及 6 个在审版本。`/updates.rss` 和 `/updates.atom` 只返回其中精确匹配的软件包和版本，最多 60 条。按软件 ID 和版本去重，条目日期是合并时间。该样本不覆盖全部 WinGet 发布。没有可用快照时返回 503。
+- `/api/packages/Git.Git/upstream` 只访问 `src/shared/upstream.ts` 中核实过安装清单的公开仓库。8 个映射均可独立核查来源。GitHub 查询超时 2 秒，正常缓存 15 分钟，失败后退避 1 分钟，最多沿用 24 小时历史结果并标注过期。未映射返回 404，无可用数据返回 503。版本无法可靠比较时显示待确认。
+- 正式域名使用单次手动 `page_view`。在 GA4 数据流的增强型衡量中关闭历史记录事件触发的页面更改。验证同一次路由更新不会重复计数，`/?view=following` 记为虚拟路径 `/following`。本机退出开关在页脚，预览域名和自动浏览器不加载统计。外部嵌入只产生 `pulse.badge.external_embed` 聚合指标，不需要 Measurement Protocol 密钥。代理和缓存会影响请求量。
+- 仅接受软件与 PR 分享链接上的 `ref=readme`、`ref=release`。在 GA4 以 `share_source` 对照到站、版本切换、命令复制和跟踪行为。该标签代表链接来源，无法证明实际引荐域名。首次带标签访问后的另一天且在七天内再次浏览，按本地存储窗口最多记录一次 `share_return_7d`。换机事件为 `migration_preview`、`migration_save`、`migration_export`、`migration_compare`，不携带文件名和清单内容。
+
+## 生产巡检和增量提交
+
+- 主仓库的 `production.yml` 每小时第 17 分钟 运行，另支持手动运行。检查健康、目录相对微软源的延迟、PR 样本时间、搜索命中、SSR 软件详情、徽章、地图索引与轮换分片。目录差值超过 60 分钟或 PR 快照超过 20 分钟时失败。`partial` 和未超过阈值的 `stale` 保留为状态提示。过期时概览和订阅至多等待进行中的刷新 900 毫秒，仍未取得新数据时返回原快照。网页在 12 秒后为相同的过期时间戳追加一次重试。巡检仅对失败项在 60 秒后复查，仍失败才标记工作流失败。
+- `indexnow.yml` 每日 03:27 UTC 或手动在主仓库 main 运行。先读取已上线的 `/api/indexnow/manifest`。用 Actions 缓存恢复 `tmp/indexnow-baseline.json`，对比包 ID、目录版本、指南内容和预设内容。动态入口仅跟踪路径增删。清单缺失、不完整或时间回退会阻止提交。
+- `pnpm seo:indexnow` 默认只读。显式 `pnpm seo:indexnow --submit` 才会建立或更新本地基线。首次或缓存失效只建立基线。之后先核对公开验证文件，再将变化网址按每批最多 10,000 条提交到一个 IndexNow 端点。所有批次返回 HTTP 200 或 202 后才保存新基线。202 表示等待验证，实际抓取和收录以搜索引擎报告为准。

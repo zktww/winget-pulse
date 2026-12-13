@@ -47,6 +47,26 @@
   ],
   "rewrites": [
     {
+      "source": "/updates.rss",
+      "destination": "/api/index?__path=updates.rss"
+    },
+    {
+      "source": "/updates.atom",
+      "destination": "/api/index?__path=updates.atom"
+    },
+    {
+      "source": "/updates",
+      "destination": "/api/index?__path=seo&__route=/updates"
+    },
+    {
+      "source": "/guides",
+      "destination": "/api/index?__path=seo&__route=/guides"
+    },
+    {
+      "source": "/guides/(.*)",
+      "destination": "/api/index?__path=seo&__route=/guides/$1"
+    },
+    {
       "source": "/sitemaps/(.*)",
       "destination": "/api/index?__path=sitemaps/$1"
     },

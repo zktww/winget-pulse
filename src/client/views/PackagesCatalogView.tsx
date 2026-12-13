@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { CATALOG_CATEGORIES, CATALOG_PAGE_SIZE as PAGE_SIZE, catalogHeading } from '../../shared/catalog';
 import type { PackageSummary } from '../../shared/types';
 import { type Locale } from '../i18n';
 import { AppAvatar } from '../components/AppAvatar';
@@ -23,8 +24,6 @@ interface PackagesCatalogViewProps {
   onNavigate: (route: RouteState, opts?: { replace?: boolean }) => void;
   onToast: (msg: string) => void;
 }
-
-const PAGE_SIZE = 24;
 
 export function PackagesCatalogView({
   initialQuery = '',
@@ -51,8 +50,7 @@ export function PackagesCatalogView({
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const topRef = useRef<HTMLDivElement | null>(null);
+  const [resolvedRequest, setResolvedRequest] = useState('');
 
   // Sync state when browser Back/Forward or CommandPalette navigates to /packages?...
   useEffect(() => {
@@ -64,30 +62,34 @@ export function PackagesCatalogView({
     setPage(initialPage > 0 ? initialPage : 1);
   }, [initialQuery, initialCategory, initialMode, initialPublisher, initialCommand, initialPage]);
 
-  // Keep browser address bar synchronized so F5 refresh, share links & Back button preserve filter/page
+  function catalogRoute(nextPage: number, cat = category, nextMode = mode): RouteState {
+    return {
+      name: 'packages',
+      q: query.trim() || undefined,
+      category: cat !== 'all' ? cat : undefined,
+      mode: nextMode !== 'all' ? nextMode : undefined,
+      publisher: publisher.trim() || undefined,
+      command: command.trim() || undefined,
+      page: nextPage > 1 ? nextPage : undefined
+    };
+  }
+
+  // Typing replaces the current search. Explicit page and category links create history entries.
+  const targetHref = withLocaleParam(buildHref(catalogRoute(page)), locale);
+  // Page controls and cards become ready together. An effect-only loading flag
+  // leaves one render where a new page number can expose the previous results.
+  const requestKey = `${targetHref}#${retry}`;
+  const loading = resolvedRequest !== requestKey;
   useEffect(() => {
-    const targetHref = withLocaleParam(
-      buildHref({
-        name: 'packages',
-        q: query.trim() || undefined,
-        category: category !== 'all' ? category : undefined,
-        mode: mode !== 'all' ? mode : undefined,
-        publisher: publisher.trim() || undefined,
-        command: command.trim() || undefined,
-        page: page > 1 ? page : undefined
-      }),
-      locale
-    );
     const currentHref = `${window.location.pathname}${window.location.search}`;
     if (targetHref !== currentHref) {
       window.history.replaceState(null, '', targetHref);
     }
-  }, [query, category, mode, publisher, command, page, locale]);
+  }, [targetHref]);
 
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
-    setLoading(true);
     setFailed(false);
     const trimmed = query.trim();
     const trimmedPub = publisher.trim();
@@ -114,7 +116,9 @@ export function PackagesCatalogView({
             setTotal(json.total);
             setPartial(!!json.partial);
             const lastPage = Math.max(1, Math.ceil(json.total / PAGE_SIZE));
-            if (page > lastPage) setPage(lastPage);
+            if (page > lastPage && (trimmed || trimmedPub || trimmedCmd || mode !== 'all')) {
+              setPage(lastPage);
+            }
           }
         } catch {
           if (!cancelled) {
@@ -123,7 +127,7 @@ export function PackagesCatalogView({
             setTotal(0);
           }
         } finally {
-          if (!cancelled) setLoading(false);
+          if (!cancelled) setResolvedRequest(requestKey);
         }
       },
       trimmed ? 200 : 0
@@ -134,36 +138,41 @@ export function PackagesCatalogView({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [category, mode, publisher, command, query, page, retry, locale]);
+  }, [category, mode, publisher, command, query, page, requestKey, locale]);
 
   const handlePageChange = (nextPage: number) => {
+    if (nextPage === page) return;
     setPage(nextPage);
-    topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    onNavigate(catalogRoute(nextPage));
   };
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const hasFilter = !!(query.trim() || publisher || command || mode !== 'all');
+  const count = loading || failed ? undefined : total.toLocaleString('en-US');
+  const fullCount = count ?? totalCatalogCount?.toLocaleString('en-US') ?? '—';
 
   const pills: Array<{ cat: string; m: string; label: string }> = [
     { cat: 'all', m: 'all', label: locale === 'zh' ? '全部软件' : 'All Apps' },
-    { cat: 'dev', m: 'all', label: locale === 'zh' ? '开发与终端' : 'Dev & CLI' },
-    { cat: 'productivity', m: 'all', label: locale === 'zh' ? '效率与笔记' : 'Productivity' },
-    { cat: 'utility', m: 'all', label: locale === 'zh' ? '系统与网络' : 'Utilities' },
-    { cat: 'media', m: 'all', label: locale === 'zh' ? '设计影音' : 'Media & Design' },
+    ...CATALOG_CATEGORIES.map(c => ({ cat: c.id, m: 'all', label: c[locale] })),
     { cat: 'all', m: 'inflight', label: locale === 'zh' ? '⚡ 有在途更新' : '⚡ In-Flight' },
     { cat: 'all', m: 'unlisted', label: locale === 'zh' ? '🌱 待收录新包' : '🌱 Unlisted New' }
   ];
 
   return (
-    <div ref={topRef} className="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
+    <div className="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
-            {locale === 'zh' ? '软件库' : 'Software Catalog'}
+            {catalogHeading(category, locale)}
           </h1>
           <p className="text-[13px] mt-1" style={{ color: 'var(--muted)' }}>
-            {locale === 'zh'
-              ? `微软官方 source2.msix 全量索引 (${totalCatalogCount?.toLocaleString('en-US') ?? '—'} 款) · 一键复制安装或加入装机单`
-              : `Full Microsoft source2.msix index (${totalCatalogCount?.toLocaleString('en-US') ?? '—'} packages)`}
+            {category !== 'all' || hasFilter
+              ? locale === 'zh'
+                ? `共 ${count ?? '—'} 款软件 · 查看版本、复制安装命令或加入装机单`
+                : `${count ?? '—'} packages · Check versions, copy install commands or build a setup pack`
+              : locale === 'zh'
+                ? `微软官方 source2.msix 全量索引 (${fullCount} 款) · 一键复制安装或加入装机单`
+                : `Full Microsoft source2.msix index (${fullCount} packages)`}
           </p>
         </div>
 
@@ -236,14 +245,11 @@ export function PackagesCatalogView({
         {pills.map((p) => {
           const active = category === p.cat && mode === p.m;
           return (
-            <button
+            <SpaLink
               key={`${p.cat}-${p.m}`}
-              type="button"
-              onClick={() => {
-                setCategory(p.cat);
-                setMode(p.m);
-                setPage(1);
-              }}
+              to={catalogRoute(1, p.cat, p.m)}
+              locale={locale}
+              onNavigate={onNavigate}
               className="px-3.5 py-1.5 rounded-full whitespace-nowrap font-medium cursor-pointer transition-colors"
               style={{
                 background: active ? 'var(--brand)' : 'var(--s1)',
@@ -251,7 +257,7 @@ export function PackagesCatalogView({
               }}
             >
               {p.label}
-            </button>
+            </SpaLink>
           );
         })}
         </div>
@@ -261,8 +267,13 @@ export function PackagesCatalogView({
       {partial && !loading && !failed && <p className="mt-4 text-xs" style={{ color: 'var(--muted)' }}>
         {locale === 'zh' ? `当前快照可浏览 ${total} 款软件，未覆盖全部 PR。` : `${total} packages in this snapshot. Some PRs are outside this sample.`}
       </p>}
-      <div className={`mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-4 ${loading && items.length > 0 ? 'opacity-60 transition-opacity' : ''}`}>
-        {loading && items.length === 0
+      <div
+        aria-busy={loading}
+        data-catalog-page={page}
+        data-catalog-category={category}
+        className="mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-4"
+      >
+        {loading
           ? Array.from({ length: 9 }).map((_, idx) => (
               <div key={idx} className="h-40 rounded-3xl skeleton" />
             ))
@@ -361,9 +372,16 @@ export function PackagesCatalogView({
             })}
       </div>
 
-      {failed ? <button className="p-5 underline cursor-pointer" onClick={() => setRetry(n => n+1)}>
+      {!loading && failed ? <button className="p-5 underline cursor-pointer" onClick={() => setRetry(n => n+1)}>
         {locale === 'zh' ? '软件列表暂不可用，重试' : 'Catalog unavailable. Retry'}
-      </button> : !loading && items.length === 0 ? (
+      </button> : !loading && page > totalPages ? (
+        <div className="py-16 text-center text-[14px]">
+          {locale === 'zh' ? '此页不存在。' : 'This page does not exist. '}
+          <SpaLink to={catalogRoute(1)} locale={locale} onNavigate={onNavigate} className="underline">
+            {locale === 'zh' ? '返回第一页' : 'Back to page one'}
+          </SpaLink>
+        </div>
+      ) : !loading && items.length === 0 ? (
         <div className="py-16 text-center text-[14px]" style={{ color: 'var(--muted)' }}>
           {locale === 'zh'
             ? '未找到匹配的软件包，换个关键词或按 ⌘K 搜索试试。'
@@ -371,7 +389,7 @@ export function PackagesCatalogView({
         </div>
       ) : null}
 
-      {total > 0 ? (
+      {total > 0 && page <= totalPages ? (
         <div className="mt-8 rounded-2xl px-4 sm:px-5 py-3.5" style={{ background: 'var(--s1)' }}>
           <PaginationBar
             page={page}
@@ -379,6 +397,7 @@ export function PackagesCatalogView({
             totalItems={total}
             locale={locale}
             loading={loading}
+            pageHref={n => withLocaleParam(buildHref(catalogRoute(n)), locale)}
             onPageChange={handlePageChange}
           />
         </div>
