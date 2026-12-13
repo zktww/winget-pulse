@@ -281,6 +281,7 @@ export function computePercentile(values: number[], percentile: number): number 
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((percentile / 100) * sorted.length)));
+  if (percentile === 50 && sorted.length % 2 === 0) return Math.round((sorted[idx - 1] + sorted[idx]) / 2);
   return Math.round(sorted[idx]);
 }
 

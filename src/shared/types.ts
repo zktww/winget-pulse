@@ -1,3 +1,4 @@
+import type { NewPackageEta } from './newPackageEta.js';
 import type { Publication } from './publication';
 export type PrStage = 'validating' | 'moderator' | 'publishing' | 'blocked';
 export type PrLane = 'update' | 'newpkg' | 'removal' | 'other';
@@ -201,6 +202,8 @@ export interface UnifiedSearchResponse {
 }
 
 export interface PrEstimatorResponse {
+  newPackageEta?: NewPackageEta;
+  etaPending?: boolean;
   pr: InflightPrItem;
   package: PackageSummary | null;
   aheadInLane: number;

@@ -159,7 +159,7 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'winget-pulse',
-    version: '3.1.0',
+    version: '3.2.0',
     runtime: `node-${process.versions.node}`,
     timestamp: new Date().toISOString()
   });
@@ -374,13 +374,13 @@ app.get('/api/prs/:num', async (c) => {
   if (!Number.isInteger(prNum) || prNum <= 0) {
     return c.json({ error: 'Invalid PR number' }, 400);
   }
-  const diagnosis = await getPrDiagnosis(prNum);
+  const diagnosis = await getPrDiagnosis(prNum, c.req.query('eta') === 'refresh' ? 5200 : 800);
   if (!diagnosis) {
     safeMetric('pulse.api.pr_detail', 1, { outcome: 'not_found' });
     return c.json({ error: 'PR not found in active or recent queue' }, 404);
   }
   safeMetric('pulse.api.pr_detail', 1, { outcome: 'ok', lane: diagnosis.pr.lane });
-  if (diagnosis.pr.stale) {
+  if (diagnosis.pr.stale || diagnosis.etaPending || diagnosis.newPackageEta?.reason === 'stale') {
     c.header('Cache-Control', 'no-store');
     return c.json(diagnosis);
   }

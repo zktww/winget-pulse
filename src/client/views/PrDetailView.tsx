@@ -1,3 +1,6 @@
+import { referenceText } from '../../shared/newPackageEta';
+import { NewPackageReference } from '../components/NewPackageReference';
+import { RankTrend } from '../components/RankTrend';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { InflightPrItem, PrEstimatorResponse } from '../../shared/types';
 import { validPackId } from '../../shared/packIds';
@@ -10,6 +13,7 @@ import type { RouteState } from '../lib/router';
 
 interface PrDetailViewProps {
   prNumber: number;
+  refreshKey: number;
   locale: Locale;
   isWatched: boolean;
   onToggleWatch: (diag: PrEstimatorResponse) => void;
@@ -20,6 +24,7 @@ interface PrDetailViewProps {
 
 function downloadPrSharePng(diag: PrEstimatorResponse, locale: Locale): void {
   const pr = diag.pr;
+  const reference = diag.newPackageEta && referenceText(diag.newPackageEta, locale);
   const canvas = document.createElement('canvas');
   canvas.width = 1200;
   canvas.height = 630;
@@ -86,7 +91,7 @@ function downloadPrSharePng(diag: PrEstimatorResponse, locale: Locale): void {
   ctx.fillStyle = '#8DA0BF';
   ctx.font = '500 22px Inter, -apple-system, sans-serif';
   ctx.fillText(locale === 'zh' ? '当前通道排名' : 'Lane Queue Rank', 80, 415);
-  ctx.fillText(locale === 'zh' ? '预计上线窗口' : 'Estimated Arrival', 620, 415);
+  ctx.fillText(reference?.label ?? (locale === 'zh' ? '预计上线窗口' : 'Estimated Arrival'), 620, 415);
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '700 46px "JetBrains Mono", monospace';
@@ -99,7 +104,7 @@ function downloadPrSharePng(diag: PrEstimatorResponse, locale: Locale): void {
   ctx.fillText(rankStr, 80, 474);
 
   ctx.fillStyle = '#22C58B';
-  ctx.fillText(formatEtaRange(pr, locale).full, 620, 474);
+  ctx.fillText(reference?.value ?? formatEtaRange(pr, locale).full, 620, 474, 500);
 
   ctx.fillStyle = '#64748B';
   ctx.font = '500 21px "JetBrains Mono", monospace';
@@ -120,6 +125,7 @@ function downloadPrSharePng(diag: PrEstimatorResponse, locale: Locale): void {
 
 export function PrDetailView({
   prNumber,
+  refreshKey,
   locale,
   isWatched,
   onToggleWatch,
@@ -129,6 +135,7 @@ export function PrDetailView({
 }: PrDetailViewProps) {
   const [data, setData] = useState<PrEstimatorResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const lastRefresh = useRef(refreshKey);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -185,6 +192,27 @@ export function PrDetailView({
       cancelled = true;
     };
   }, [prNumber, reloadNonce]);
+
+  // Keep the initial status and rank on screen while a cold worker loads the archive.
+  useEffect(() => {
+    if (data?.pr.prNumber !== prNumber || !data.newPackageEta || loading) return;
+    const poll = lastRefresh.current !== refreshKey;
+    if (!poll && !data.etaPending) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      lastRefresh.current = refreshKey;
+      try {
+        const result = await fetch(`/api/prs/${prNumber}${poll ? '' : '?eta=refresh'}`, { signal: controller.signal });
+        if (!result.ok) return;
+        const next = await result.json() as PrEstimatorResponse;
+        if (!controller.signal.aborted && next.pr.prNumber === prNumber) {
+          setData(poll ? next : { ...next, etaPending: false });
+          syncWatchedRef.current?.(next.pr);
+        }
+      } catch { /* A missing trend must not hide the PR. */ }
+    }, poll ? 0 : 1800);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [data, prNumber, loading, refreshKey]);
 
   const handleJump = (e: React.FormEvent) => {
     e.preventDefault();
@@ -282,6 +310,7 @@ export function PrDetailView({
 
   const { pr, aheadInLane, passedInLane, fixCommand, localTestCommand } = data;
   const eta = formatEtaRange(pr, locale);
+  const reference = data.newPackageEta && referenceText(data.newPackageEta, locale);
   const isSynced = pr.publication === 'published';
   const isMerged = Boolean(pr.mergedAt);
 
@@ -546,7 +575,7 @@ export function PrDetailView({
           <div className="text-[12px]" style={{ color: 'var(--muted)' }}>
             {pr.lane === 'newpkg'
               ? locale === 'zh'
-                ? '新包通道排名 (FIFO)'
+                ? '新包通道排名'
                 : 'New-Package Lane Rank'
               : locale === 'zh'
                 ? '更新快车道排名 (FIFO)'
@@ -600,9 +629,9 @@ export function PrDetailView({
           <div className="mt-2.5 text-[12px]" style={{ color: 'var(--muted)' }}>
             {pr.queueRank ? (
               locale === 'zh' ? (
-                `前方 ${aheadInLane.toLocaleString('en-US')} 个 · 已超过 ${passedInLane.toLocaleString('en-US')} 个后提交 PR`
+                `前方 ${aheadInLane.toLocaleString('en-US')} 个 · 后提交 ${passedInLane.toLocaleString('en-US')} 个`
               ) : (
-                `${aheadInLane.toLocaleString('en-US')} ahead · passed ${passedInLane.toLocaleString('en-US')} newer PRs`
+                `${aheadInLane.toLocaleString('en-US')} ahead · ${passedInLane.toLocaleString('en-US')} submitted later`
               )
             ) : isMerged ? (
               locale === 'zh' ? (
@@ -618,31 +647,36 @@ export function PrDetailView({
               )
             )}
           </div>
+          {data.newPackageEta && pr.checkedAt && <div className="mt-2 text-xs text-[var(--muted)]">
+            {pr.stale ? (locale === 'zh' ? '历史快照' : 'Cached') : (locale === 'zh' ? '查询时间' : 'Checked')}
+            {' · '}<time dateTime={pr.checkedAt}>{formatRelativeAgo(pr.checkedAt, locale)}</time>
+          </div>}
         </div>
 
-        <div className="rounded-3xl p-6" style={{ background: 'var(--s1)' }}>
-          <div className="text-[12px]" style={{ color: 'var(--muted)' }}>
-            {pr.publication ? (locale === 'zh' ? '发布状态' : 'Publication') : (locale === 'zh' ? '预计剩余时间' : 'Estimated time remaining')}
-          </div>
+        {data.newPackageEta ? (
+          <NewPackageReference eta={data.newPackageEta} locale={locale} onRetry={triggerRetry} />
+        ) : (
+          <div className="rounded-3xl p-6" style={{ background: 'var(--s1)' }}>
+            <div className="text-[12px]" style={{ color: 'var(--muted)' }}>
+              {pr.publication ? (locale === 'zh' ? '发布状态' : 'Publication') : (locale === 'zh' ? '预计剩余时间' : 'Estimated time remaining')}
+            </div>
 
-          <div className="mt-1 text-[34px] sm:text-[40px] font-bold mono num leading-tight">
-            {pr.lane === 'newpkg' && pr.stage === 'moderator' ? (locale === 'zh' ? '暂无预测' : 'No estimate') : eta.value}{' '}
-            {eta.unit ? <span className="text-[16px] font-medium font-sans">{eta.unit}</span> : null}
-          </div>
+            <div className="mt-1 text-[34px] sm:text-[40px] font-bold mono num leading-tight">
+              {eta.value}{' '}
+              {eta.unit ? <span className="text-[16px] font-medium font-sans">{eta.unit}</span> : null}
+            </div>
 
-          <div className="mt-3 text-[12px] space-y-1" style={{ color: 'var(--muted)' }}>
-            {pr.lane === 'newpkg' && pr.stage === 'moderator' && !pr.publication && <div>
-              {locale === 'zh' ? '新包预测正在校准，暂不提供区间。' : 'New package estimates are being calibrated.'}
-              {data.mergedNewPkg7d !== null && (locale === 'zh' ? `近 7 天合并 ${data.mergedNewPkg7d} 个。` : ` ${data.mergedNewPkg7d} merged in 7 days.`)}
-            </div>}
-            {pr.etaMinMinutes != null && !pr.publication && <div>
-              {locale === 'zh' ? '估算可信度 ' : 'Confidence '}
-              <span className={confidenceLabel.cls}>{confidenceLabel.text}</span>
-            </div>}
-            {pr.checkedAt && <div>{pr.stale ? (locale === 'zh' ? '历史快照' : 'Cached') : (locale === 'zh' ? '查询时间' : 'Checked')} · {formatRelativeAgo(pr.checkedAt, locale)}</div>}
+            <div className="mt-3 text-[12px] space-y-1" style={{ color: 'var(--muted)' }}>
+              {pr.etaMinMinutes != null && !pr.publication && <div>
+                {locale === 'zh' ? '估算可信度 ' : 'Confidence '}
+                <span className={confidenceLabel.cls}>{confidenceLabel.text}</span>
+              </div>}
+              {pr.checkedAt && <div>{pr.stale ? (locale === 'zh' ? '历史快照' : 'Cached') : (locale === 'zh' ? '查询时间' : 'Checked')} · {formatRelativeAgo(pr.checkedAt, locale)}</div>}
+            </div>
           </div>
-        </div>
+        )}
       </div>
+      {data.newPackageEta && <RankTrend key={pr.prNumber} points={data.newPackageEta.rankHistory} locale={locale} />}
 
       {/* Actionable Guidance Banner */}
       {pr.publication && !isSynced ? (
@@ -714,8 +748,8 @@ export function PrDetailView({
             <b>{locale === 'zh' ? '你不需要做任何事。' : 'No action needed from you.'}</b>
             <div className="text-[13px] mt-0.5 opacity-90">
               {locale === 'zh'
-                ? '所有自动校验均已通过（Validation-Completed），正在按先进先出顺序等待微软 Moderator 人工复核。请勿频繁 Force Push 以免重跑流水线。'
-                : 'All automated checks passed. Your PR is queued in FIFO order awaiting Moderator review.'}
+                ? '自动校验已通过，正在等待人工复核。排名按提交时间统计，实际审核顺序可能变化。'
+                : 'Automated checks passed. Rank is based on submission time. Actual review order can vary.'}
             </div>
           </div>
         </div>
@@ -890,8 +924,8 @@ export function PrDetailView({
                       : `#${pr.prNumber}`}
                   </span>
                   <span>
-                    {locale === 'zh' ? '预计 ' : 'ETA '}
-                    {eta.full}
+                    {reference ? `${reference.label} · ${reference.value}`
+                      : (locale === 'zh' ? '预计 ' : 'ETA ') + eta.full}
                   </span>
                 </div>
               </div>

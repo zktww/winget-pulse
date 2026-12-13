@@ -1,3 +1,4 @@
+import { etaChecks } from './eta-browser.mjs';
 import { discoveryChecks } from './discovery.mjs';
 import { catalogChecks } from './catalog-browser.mjs';
 import { sharingChecks } from './sharing.mjs';
@@ -105,6 +106,7 @@ try {
   await catalogChecks(page);
   await sharingChecks(page);
   await discoveryChecks(page);
+  await etaChecks(page);
 
   for (const [width,lang,theme] of [[360,'zh','light'],[390,'en','dark'],[768,'zh','dark'],[1440,'en','light']]) {
     await page.setViewportSize({width,height:850});
@@ -118,7 +120,7 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log('Passed pack, migration, search, release, follow, guides, feeds, sharing and 44 responsive page checks');
+  console.log('Passed pack, migration, search, release, follow, guides, feeds, sharing, ETA trends and 44 responsive page checks');
 } finally {
   await browser.close();
 }

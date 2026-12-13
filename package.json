@@ -1,6 +1,6 @@
 {
   "name": "winget-pulse",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "license": "MIT",
   "homepage": "https://winget.zktww.cn",
   "repository": {
@@ -26,6 +26,7 @@
     "test:browser": "node --import tsx tests/browser.mjs",
     "check:production": "node scripts/check-production.mjs",
     "check:catalog": "node --import tsx scripts/check-catalog.mjs",
+    "eta:daily": "node --import tsx scripts/eta-daily.mjs",
     "eta:report": "node scripts/eta-report.mjs",
     "eta:sample": "node --import tsx scripts/eta-sample.mjs"
   },

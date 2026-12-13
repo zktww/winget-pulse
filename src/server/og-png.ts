@@ -1,3 +1,4 @@
+import { referenceText } from '../shared/newPackageEta.js';
 import { installCommand, queryVersionsCommand } from '../shared/wingetCommand.js';
 import { publicationLabel } from '../shared/publication.js';
 import fs from 'node:fs';
@@ -190,7 +191,8 @@ export async function renderPrOgPng(
   const ver = pr?.targetVersion ? `v${pr.targetVersion.slice(0, 16)}` : '';
   const author = pr ? `@${pr.author}` : 'microsoft/winget-pkgs';
   const laneLabel = pr?.lane === 'newpkg' ? 'New-Package Queue' : 'Version Update Fast Lane';
-  const etaText = formatEtaEn(pr);
+  const reference = diag?.newPackageEta && referenceText(diag.newPackageEta, 'en');
+  const etaText = reference?.value ?? formatEtaEn(pr);
   const rankText =
     pr?.queueRank && pr.laneTotal
       ? `#${pr.queueRank.toLocaleString('en-US')} / ${pr.laneTotal.toLocaleString('en-US')}`
@@ -323,7 +325,7 @@ export async function renderPrOgPng(
               border: '1px solid #1E3A70'
             },
             [
-              h('span', { fontSize: '20px', color: '#8DA0BF' }, 'Estimated Merge Window'),
+              h('span', { fontSize: '20px', color: '#8DA0BF' }, reference?.label ?? 'Estimated Merge Window'),
               h(
                 'span',
                 {

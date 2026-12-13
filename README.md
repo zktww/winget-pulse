@@ -49,7 +49,7 @@ WinGet Pulse connects the WinGet catalog with [winget-pkgs reviews](https://gith
 - **Pick the right package.** Try `python 3.12`, `node lts` or `firefox esr`. Search and the catalog prioritize exact IDs, requested branches and languages. Copy a pinned command or keep searching as you build a pack.
 - **Follow a release.** Compare the catalog with a PR target. Follow package updates or a particular submission. Following shows changed targets, blocked submissions and commands for checking local availability. Mark changes as read when ready.
 - **Move to a new PC.** Open PC migration under Setup Pack and load the JSON from `winget export -o apps.json --include-versions`. Keep a version, follow latest or skip each item. Transfer the restore JSON, run `winget import -i winget-restore.json` and compare a new export for missing or different versions. Pins apply to the migration JSON. Regular packs follow latest.
-- 📡 **Queue and release status** — Track new packages and updates separately, with measured recent merge times and rank provenance. New-package estimates stay hidden during calibration.
+- 📡 **Queue and release status** — Track new packages and updates separately, with measured recent merge times and rank provenance. New-package PRs show a low-confidence historical reference, sample count and a 7 or 30 day rank chart. Queue pace informs the estimate only after measured improvement in backtests.
 - 🛠️ **Actionable Bottleneck Diagnostics** — Translates raw GitHub labels (`Error-Hash-Mismatch`, `Validation-404-Error`, `Needs-CLA`, `Validation-Completed`) into plain-language guidance (`✅ No action needed` vs. copy-paste `komac` / `winget validate` fix commands).
 - 📦 **Shareable `.winget` DSC & Script Packs** — Combine apps into declarative **WinGet Configuration (`.winget`)**, PowerShell (`.ps1`), or CMD (`.bat`) scripts, or share stateless pack URLs (`/pack?ids=...`).
 - 🏷️ **Live SVG README Badges & SEO-Ready Routes** — Embed auto-updating shields (`/badge/pr/:number.svg`) in your repository README, export `1200×630` PNG share cards, and index SSR-enriched `/p/:packageId` pages with `SoftwareApplication` JSON-LD.
@@ -58,7 +58,7 @@ WinGet Pulse connects the WinGet catalog with [winget-pkgs reviews](https://gith
 
 ## 🖼️ Product Tour
 
-| PR Progress & Range ETA (`/pr/482214`) | Queue Radar in Dark Mode (`/queue`) |
+| PR progress and merge reference (`/pr/482214`) | Queue Radar in Dark Mode (`/queue`) |
 | :---: | :---: |
 | ![PR Progress View](./docs/assets/shot-pr-en.png) | ![Queue Radar Dark Mode](./docs/assets/shot-queue-dark-en.png) |
 
@@ -191,6 +191,7 @@ pnpm run build     # Refresh catalog -> TypeScript check -> Vite production bund
 | Variable | Required | Description |
 | :--- | :---: | :--- |
 | `GITHUB_TOKEN` | Recommended | Standard read-only GitHub PAT (no special scopes needed). Raises API quota from 60 to 5,000 req/hr and unlocks single-query GraphQL 7-day telemetry. |
+| `ETA_HISTORY_TOKEN` | Optional | Read-only access to the GitHub Actions artifacts for `zktww/winget-pulse`. Falls back to `GITHUB_TOKEN`. [Daily observations and backtesting](docs/verification.md#预测评估). |
 | `SYNC_ADMIN_KEY` | Optional | Shared secret protecting `POST /api/sync` (`x-sync-key` or `Bearer` token). |
 | `WINGET_REPO` | Optional | Defaults to `microsoft/winget-pkgs`. |
 

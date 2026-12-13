@@ -1,0 +1,52 @@
+name: Daily new-package observations
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: eta-daily
+  cancel-in-progress: false
+jobs:
+  collect:
+    if: github.repository == 'zktww/winget-pulse' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Restore the last successful observation set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh api 'repos/zktww/winget-pulse/actions/workflows/eta-daily.yml/runs?branch=main&status=success&per_page=20' \
+            --jq '[.workflow_runs[] | select((.event == "schedule" or .event == "workflow_dispatch") and .head_repository.full_name == "zktww/winget-pulse")] | first | .id // empty')
+          if [ -n "$previous" ]; then
+            gh run download "$previous" -n pulse-eta-state-v1 -D tmp/eta-daily
+            test -s tmp/eta-daily/state.json
+          fi
+      - name: Record the complete queue and resolve prior predictions
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm eta:daily
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pulse-eta-state-v1
+          path: tmp/eta-daily/state.json
+          if-no-files-found: error
+          retention-days: 35
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pulse-eta-v1
+          path: tmp/eta-daily/history.json
+          if-no-files-found: error
+          retention-days: 7

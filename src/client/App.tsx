@@ -500,6 +500,7 @@ export function App() {
           <PrDetailView
             key={route.num}
             prNumber={route.num}
+            refreshKey={trackingRefresh}
             locale={locale}
             isWatched={watches.entries.some((w) => w.prNumber === route.num)}
             onToggleWatch={diag => watches.toggle(diag.pr)}

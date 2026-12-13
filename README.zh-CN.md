@@ -49,7 +49,7 @@ WinGet Pulse 对照微软 WinGet 目录和 [winget-pkgs 的审核记录](https:/
 - **选择版本**　试试 `python 3.12`、`node lts`、`firefox esr` 或 `微信`。搜索面板和软件库优先显示明确指定的包 ID、分支与语言。可直接复制指定版本的命令，或连续加入装机单。
 - **跟踪收录**　软件页分别展示目录版本和关联 PR 的目标版本。点击「跟踪更新」关注整个包，或跟踪指定提交。打开「我的跟踪」确认目标变化、查看需要处理的 PR、复制本机核对命令。记录保存在当前浏览器，支持主动标为已读。
 - **换机助手**　在装机清单页导入 `winget export -o apps.json --include-versions` 生成的文件。逐项保留指定版本、跟随最新版或跳过。下载还原 JSON，复制到新电脑并运行 `winget import -i winget-restore.json`。再导入新电脑导出的清单，可检查遗漏和版本差异。普通装机单跟随最新版本，只有换机 JSON 保存锁定版本。
-- 📡 **审核队列与发布状态** — 分开展示新包与版本更新。近期开源仓库合并记录用于计算历史耗时中位数。新包预测校准期间仅显示审核进度、可用的排名与样本统计。
+- 📡 **审核队列与发布状态** — 分开展示新包与版本更新。近期开源仓库合并记录用于计算历史耗时中位数。新包 PR 详情页展示历史耗时参考、样本数及 7 天和 30 天排名趋势。回测确认误差下降后才将排名推进速度计入估算。
 - 🛠️ **清晰直白的卡点自救指引** — 自动识别 `Error-Hash-Mismatch`、`Validation-404-Error`、`Needs-CLA` 等阻塞标签：绿灯排队直接提示 `✅ 你不需要做任何事`，异常拦截则一键生成 `komac` / `winget validate` 修复命令。
 - 📦 **可分享 `.winget` DSC 批量装机单** — 支持导出微软新一代声明式 `WinGet Configuration (.winget)`、`PowerShell (.ps1)` 与 `CMD (.bat)` 脚本，并可一键生成免登录分享链接（`/pack?ids=...`）。
 - 🏷️ **README 动态状态徽章 + 全站独立 SEO 路由** — 提供自动更新的 SVG 徽章（`/badge/pr/:num.svg`）与 `1200×630` PNG 分享卡；`/p/:packageId` 页面均由服务端直出独立 `<title>`、`<meta>` 与 `SoftwareApplication` JSON-LD 结构化数据。
@@ -58,7 +58,7 @@ WinGet Pulse 对照微软 WinGet 目录和 [winget-pkgs 的审核记录](https:/
 
 ## 🖼️ 核心界面一览
 
-| PR 排队进度与区间预测（`/pr/482214`） | 深色模式队列雷达（`/queue`） |
+| PR 排队进度与合并参考（`/pr/482214`） | 深色模式队列雷达（`/queue`） |
 | :---: | :---: |
 | ![PR 进度详情页](./docs/assets/shot-pr-zh.png) | ![深色模式队列雷达](./docs/assets/shot-queue-dark-zh.png) |
 
@@ -177,6 +177,7 @@ pnpm run build     # 更新软件索引 -> TypeScript 类型检查 -> Vite 生�
 | 变量名 | 是否必填 | 说明 |
 | :--- | :---: | :--- |
 | `GITHUB_TOKEN` | 强烈推荐 | 普通只读 GitHub Personal Access Token（无需额外权限勾选项），将 API 限额从 60 次/小时提升至 5,000 次/小时，并开启精确 7 日 GraphQL 趋势统计。 |
+| `ETA_HISTORY_TOKEN` | 可选 | 仅用于读取 `zktww/winget-pulse` 的 Actions 产物，需 Actions 只读权限。未设置时尝试 `GITHUB_TOKEN`。详见[预测评估](docs/verification.md#预测评估)。 |
 | `SYNC_ADMIN_KEY` | 可选 | 保护 `POST /api/sync` 手动强制同步端点的密钥。 |
 | `WINGET_REPO` | 可选 | 默认 `microsoft/winget-pkgs`。 |
 

@@ -1,3 +1,5 @@
+import { inNewPackageReview, newPackageEta, type EtaArchive } from '../shared/newPackageEta.js';
+import { getEtaArchive } from './queue/eta-archive.js';
 import { guidesForPackage } from '../shared/guides.js';
 import { updateSample } from './updates.js';
 import {
@@ -580,7 +582,7 @@ export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem
         ? (snap?.globalCounts.moderatorNewPkg ?? 0)
         : (snap?.globalCounts.moderatorUpdate ?? 0);
 
-    if (snapMatch && snapMatch.lane === item.lane && snapMatch.rankSource === 'exact' && snapMatch.queueRank !== null) {
+    if (snap && snapshotStatus(snap) !== 'stale' && snapMatch && snapMatch.lane === item.lane && snapMatch.rankSource === 'exact' && snapMatch.queueRank !== null) {
       item.queueRank = snapMatch.queueRank;
       item.rankSource = snapMatch.rankSource ?? 'estimated';
       item.laneTotal = Math.max(snapMatch.queueRank, snapLaneTotal || snapMatch.laneTotal);
@@ -1637,7 +1639,32 @@ export async function getPackageVersionManifest(
   return fetchManifestMetadata(WINGET_REPO, canonicalId, cleanVer);
 }
 
-export async function getPrDiagnosis(prNumber: number): Promise<PrEstimatorResponse | null> {
+// Keep the optional archive off the critical path. On a cold start the web
+// client can retry once while the same worker finishes loading it.
+async function etaInputs(pr: InflightPrItem, snap: PrSnapshot | null, waitMs: number) {
+  if (!inNewPackageReview(pr)) return {};
+  let archive: EtaArchive | null = null;
+  let stats = snap;
+  const pending = Promise.all([
+    getEtaArchive().then(data => { archive = data; }),
+    (!snap || snapshotStatus(snap) === 'stale') && prRefreshPromise
+      ? prRefreshPromise.then(fresh => { stats = fresh; }).catch(() => undefined) : null
+  ]).then(() => true);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ready = await Promise.race([
+    pending,
+    new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), waitMs); })
+  ]);
+  clearTimeout(timer);
+  if (!ready) scheduleDetached(pending);
+  const sample = stats ? {
+    syncedAt: stats.syncedAt, newPkgSamples: stats.newPkgSamples,
+    p50NewPkgMinutes: stats.p50NewPkgMinutes, stale: snapshotStatus(stats) === 'stale'
+  } : null;
+  return { newPackageEta: newPackageEta(pr, sample, archive), ...(!ready ? { etaPending: true } : {}) };
+}
+
+export async function getPrDiagnosis(prNumber: number, etaWaitMs = 300): Promise<PrEstimatorResponse | null> {
   // Run fast PR lookup, SQLite catalog init, and non-blocking snapshot lookup CONCURRENTLY
   const [target, cat, fastSnap] = await Promise.all([
     getPrBadgeTarget(prNumber),
@@ -1647,7 +1674,7 @@ export async function getPrDiagnosis(prNumber: number): Promise<PrEstimatorRespo
   if (!target) return null;
   const pr = { ...target };
 
-  const snap = fastSnap ?? prSnapshotState;
+  const snap = prSnapshotState ?? fastSnap;
 
   // Ensure ETA fields are populated when getPrBadgeTarget ran before snapshot was warm
   if (
@@ -1700,6 +1727,7 @@ export async function getPrDiagnosis(prNumber: number): Promise<PrEstimatorRespo
   const passedInLane = pr.queueRank ? Math.max(0, pr.laneTotal - pr.queueRank) : 0;
 
   return {
+    ...await etaInputs(pr, snap, etaWaitMs),
     pr,
     package: pkgRow ? mapPackageRow(pkgRow, pr) : null,
     aheadInLane,

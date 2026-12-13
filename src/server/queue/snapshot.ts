@@ -39,7 +39,8 @@ export const BLOCKING_LABELS_CSV = BLOCKING_LABEL_LIST.join(',');
 
 export const GREEN_MOD_FILTER = `label:Validation-Completed -label:Moderator-Approved ${NO_BLOCKING_FILTER}`;
 
-// Keep the new-package model for offline evaluation until it is calibrated.
+// The legacy multiplier model stays offline. PR details expose a separately
+// labelled newPackageEta based on measured merge durations and daily ranks.
 export function computeEtaRange(opts: Parameters<typeof modelEtaRange>[0]): ReturnType<typeof modelEtaRange> {
   if (opts.stage === 'moderator' && (opts.lane === 'newpkg' || !opts.rank || !opts.updateHourlyRate)) {
     return { estimatedWaitMinutes: null, etaMinMinutes: null, etaMaxMinutes: null, etaConfidence: 'low' };
@@ -92,6 +93,7 @@ export interface GitHubRestPr {
   created_at: string;
   updated_at: string;
   merged_at?: string | null;
+  pull_request?: { merged_at?: string | null };
   closed_at?: string | null;
   user: { login: string } | null;
   labels: Array<{ name: string }>;
@@ -307,7 +309,7 @@ export function mapMergedPrItem(
   const parsed = parsePrTitleAndPaths(pr.title);
   const labelNames = (pr.labels ?? []).map((l) => l.name);
   const { lane } = classifyPrLabels(labelNames, pr.title, parsed.inferredLane, true);
-  const mergedIso = pr.merged_at ?? pr.closed_at ?? pr.updated_at;
+  const mergedIso = pr.merged_at ?? pr.pull_request?.merged_at ?? pr.closed_at ?? pr.updated_at;
   const waitMinutes = Math.max(
     1,
     Math.round((Date.parse(mergedIso) - Date.parse(pr.created_at)) / 60000)
@@ -367,7 +369,7 @@ export async function fetchLivePrSnapshot(cat: { readonly db: DatabaseSync }, ha
       fetchJsonSafe<GitHubSearchResponse>(
         `https://api.github.com/search/issues?q=${encodeURIComponent(
           `repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since7dIso}`
-        )}&sort=updated&order=desc&per_page=10`,
+        )}&sort=updated&order=desc&per_page=100`,
         { headers }
       )
     ]);
@@ -583,10 +585,20 @@ export async function fetchLivePrSnapshot(cat: { readonly db: DatabaseSync }, ha
       seenUpdateFamily.add(familyKey);
       updateWaits.push(r.waitMinutes);
     }
-    const newPkgWaits = Array.from(new Map(
-      [...newlyAddedPrs, ...recentMergedPrs.filter(r => r.lane === 'newpkg')]
-        .map(r => [r.prNumber, r.waitMinutes])
-    ).values());
+    // Count real merges once per PR, independently of the eight home-page cards.
+    // Search results nest merged_at in pull_request. An updated_at timestamp alone
+    // cannot establish how long review took.
+    const newPackageDurations = new Map<number, number>();
+    const recentNumbers = new Set(recentMergedPrs.filter(pr => pr.lane === 'newpkg').map(pr => pr.prNumber));
+    const knownMerges = mergedNewPkg7dJson && usable(mergedNewPkg7dJson) ? mergedNewPkg7dItems : [];
+    for (const pr of [...knownMerges, ...mergedRaw.filter(pr => recentNumbers.has(pr.number))]) {
+      const merged = Date.parse(pr.merged_at ?? pr.pull_request?.merged_at ?? pr.closed_at ?? '');
+      const elapsed = merged - Date.parse(pr.created_at);
+      if (merged <= nowMs && merged >= nowMs - 7 * 86400_000 && elapsed > 0 && Number.isFinite(elapsed)) {
+        newPackageDurations.set(pr.number, Math.max(1, Math.round(elapsed / 60_000)));
+      }
+    }
+    const newPkgWaits = [...newPackageDurations.values()];
 
     const snapshot: PrSnapshot = {
       complete,

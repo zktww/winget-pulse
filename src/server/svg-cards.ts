@@ -1,3 +1,4 @@
+import { referenceText } from '../shared/newPackageEta.js';
 import { installCommand, queryVersionsCommand } from '../shared/wingetCommand.js';
 import { publicationLabel } from '../shared/publication.js';
 import type {
@@ -239,7 +240,8 @@ export function renderPrOgSvg(diag: PrEstimatorResponse | null, prNumber: number
   const pkgTitle = pr ? pr.packageId : `PR #${prNumber}`;
   const ver = pr?.targetVersion ?? '';
   const author = pr ? `@${pr.author}` : 'microsoft/winget-pkgs';
-  const etaText = formatEtaRangeZh(pr);
+  const reference = diag?.newPackageEta && referenceText(diag.newPackageEta, 'zh');
+  const etaText = reference?.value ?? formatEtaRangeZh(pr);
   const rankText =
     pr?.queueRank && pr.laneTotal
       ? `#${pr.queueRank.toLocaleString('en-US')} / ${pr.laneTotal.toLocaleString('en-US')}`
@@ -286,7 +288,7 @@ export function renderPrOgSvg(diag: PrEstimatorResponse | null, prNumber: number
   <rect x="80" y="335" width="${barWidth}" height="20" rx="10" fill="url(#bar)"/>
   <text x="80" y="428" fill="#8DA0BF" font-family="Inter,sans-serif" font-size="22">当前通道排名</text>
   <text x="80" y="482" fill="#FFFFFF" font-family="JetBrains Mono,monospace" font-size="46" font-weight="700">${esc(rankText)}</text>
-  <text x="640" y="428" fill="#8DA0BF" font-family="Inter,sans-serif" font-size="22">预计上线窗口</text>
+  <text x="640" y="428" fill="#8DA0BF" font-family="Inter,sans-serif" font-size="22">${reference?.label ?? '预计上线窗口'}</text>
   <text x="640" y="482" fill="#22C58B" font-family="JetBrains Mono,monospace" font-size="46" font-weight="700">${esc(etaText)}</text>
   <text x="80" y="585" fill="#64748B" font-family="JetBrains Mono,monospace" font-size="20">winget.zktww.cn/pr/${prNumber}</text>
 </svg>`;

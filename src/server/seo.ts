@@ -1,3 +1,4 @@
+import { referenceText } from '../shared/newPackageEta.js';
 import {
   CATALOG_CATEGORIES, CATALOG_PAGE_SIZE, catalogCategory, catalogHeading,
   catalogPageNumbers, catalogPath, catalogTitle
@@ -230,7 +231,7 @@ function buildFaqSchema(isEn: boolean) {
             name: 'How long does a microsoft/winget-pkgs PR take to merge?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: 'Review time depends on the lane. See the recent median merge times on the homepage. New-package predictions are being calibrated.'
+              text: 'Review time depends on the lane. See the recent median merge times on the homepage. New-package pages show a historical reference when enough recent merges are available. Review order can vary.'
             }
           },
           {
@@ -256,7 +257,7 @@ function buildFaqSchema(isEn: boolean) {
             name: '提交到 microsoft/winget-pkgs 的 PR 一般需要多久合并上线？',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: '审核耗时随车道和队列变化。首页展示近期已合并样本的中位耗时，新包预测校准期间仅提供排队进度。'
+              text: '审核耗时随车道和队列变化。首页展示近期已合并样本的中位耗时，新包详情页根据近期合并样本提供历史参考，实际审核顺序可能变化。'
             }
           },
           {
@@ -577,7 +578,8 @@ export async function renderSeoHtml(
           : pr.queueRank && pr.laneTotal
             ? `${pr.rankSource === 'estimated' ? '≈' : ''}#${pr.queueRank.toLocaleString('en-US')}/${pr.laneTotal.toLocaleString('en-US')}`
             : stages[pr.stage];
-        const eta = pr.publication ? publicationLabel(pr.publication, language)
+        const reference = diagOrTimeout.newPackageEta && referenceText(diagOrTimeout.newPackageEta, language);
+        const eta = reference ? reference.value : pr.publication ? publicationLabel(pr.publication, language)
           : pr.etaMinMinutes == null ? (isEn ? 'Unavailable' : '暂无预测')
           : isEn ? `${pr.etaMinMinutes}–${pr.etaMaxMinutes} min` : formatEtaRangeZh(pr);
         const target = `${displayPkgLabel} ${hasValidPrPkg ? (pr.targetVersion ?? '') : ''}`.trim();
@@ -617,8 +619,9 @@ export async function renderSeoHtml(
               <div class="text-[28px] font-bold mono num mt-1">${escHtml(rankPart)}</div>
             </div>
             <div class="rounded-3xl p-5 sm:p-6" style="background:var(--s1)">
-              <div class="text-[12px]" style="color:var(--muted)">${pr.publication ? (isEn ? 'Publication' : '发布状态') : (isEn ? 'Estimated wait' : '预计剩余时间')}</div>
+              <div class="text-[12px]" style="color:var(--muted)">${reference?.label ?? (pr.publication ? (isEn ? 'Publication' : '发布状态') : (isEn ? 'Estimated wait' : '预计剩余时间'))}</div>
               <div class="text-[24px] font-bold mono num mt-1">${escHtml(eta)}</div>
+              ${reference?.date ? `<p class="text-[13px] mt-2">${escHtml(reference.date)} ${isEn ? 'UTC' : '北京时间'} · ${isEn ? 'Confidence' : '可信度'} ${reference.confidence} · ${diagOrTimeout.newPackageEta!.samples} ${isEn ? 'sampled merges' : '个合并样本'}</p>` : ''}
             </div>
           </div>
           <div class="h-28 w-full rounded-3xl skeleton"></div>
@@ -1157,6 +1160,7 @@ export async function renderRouteMarkdown(
       return `# PR #${prNum}\n\nPull Request #${prNum} was not found in microsoft/winget-pkgs.\n`;
     }
     const { pr, aheadInLane, passedInLane, fixCommand, localTestCommand } = diag;
+    const reference = diag.newPackageEta && referenceText(diag.newPackageEta, 'en');
     return [
       `# PR #${pr.prNumber}: ${pr.title}`,
       '',
@@ -1167,7 +1171,9 @@ export async function renderRouteMarkdown(
       pr.queueRank
         ? `- **FIFO Queue Rank**: **#${pr.queueRank.toLocaleString('en-US')} / ${pr.laneTotal.toLocaleString('en-US')}** (${aheadInLane} ahead, passed ${passedInLane} newer PRs)`
         : '',
-      `- **Estimated Merge Window**: **${formatEtaRangeZh(pr)}** (confidence: \`${pr.etaConfidence ?? 'medium'}\`)`,
+      reference
+        ? `- **${reference.label}** · ${reference.value}${reference.date ? ` · ${reference.date} UTC · ${reference.confidence} confidence · ${diag.newPackageEta!.samples} recent merges` : ''}`
+        : `- **Estimated Merge Window**: **${formatEtaRangeZh(pr)}** (confidence: \`${pr.etaConfidence ?? 'medium'}\`)`,
       `- **Labels**: ${pr.labels.map((l) => `\`${l}\``).join(', ') || 'None'}`,
       pr.blockingReason ? `- **Blocking Reason**: ${pr.blockingReason}` : '',
       `- **GitHub URL**: ${pr.htmlUrl}`,
@@ -1237,7 +1243,7 @@ Every page supports \`Accept: text/markdown\` content negotiation or appending \
 - \`GET ${SITE_ORIGIN}/api/search?q={query}\` — Search 16,600+ packages, \`#PR\` numbers, or \`@github_author\`
 - \`GET ${SITE_ORIGIN}/api/packages?q={query}&category={cat}&limit=24&offset=0\` — Paginated FTS5 package search
 - \`GET ${SITE_ORIGIN}/api/packages/{packageId}\` — Package metadata, SHA256, YAML manifest, active PRs, and related apps
-- \`GET ${SITE_ORIGIN}/api/prs/{prNumber}\` — Exact global FIFO lane rank, optimistic/conservative ETA range, and fix commands
+- \`GET ${SITE_ORIGIN}/api/prs/{prNumber}\` — Lane rank, review time reference when available, and fix commands
 - \`GET ${SITE_ORIGIN}/api/queue?filter={all|update|newpkg|validating|publishing|blocked}&q={query}&page=1\` — Full-repo PR search & pagination
 - \`GET ${SITE_ORIGIN}/api/author/{githubHandle}\` — Contributor's open queued PRs and merged history
 `;
@@ -1249,9 +1255,9 @@ export async function renderLlmsFullTxt(): Promise<string> {
 ## How WinGet PR Queue Ranking & Range ETA Works
 1. **Stage Classification**:
    - \`validating\`: Newly opened PR running Azure Pipeline sandbox SHA256, SmartScreen, and silent install checks (~5–15 min).
-   - \`moderator\`: Passed \`Validation-Completed\` with zero blocking labels; reviewed oldest-first (FIFO) in two separate lanes:
+   - \`moderator\`: Passed \`Validation-Completed\` with zero blocking labels; ranked by submission time in two lanes. Actual review order may vary.
      - \`update\` (\`New-Manifest\`): Updates to existing packages.
-     - \`newpkg\` (\`New-Package\`): Brand-new package submissions requiring manual security review.
+     - \`newpkg\` (\`New-Package\`): Brand-new packages requiring manual review. When recent merge samples are sufficient, the historical reference deducts elapsed time from median submission-to-merge duration. Rank-based adjustments require backtesting.
    - \`publishing\`: \`Moderator-Approved\` or recently merged awaiting Microsoft CDN \`source2.msix\` rebuild (~15 min).
    - \`blocked\`: Carrying \`Error-Hash-Mismatch\`, \`Validation-404-Error\`, \`Needs-CLA\`, \`Possible-Duplicate\`, or \`Needs-Author-Feedback\`.
 2. **Embeddable Live SVG Status & Version Badges**:
@@ -1268,7 +1274,7 @@ export function renderOpenApiJson(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'WinGet Pulse Public API',
-      version: '3.1.0',
+      version: '3.2.0',
       description:
         'Public read-only API for searching 16,600+ official Windows Package Manager (winget) packages and querying live microsoft/winget-pkgs Pull Request FIFO queue ranks & merge ETAs.'
     },
@@ -1384,10 +1390,10 @@ export function renderOpenApiJson(): Record<string, unknown> {
       '/api/prs/{num}': {
         get: {
           operationId: 'getPrDiagnosis',
-          summary: 'Get exact FIFO queue rank, optimistic/conservative ETA range, and fix commands for a winget-pkgs PR',
+          summary: 'Get lane position, review time reference, and suggested next actions',
           parameters: [{ name: 'num', in: 'path', required: true, schema: { type: 'integer' } }],
           responses: {
-            '200': { description: 'PR queue position and diagnosis' },
+            '200': { description: 'PR queue position and diagnosis. During new-package review, newPackageEta carries method, remainingDays, referenceAt (ISO), confidence, samples, medianDays, elapsedDays, rankHistory and calibration. Unavailable dates are null with a reason. etaPending permits one retry with ?eta=refresh. Legacy ETA fields stay null for this lane.' },
             '404': { description: 'PR not found' }
           }
         }
