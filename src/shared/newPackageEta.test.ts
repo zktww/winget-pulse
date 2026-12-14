@@ -16,7 +16,9 @@ const pr: InflightPrItem = {
   createdAt: '2026-11-17T12:01:38Z', updatedAt: '2026-11-30T08:49:02Z', mergedAt: null,
   checkedAt: '2026-12-13T15:37:09.678Z', htmlUrl: 'https://github.com/microsoft/winget-pkgs/pull/482214'
 };
-const sample = { syncedAt: ago(0), newPkgSamples: 23, p50NewPkgMinutes: 76616, stale: false };
+const fromDays = (...days: number[]) => ({ syncedAt: ago(0), newPkgSamples: days.length,
+  newPkgDurationsSeconds: days.map(d => Math.round(86400 * d)), stale: false });
+const sample = fromDays(...Array(23).fill(76616 / 1440));
 const good: EtaCalibration = {
   merged: 100, open: 10, closed: 5, historicalErrorDays: 6, blendedErrorDays: 3
 };
@@ -41,7 +43,7 @@ describe('new package review reference', () => {
   });
 
   it('keeps a fixed reference across midnight in Shanghai and never rounds a short wait to zero', () => {
-    const short = { ...sample, newPkgSamples: 5, p50NewPkgMinutes: 10.25 * 1440 };
+    const short = fromDays(...Array(5).fill(10.25));
     const first = newPackageEta({ ...pr, createdAt: ago(10) }, short, null, now)!;
     const later = newPackageEta({ ...pr, createdAt: ago(10), checkedAt: ago(-0.125) },
       { ...short, syncedAt: ago(-0.125) }, null, now + DAY_MS / 8)!;
@@ -61,20 +63,35 @@ describe('new package review reference', () => {
 
   it('does not extrapolate a merge date from missing, tiny or invalid samples', () => {
     for (const source of [null, ...[0, -1, 4, 5.5].map(newPkgSamples => ({ ...sample, newPkgSamples })),
-      ...[0, -1, NaN, Infinity, Number.MAX_VALUE].map(p50NewPkgMinutes => ({ ...sample, p50NewPkgMinutes }))]) {
+      { ...sample, newPkgDurationsSeconds: undefined }, fromDays(1, 2, 3, 4), fromDays(50, 60, 70, 80, 30),
+      ...[0, -1, NaN, Infinity, Number.MAX_VALUE].map(n => fromDays(n, 50, 50, 50, 50, 50))]) {
       expect(newPackageEta(pr, source, null, now)).toMatchObject({
         reason: 'sample', method: 'unavailable', remainingDays: null, referenceAt: null
       });
     }
   });
 
-  it('does not make overdue reviews look imminent', () => {
-    for (const elapsed of [10, 11]) {
-      const eta = newPackageEta({ ...pr, createdAt: ago(elapsed) },
-        { ...sample, p50NewPkgMinutes: 10 * 1440 }, null, now)!;
-      expect(eta).toMatchObject({ reason: 'past-median', remainingDays: null, referenceAt: null, medianDays: 10 });
-      expect(referenceText(eta, 'en').date).toBeNull();
-    }
+  it('keeps long reviews eligible and interpolates only among durations strictly longer than the wait', () => {
+    const source = fromDays(1, 1, 3, 4, 5, 9, 10, 11, 13, 16, 19, 20, 22);
+    const eta = newPackageEta({ ...pr, createdAt: ago(10) }, source, null, now)!;
+    expect(eta).toMatchObject({ samples: 6, totalSamples: 13, medianDays: 17.5, sampleWindowDays: 7,
+      optimisticDays: 3.75, remainingDays: 7.5, conservativeDays: 9.75,
+      optimisticAt: ago(-3.75), referenceAt: ago(-7.5), conservativeAt: ago(-9.75) });
+    expect(referenceText(eta, 'zh')).toMatchObject({ value: '约 4～10 天', date: '2026年12月17日至23日' });
+    expect(referenceText(eta, 'en')).toMatchObject({ value: 'About 4–10 days', date: 'Dec 17–23, 2026' });
+    const insufficient = newPackageEta({ ...pr, createdAt: ago(13) }, source, null, now)!;
+    expect(insufficient).toMatchObject({ samples: 4, totalSamples: 13, reason: 'sample', medianDays: null,
+      optimisticAt: null, referenceAt: null, conservativeAt: null });
+    expect(referenceText(insufficient, 'zh').date).toBeNull();
+  });
+
+  it('formats short waits, dates spanning years, and same-date intervals without a zero-day wait', () => {
+    const eta = newPackageEta({ ...pr, createdAt: ago(10) }, fromDays(10.1, 10.2, 11, 30, 35), null, now)!;
+    expect(referenceText(eta, 'zh')).toMatchObject({ value: '约 <1～20 天', date: '2026年12月14日至2027年1月2日' });
+    expect(referenceText(eta, 'en').date).toBe('Dec 13, 2026–Jan 2, 2027');
+    expect(referenceText({ ...eta, conservativeAt: ago(-0.3), conservativeDays: 0.3 }, 'zh')).toMatchObject({
+      value: '不足 1 天', date: '2026年12月14日'
+    });
   });
 
   it('drops stale or unverified PR observations and suppresses dates from stale telemetry', () => {
@@ -101,9 +118,35 @@ describe('new package review reference', () => {
 
 describe('observed queue movement and calibration', () => {
   const current = { ...pr, createdAt: ago(10), checkedAt: ago(0), queueRank: 10 };
-  const baseline = { ...sample, p50NewPkgMinutes: 30 * 1440 };
+  const baseline = fromDays(...Array.from({ length: 101 }, (_, i) => 26 + i * 0.08));
   const days = [6, 5, 4, 3, 2, 1].map(d => roster(d, 10 + d));
-  const archive: EtaArchive = { schema: 1, days, calibration: good };
+  const archive: EtaArchive = { schema: 1, days, calibration: good,
+    merges: { at: ago(1), durationsSeconds: baseline.newPkgDurationsSeconds } };
+
+  it('does not blend with legacy calibration or stale archives', () => {
+    const old: EtaArchive = { schema: 1, days, calibration: good };
+    expect(newPackageEta(current, baseline, old, now)).toMatchObject({
+      method: 'historical', remainingDays: 20, calibration: null, sampleWindowDays: 7
+    });
+    for (const at of [ago(4), ago(-1)]) {
+      const merges = { ...archive.merges!, at };
+      expect(newPackageEta(current, baseline, { ...archive, merges }, now)).toMatchObject({
+        reason: 'stale', remainingDays: null, optimisticAt: null, conservativeAt: null
+      });
+    }
+    const wide = { at: ago(1), durationsSeconds: fromDays(...[11, 12, 30, 40, 45]
+      .flatMap(v => Array(10).fill(v))).newPkgDurationsSeconds };
+    expect(newPackageEta(current, null, { ...archive, merges: wide }, now)).toMatchObject({
+      method: 'blended', confidence: 'medium', optimisticDays: 0, optimisticAt: ago(0), remainingDays: 15, conservativeDays: 25
+    });
+  });
+
+  it('does not promote a sparse conditional tail based on global model scores', () => {
+    const merges = { at: ago(1), durationsSeconds: fromDays(11, 12, 30, 40, 45).newPkgDurationsSeconds };
+    expect(newPackageEta(current, null, { ...archive, merges }, now)).toMatchObject({
+      method: 'historical', samples: 5, remainingDays: 20, confidence: 'low', pacePerDay: 1
+    });
+  });
 
   it('uses only actual observations, replacing earlier ranks on the same UTC date', () => {
     const observed = [roster(12, 80), roster(2, 15), { at: ago(1), prs: [5, 6] }, roster(0.1, 14)];
@@ -115,7 +158,8 @@ describe('observed queue movement and calibration', () => {
   it('requires both a measured pace and validated improvement before blending', () => {
     const eta = newPackageEta(current, baseline, archive, now)!;
     expect(eta).toMatchObject({
-      method: 'blended', remainingDays: 15, referenceAt: ago(-15), pacePerDay: 1, confidence: 'high'
+      method: 'blended', remainingDays: 15, referenceAt: ago(-15), pacePerDay: 1, confidence: 'high',
+      optimisticDays: 13, conservativeDays: 17, sampleWindowDays: 30
     });
     expect(eta.rankHistory).toHaveLength(7);
     for (const calibration of [null, { ...good, merged: 29 }, { ...good, blendedErrorDays: 6 }]) {
@@ -176,6 +220,22 @@ describe('UTC archive validation', () => {
       [{ ...fresh, at: '2026-12-13T15:37:11+00:00' }]]) {
       expect(parseEtaArchive({ ...valid, days }, now)).toBeNull();
     }
+  });
+
+  it('rejects partial, stale or corrupted distributions and impossible accuracy metrics', () => {
+    const merges = { at: fresh.at, durationsSeconds: [11, 11, 12, 13, 14] };
+    const accuracy = { merged: 7, open: 1, closed: 0, hits: 0, medianErrorDays: 3 };
+    const complete = { ...valid, merges, accuracy };
+    expect(parseEtaArchive(complete, now)).toEqual(complete);
+    for (const change of [{ at: ago(1) }, { at: 'bad' }, { durationsSeconds: [12, 11] },
+      { durationsSeconds: [0] }, { durationsSeconds: [1.1] }, { durationsSeconds: ['2'] }]) {
+      expect(parseEtaArchive({ ...complete, merges: { ...merges, ...change } }, now)).toBeNull();
+    }
+    for (const change of [{ hits: -1 }, { hits: 8 }, { hits: 1.5 }, { open: -1 },
+      { medianErrorDays: null }, { medianErrorDays: -1 }, { merged: 0 }]) {
+      expect(parseEtaArchive({ ...complete, accuracy: { ...accuracy, ...change } }, now)).toBeNull();
+    }
+    expect(parseEtaArchive({ ...valid, accuracy }, now)).toBeNull();
   });
 
   it('rejects bad rosters, schema mismatches and incoherent calibration statistics', () => {

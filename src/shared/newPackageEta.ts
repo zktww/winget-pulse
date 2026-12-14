@@ -4,6 +4,8 @@ export const DAY_MS = 86_400_000;
 export const ARCHIVE_MAX_AGE_MS = 3 * DAY_MS;
 export const MIN_MERGE_SAMPLES = 5;
 export const MIN_RANK_DAYS = 7;
+export const MIN_RANK_SAMPLES = 30;
+const HIGH_CONFIDENCE_SAMPLES = 100;
 
 export interface RankPoint { at: string; rank: number }
 export interface EtaCalibration {
@@ -15,25 +17,56 @@ export interface EtaCalibration {
   blendedErrorDays: number | null;
 }
 
+export interface EtaAccuracy {
+  merged: number;
+  open: number;
+  closed: number;
+  hits: number;
+  medianErrorDays: number | null;
+}
+
 export interface EtaArchive {
   schema: 1;
   days: { at: string; prs: number[] }[];
   calibration: EtaCalibration | null;
+  // Older daily artifacts carry only rosters and the old model's calibration.
+  merges?: { at: string; durationsSeconds: number[] };
+  accuracy?: EtaAccuracy;
 }
 
 export interface NewPackageEta {
   method: 'historical' | 'blended' | 'unavailable';
-  reason: 'stale' | 'sample' | 'past-median' | null;
+  reason: 'stale' | 'sample' | null;
   confidence: EtaConfidence;
   remainingDays: number | null;
   referenceAt: string | null;
+  optimisticDays: number | null;
+  conservativeDays: number | null;
+  optimisticAt: string | null;
+  conservativeAt: string | null;
   medianDays: number | null;
+  totalSamples: number;
+  sampleWindowDays: 7 | 30;
+  accuracy: EtaAccuracy | null;
   elapsedDays: number;
   samples: number;
   sampledAt: string | null;
   rankHistory: RankPoint[];
   pacePerDay: number | null;
   calibration: EtaCalibration | null;
+}
+
+function validDurations(values: unknown): values is number[] {
+  return Array.isArray(values) && values.length <= 50_000 &&
+    values.every((s, i) => Number.isSafeInteger(s) && s > 0 && s <= 2_147_483_647 && (!i || s >= values[i - 1]));
+}
+
+function validCounts(c: EtaCalibration | EtaAccuracy) {
+  return [c.merged, c.open, c.closed].every(n => Number.isSafeInteger(n) && n >= 0);
+}
+
+function validError(merged: number, days: number | null) {
+  return merged > 0 ? typeof days === 'number' && Number.isFinite(days) && days >= 0 : days === null;
 }
 
 export function parseEtaArchive(value: unknown, now = Date.now()): EtaArchive | null {
@@ -50,11 +83,14 @@ export function parseEtaArchive(value: unknown, now = Date.now()): EtaArchive | 
   }
   if (now - last > ARCHIVE_MAX_AGE_MS) return null;
   const c = data.calibration;
-  if (c !== null) {
-    if (!c || ![c.merged, c.open, c.closed].every(n => Number.isSafeInteger(n) && n >= 0) ||
-      ![c.historicalErrorDays, c.blendedErrorDays].every(n => c.merged > 0
-        ? typeof n === 'number' && Number.isFinite(n) && n >= 0 : n === null)) return null;
-  }
+  if (c !== null && (!c || !validCounts(c) || !validError(c.merged, c.historicalErrorDays) ||
+      !validError(c.merged, c.blendedErrorDays))) return null;
+  const { merges, accuracy } = data;
+  if (merges !== undefined && (!merges || merges.at !== data.days.at(-1)!.at ||
+      Date.parse(merges.at) > now || !validDurations(merges.durationsSeconds))) return null;
+  if (accuracy !== undefined && (!merges || !accuracy || !validCounts(accuracy) ||
+      !Number.isSafeInteger(accuracy.hits) || accuracy.hits < 0 || accuracy.hits > accuracy.merged ||
+      !validError(accuracy.merged, accuracy.medianErrorDays))) return null;
   return data;
 }
 
@@ -84,14 +120,54 @@ export function candidates(remaining: number, rank: number, pace: number | null)
 }
 
 export function calibratedConfidence(c: EtaCalibration | null): EtaConfidence {
-  if (!c || c.merged < 30 || c.historicalErrorDays === null || c.blendedErrorDays === null ||
+  if (!c || c.merged < MIN_RANK_SAMPLES || c.historicalErrorDays === null || c.blendedErrorDays === null ||
       c.historicalErrorDays <= 0 || c.blendedErrorDays > 0.9 * c.historicalErrorDays) return 'low';
   const completion = c.merged / (c.open + c.merged + c.closed);
   if (completion < 0.7) return 'low';
-  return c.merged >= 100 && completion >= 0.85 && c.blendedErrorDays <= 3 ? 'high' : 'medium';
+  return c.merged >= HIGH_CONFIDENCE_SAMPLES && completion >= 0.85 && c.blendedErrorDays <= 3 ? 'high' : 'medium';
 }
 
-type Sample = { syncedAt: string; newPkgSamples: number; p50NewPkgMinutes: number; stale: boolean };
+type Sample = { syncedAt: string; newPkgSamples: number; newPkgDurationsSeconds?: number[]; stale: boolean };
+type RemainingWindow = { samples: number; low: number; center: number; high: number };
+
+// Durations are sorted once at collection. Find the first review that would
+// still have been open at this age, then interpolate within that suffix only.
+export function conditionalWindow(seconds: number[], elapsedMs: number) {
+  let left = 0;
+  let right = seconds.length;
+  while (left < right) {
+    const mid = Math.floor((left + right) / 2);
+    if (seconds[mid] * 1000 <= elapsedMs) left = mid + 1;
+    else right = mid;
+  }
+  const samples = seconds.length - left;
+  const remaining = (q: number) => {
+    const i = left + q * (samples - 1);
+    const lo = seconds[Math.floor(i)];
+    const time = lo + (seconds[Math.ceil(i)] - lo) * (i % 1);
+    return (time * 1000 - elapsedMs) / DAY_MS;
+  };
+  const window = samples >= MIN_MERGE_SAMPLES
+    ? { samples, low: remaining(0.25), center: remaining(0.5), high: remaining(0.75) } : null;
+  return { samples, window };
+}
+
+// Use the same decision and interval for archived forecasts and live requests.
+// Moving the center preserves the absolute spread, except at the present time.
+export function estimateWindow(window: RemainingWindow, rank: number | null, pace: number | null,
+  calibration: EtaCalibration | null) {
+  // A strong global result cannot compensate for a thin tail at this PR's age.
+  const pair = rank === null || window.samples < MIN_RANK_SAMPLES ? null : candidates(window.center, rank, pace);
+  const grade = calibratedConfidence(calibration);
+  const confidence = grade === 'high' && window.samples < HIGH_CONFIDENCE_SAMPLES ? 'medium' : grade;
+  if (!pair || confidence === 'low') {
+    return { low: window.low, center: window.center, high: window.high, pair, method: 'historical' as const, confidence: 'low' as const };
+  }
+  const shift = pair.blended - window.center;
+  return { low: Math.max(0, window.low + shift), center: pair.blended, high: window.high + shift,
+    pair, method: 'blended' as const, confidence };
+}
+
 export function newPackageEta(pr: InflightPrItem, sample: Sample | null, archive: EtaArchive | null,
   now = Date.now()): NewPackageEta | undefined {
   if (!inNewPackageReview(pr)) return;
@@ -116,52 +192,79 @@ export function newPackageEta(pr: InflightPrItem, sample: Sample | null, archive
   }
   const rankHistory = [...points.values()].sort((a, b) => a.at.localeCompare(b.at));
   const pace = rankPace(rankHistory, now);
-  const calibration = archive?.calibration ?? null;
-  const samples = sample?.newPkgSamples ?? 0;
-  const median = (sample?.p50NewPkgMinutes ?? 0) / 1440;
-  const valid = Number.isFinite(median) && median > 0 && Number.isSafeInteger(samples) && samples >= MIN_MERGE_SAMPLES;
+  const merges = archive?.merges;
+  // Never apply legacy calibration to a different model or to a partial sample.
+  const calibration = merges ? archive?.calibration ?? null : null;
+  const sampleTime = merges?.at ?? sample?.syncedAt ?? null;
+  const sampleAge = now - Date.parse(sampleTime ?? '');
+  const stale = merges ? !(sampleAge >= 0 && sampleAge <= ARCHIVE_MAX_AGE_MS)
+    : sample && (sample.stale || !(sampleAge >= -60_000 && sampleAge < 300_000));
+  const durations = merges?.durationsSeconds ?? sample?.newPkgDurationsSeconds;
+  const valid = validDurations(durations) && (merges || durations.length === sample?.newPkgSamples);
+  const { samples, window } = conditionalWindow(valid ? durations : [], now - created);
   const result: NewPackageEta = {
     method: 'unavailable', confidence: 'low', reason: null, remainingDays: null, referenceAt: null,
-    medianDays: valid ? median : null, elapsedDays: elapsed, samples, sampledAt: sample?.syncedAt ?? null,
-    rankHistory, pacePerDay: pace, calibration
+    optimisticDays: null, conservativeDays: null, optimisticAt: null, conservativeAt: null,
+    medianDays: window ? elapsed + window.center : null, elapsedDays: elapsed,
+    samples, totalSamples: valid ? durations.length : 0, sampleWindowDays: merges ? 30 : 7, sampledAt: sampleTime,
+    rankHistory, pacePerDay: pace, calibration, accuracy: merges ? archive?.accuracy ?? null : null
   };
-  const sampleAge = now - Date.parse(sample?.syncedAt ?? '');
-  if (!current || sample?.stale || (sample && !(sampleAge >= -60_000 && sampleAge < 300_000))) {
-    return { ...result, reason: 'stale' };
-  }
-  if (!valid) return { ...result, reason: 'sample' };
-  const historical = median - elapsed;
-  if (historical <= 0) return { ...result, reason: 'past-median' };
-  const forecasts = exact ? candidates(historical, pr.queueRank!, pace) : null;
-  const confidence = calibratedConfidence(calibration);
-  const usePace = forecasts && confidence !== 'low';
-  const remainingDays = usePace ? forecasts.blended : historical;
-  const target = now + remainingDays * DAY_MS;
-  if (!Number.isFinite(new Date(target).getTime())) return { ...result, reason: 'sample' };
+  if (!current || stale) return { ...result, reason: 'stale' };
+  if (!window) return { ...result, reason: 'sample' };
+  const estimate = estimateWindow(window, exact ? pr.queueRank : null, pace, calibration);
+  const iso = (days: number) => new Date(now + Math.round(days * DAY_MS)).toISOString();
   return {
-    ...result, method: usePace ? 'blended' : 'historical', remainingDays,
-    confidence: usePace ? confidence : 'low', referenceAt: new Date(target).toISOString()
+    ...result, method: estimate.method, confidence: estimate.confidence,
+    remainingDays: estimate.center, referenceAt: iso(estimate.center),
+    optimisticDays: estimate.low, optimisticAt: iso(estimate.low),
+    conservativeDays: estimate.high, conservativeAt: iso(estimate.high)
   };
 }
 
-export function referenceText(eta: NewPackageEta, locale: 'zh' | 'en') {
+type Locale = 'zh' | 'en';
+
+export function formatEtaDays(days: number, locale: Locale) {
+  const n = Math.round(days);
+  if (days < 1) return locale === 'zh' ? '不足 1 天' : 'Under 1 day';
+  return locale === 'zh' ? `${n} 天` : `${n} day${n === 1 ? '' : 's'}`;
+}
+
+const dates = {
+  zh: new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Asia/Shanghai' }),
+  en: new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })
+};
+
+export function formatEtaDate(iso: string, locale: Locale) {
+  return dates[locale].format(Date.parse(iso));
+}
+
+function dateRange(start: string, end: string, locale: Locale) {
+  const a = formatEtaDate(start, locale);
+  const b = formatEtaDate(end, locale);
+  if (a === b) return a;
+  if (locale === 'en') return dates.en.formatRange(Date.parse(start), Date.parse(end)).replace(/\s*–\s*/g, '–');
+  const year = a.split('年')[0] + '年';
+  const month = a.split('月')[0] + '月';
+  return a + '至' + (b.startsWith(month) ? b.slice(month.length) : b.startsWith(year) ? b.slice(year.length) : b);
+}
+
+export function referenceText(eta: NewPackageEta, locale: Locale) {
   const zh = locale === 'zh';
-  const blended = eta.method === 'blended';
-  const label = blended ? (zh ? '合并时间估算' : 'Estimated merge')
+  const label = eta.method === 'blended' ? (zh ? '合并时间估算' : 'Estimated merge')
     : (zh ? '历史耗时参考' : 'Historical reference');
   const confidence = zh ? { low: '低', medium: '中', high: '高' }[eta.confidence] : eta.confidence;
   if (eta.remainingDays !== null && eta.referenceAt) {
-    const n = Math.round(eta.remainingDays);
-    const value = eta.remainingDays < 1 ? (zh ? '不足 1 天' : 'Under 1 day')
-      : zh ? `约 ${n} 天` : `About ${n} day${n === 1 ? '' : 's'}`;
-    const date = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-US', {
-      year: 'numeric', month: zh ? 'long' : 'short', day: 'numeric',
-      timeZone: zh ? 'Asia/Shanghai' : 'UTC'
-    }).format(Date.parse(eta.referenceAt));
+    const lo = eta.optimisticDays ?? eta.remainingDays;
+    const hi = eta.conservativeDays ?? eta.remainingDays;
+    const first = lo < 1 ? '<1' : Math.round(lo);
+    const last = Math.round(hi);
+    const value = hi < 1 ? formatEtaDays(hi, locale)
+      : first === last ? (zh ? '约 ' : 'About ') + formatEtaDays(hi, locale)
+      : zh ? `约 ${first}～${last} 天` : `About ${first}–${last} days`;
+    const date = dateRange(eta.optimisticAt ?? eta.referenceAt, eta.conservativeAt ?? eta.referenceAt, locale);
     return { label, confidence, value, date };
   }
-  const value = eta.reason === 'past-median' ? (zh ? '已超过中位耗时' : 'Past the median')
-    : eta.reason === 'stale' ? (zh ? '数据待刷新' : 'Awaiting refresh')
+  const value = eta.reason === 'stale' ? (zh ? '数据待刷新' : 'Awaiting refresh')
     : (zh ? '样本不足' : 'Too few samples');
   return { label, confidence, value, date: null };
 }

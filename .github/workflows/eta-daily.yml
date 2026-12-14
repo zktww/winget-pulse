@@ -34,7 +34,7 @@ jobs:
             gh run download "$previous" -n pulse-eta-state-v1 -D tmp/eta-daily
             test -s tmp/eta-daily/state.json
           fi
-      - name: Record the complete queue and resolve prior predictions
+      - name: Record queue ranks, 30 days of merges and prior forecast outcomes
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm eta:daily

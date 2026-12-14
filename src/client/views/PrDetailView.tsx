@@ -437,7 +437,7 @@ export function PrDetailView({
           <h1 className="text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] mt-1 break-all">
             {hasValidPkgId ? pr.packageId : pr.title}{' '}
             {hasValidPkgId && pr.targetVersion ? (
-              <span className="mono font-medium" style={{ color: 'var(--muted)' }}>
+              <span className="mono font-medium inline-block max-w-full" style={{ color: 'var(--muted)' }}>
                 {pr.targetVersion}
               </span>
             ) : null}

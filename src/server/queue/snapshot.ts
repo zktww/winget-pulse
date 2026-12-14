@@ -73,6 +73,8 @@ export interface PrSnapshot {
   complete: boolean;
   updateSamples: number;
   newPkgSamples: number;
+  // Private fallback distribution for PR details. The overview only exposes aggregates.
+  newPkgDurationsSeconds: number[];
   dailySeries: DailyThroughputPoint[];
   updateHourlyRate: number;
   newPkgDailyRate: number;
@@ -586,24 +588,27 @@ export async function fetchLivePrSnapshot(cat: { readonly db: DatabaseSync }, ha
       updateWaits.push(r.waitMinutes);
     }
     // Count real merges once per PR, independently of the eight home-page cards.
-    // Search results nest merged_at in pull_request. An updated_at timestamp alone
-    // cannot establish how long review took.
+    // Search results nest merged_at in pull_request. Neither closed_at nor
+    // updated_at establishes that a PR actually merged.
     const newPackageDurations = new Map<number, number>();
     const recentNumbers = new Set(recentMergedPrs.filter(pr => pr.lane === 'newpkg').map(pr => pr.prNumber));
     const knownMerges = mergedNewPkg7dJson && usable(mergedNewPkg7dJson) ? mergedNewPkg7dItems : [];
     for (const pr of [...knownMerges, ...mergedRaw.filter(pr => recentNumbers.has(pr.number))]) {
-      const merged = Date.parse(pr.merged_at ?? pr.pull_request?.merged_at ?? pr.closed_at ?? '');
+      if (!Number.isSafeInteger(pr.number) || pr.number <= 0 || pr.state !== 'closed') continue;
+      const merged = Date.parse(pr.merged_at ?? pr.pull_request?.merged_at ?? '');
       const elapsed = merged - Date.parse(pr.created_at);
-      if (merged <= nowMs && merged >= nowMs - 7 * 86400_000 && elapsed > 0 && Number.isFinite(elapsed)) {
-        newPackageDurations.set(pr.number, Math.max(1, Math.round(elapsed / 60_000)));
+      if (merged <= nowMs && merged > nowMs - 7 * 86400_000 && elapsed > 0 && Number.isFinite(elapsed)) {
+        newPackageDurations.set(pr.number, Math.max(1, Math.round(elapsed / 1000)));
       }
     }
-    const newPkgWaits = [...newPackageDurations.values()];
+    const newPkgDurationsSeconds = [...newPackageDurations.values()].sort((a, b) => a - b);
+    const newPkgWaits = newPkgDurationsSeconds.map(seconds => Math.max(1, Math.round(seconds / 60)));
 
     const snapshot: PrSnapshot = {
       complete,
       updateSamples: updateWaits.length,
-      newPkgSamples: newPkgWaits.length,
+      newPkgSamples: newPkgDurationsSeconds.length,
+      newPkgDurationsSeconds,
       syncedAt: new Date().toISOString(),
       fetchedAtMs: Date.now(),
       globalCounts: counts,

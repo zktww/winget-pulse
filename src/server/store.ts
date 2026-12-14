@@ -262,7 +262,7 @@ async function ensureCatalogReady(): Promise<CatalogState> {
   }
 }
 
-const SNAPSHOT_KEY = `pr-snapshot:v10:${WINGET_REPO}`;
+const SNAPSHOT_KEY = `pr-snapshot:v11:${WINGET_REPO}`;
 const BACKUP_KEY = SNAPSHOT_KEY + ':backup';
 let retryAfter = 0;
 
@@ -1645,11 +1645,14 @@ async function etaInputs(pr: InflightPrItem, snap: PrSnapshot | null, waitMs: nu
   if (!inNewPackageReview(pr)) return {};
   let archive: EtaArchive | null = null;
   let stats = snap;
-  const pending = Promise.all([
-    getEtaArchive().then(data => { archive = data; }),
-    (!snap || snapshotStatus(snap) === 'stale') && prRefreshPromise
-      ? prRefreshPromise.then(fresh => { stats = fresh; }).catch(() => undefined) : null
-  ]).then(() => true);
+  const refresh = (!snap || snapshotStatus(snap) === 'stale') && prRefreshPromise
+    ? prRefreshPromise.then(fresh => { stats = fresh; }).catch(() => undefined) : null;
+  const pending = getEtaArchive().then(async data => {
+    archive = data;
+    // A full 30-day sample is independent of the live 7-day fallback.
+    if (!data?.merges) await refresh;
+    return true;
+  });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const ready = await Promise.race([
     pending,
@@ -1659,7 +1662,7 @@ async function etaInputs(pr: InflightPrItem, snap: PrSnapshot | null, waitMs: nu
   if (!ready) scheduleDetached(pending);
   const sample = stats ? {
     syncedAt: stats.syncedAt, newPkgSamples: stats.newPkgSamples,
-    p50NewPkgMinutes: stats.p50NewPkgMinutes, stale: snapshotStatus(stats) === 'stale'
+    newPkgDurationsSeconds: stats.newPkgDurationsSeconds, stale: snapshotStatus(stats) === 'stale'
   } : null;
   return { newPackageEta: newPackageEta(pr, sample, archive), ...(!ready ? { etaPending: true } : {}) };
 }

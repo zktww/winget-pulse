@@ -21,7 +21,7 @@ const queueQuery = `query NewPackageQueue($after: String) {
   }
 }`;
 
-async function query({ token, request = fetch }, operation, variables = {}) {
+export async function query({ token, request = fetch }, operation, variables = {}, root = 'repository') {
   if (typeof token !== 'string' || !token.trim()) throw new Error('Missing GitHub token');
   const options = {
     method: 'POST', redirect: 'error',
@@ -46,10 +46,10 @@ async function query({ token, request = fetch }, operation, variables = {}) {
   }
   if (!response.ok) throw new Error(`GitHub GraphQL HTTP ${response.status}`);
   const payload = await response.json().catch(() => null);
-  if (payload?.errors?.length || !payload?.data?.repository) {
+  if (payload?.errors?.length || !payload?.data?.[root]) {
     throw new Error('Incomplete GitHub GraphQL response');
   }
-  return payload.data.repository;
+  return payload.data[root];
 }
 
 function validPr(number) {

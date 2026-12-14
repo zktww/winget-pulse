@@ -329,7 +329,7 @@ export async function renderPrOgPng(
               h(
                 'span',
                 {
-                  fontSize: '42px',
+                  fontSize: reference && etaText.length > 17 ? '34px' : '42px',
                   fontWeight: 700,
                   marginTop: '8px',
                   fontFamily: 'JetBrains Mono',
