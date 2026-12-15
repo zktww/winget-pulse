@@ -11,6 +11,15 @@
   },
   "headers": [
     {
+      "source": "/(sitemap\\.xml|sitemaps/core\\.xml|robots\\.txt)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300, s-maxage=3600, stale-while-revalidate=600"
+        }
+      ]
+    },
+    {
       "source": "/",
       "headers": [
         {
@@ -40,6 +49,11 @@
   ],
   "redirects": [
     {
+      "source": "/following",
+      "destination": "/?view=following",
+      "permanent": false
+    },
+    {
       "source": "/pkg/(.*)",
       "destination": "/p/$1",
       "permanent": true
@@ -67,16 +81,12 @@
       "destination": "/api/index?__path=seo&__route=/guides/$1"
     },
     {
-      "source": "/sitemaps/(.*)",
+      "source": "/sitemaps/(packages.*)",
       "destination": "/api/index?__path=sitemaps/$1"
     },
     {
       "source": "/sitemap.txt",
       "destination": "/api/index?__path=sitemap.txt"
-    },
-    {
-      "source": "/sitemap.xml",
-      "destination": "/api/index?__path=sitemap.xml"
     },
     {
       "source": "/api/(.*)",
@@ -115,10 +125,6 @@
       "destination": "/api/index?__path=well-known/api-catalog"
     },
     {
-      "source": "/robots.txt",
-      "destination": "/api/index?__path=robots.txt"
-    },
-    {
       "source": "/",
       "destination": "/api/index?__path=seo&__route=/"
     },
@@ -155,7 +161,7 @@
       "destination": "/api/index?__path=seo&__route=/pack"
     },
     {
-      "source": "/((?!api/|assets/|_vercel/).*)",
+      "source": "/((?!api/|assets/|_vercel/|sitemaps/|sitemap\\.xml$|robots\\.txt$).*)",
       "destination": "/app-shell.html"
     }
   ]

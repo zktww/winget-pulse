@@ -1,3 +1,4 @@
+import { DiscoveryShelf } from '../components/DiscoveryShelf';
 import { referenceText } from '../../shared/newPackageEta';
 import { NewPackageReference } from '../components/NewPackageReference';
 import { RankTrend } from '../components/RankTrend';
@@ -766,6 +767,13 @@ export function PrDetailView({
           </span>
         </div>
       )}
+
+      {hasValidPkgId && pr.lane === 'newpkg' && !pr.publishedVersion && !data.package?.latestVersion &&
+        !isMerged && !pr.publication && pr.stage !== 'blocked' && (
+          <div className="mt-5">
+            <DiscoveryShelf placement="pr" packageId={pr.packageId} locale={locale} onNavigate={onNavigate} />
+          </div>
+        )}
 
       {/* README Badge & Share Card Grid */}
       <div className="mt-8 grid md:grid-cols-2 gap-4">

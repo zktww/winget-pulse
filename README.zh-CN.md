@@ -49,6 +49,7 @@ WinGet Pulse 对照微软 WinGet 目录和 [winget-pkgs 的审核记录](https:/
 - **选择版本**　试试 `python 3.12`、`node lts`、`firefox esr` 或 `微信`。搜索面板和软件库优先显示明确指定的包 ID、分支与语言。可直接复制指定版本的命令，或连续加入装机单。
 - **跟踪收录**　软件页分别展示目录版本和关联 PR 的目标版本。点击「跟踪更新」关注整个包，或跟踪指定提交。打开「我的跟踪」确认目标变化、查看需要处理的 PR、复制本机核对命令。记录保存在当前浏览器，支持主动标为已读。
 - **换机助手**　在装机清单页导入 `winget export -o apps.json --include-versions` 生成的文件。逐项保留指定版本、跟随最新版或跳过。下载还原 JSON，复制到新电脑并运行 `winget import -i winget-restore.json`。再导入新电脑导出的清单，可检查遗漏和版本差异。普通装机单跟随最新版本，只有换机 JSON 保存锁定版本。
+- **发现常用软件**　首页可直接进入选包指南、近期更新和装机单，按新机、开发、本地 AI 或影音用途预览组合。预览不会覆盖已保存的清单。
 - 📡 **审核队列与发布状态** — 分开展示新包与版本更新。新包详情页从近 30 天的合并记录中筛选等待时间更长的 PR，展示剩余时间的乐观、中位和保守参考、可比样本数及 7 天和 30 天排名趋势。回测公开区间命中率与误差，确认误差下降后才按排名推进速度修正。
 - 🛠️ **清晰直白的卡点自救指引** — 自动识别 `Error-Hash-Mismatch`、`Validation-404-Error`、`Needs-CLA` 等阻塞标签：绿灯排队直接提示 `✅ 你不需要做任何事`，异常拦截则一键生成 `komac` / `winget validate` 修复命令。
 - 📦 **可分享 `.winget` DSC 批量装机单** — 支持导出微软新一代声明式 `WinGet Configuration (.winget)`、`PowerShell (.ps1)` 与 `CMD (.bat)` 脚本，并可一键生成免登录分享链接（`/pack?ids=...`）。
@@ -77,7 +78,7 @@ WinGet Pulse 对照微软 WinGet 目录和 [winget-pkgs 的审核记录](https:/
 如果你向 `microsoft/winget-pkgs` 提交了软件包或新版本 PR，可以把下方 Markdown 粘贴到项目 `README.md` 中。排队期间实时展示同轨位次，合并刷入微软全球 CDN 后自动变为绿色 **`published`**：
 
 ```markdown
-[![WinGet](https://winget.zktww.cn/badge/pr/482214.svg)](https://winget.zktww.cn/pr/482214)
+[![WinGet](https://winget.zktww.cn/badge/pr/482214.svg)](https://winget.zktww.cn/pr/482214?ref=readme)
 ```
 
 | 审核阶段 | 徽章展示样式 |
@@ -126,7 +127,7 @@ flowchart LR
 | `/@:username` | 页面 | 贡献者个人 PR 合集页（展示在审 PR 与近期已合并记录样本） |
 | `/pack?ids=...` | 页面 | 免存储可分享装机单页面，支持 `.winget` DSC / `.ps1` / `.bat` 导出 |
 | `/badge/pr/:num.svg` | `SVG` | 实时 PR 状态徽章，外部嵌入仅做服务端聚合计数 |
-| `/sitemap.xml` | `XML` | 动态 Sitemap（覆盖核心入口、活跃 PR 与全部已收录软件包详情页） |
+| `/sitemap.xml` | `XML` | 静态索引，包含 51 个稳定入口及从单份目录快照生成的全量软件地图 |
 
 ---
 
@@ -178,6 +179,8 @@ pnpm run build     # 更新软件索引 -> TypeScript 类型检查 -> Vite 生�
 | :--- | :---: | :--- |
 | `GITHUB_TOKEN` | 强烈推荐 | 普通只读 GitHub Personal Access Token（无需额外权限勾选项），将 API 限额从 60 次/小时提升至 5,000 次/小时，并开启精确 7 日 GraphQL 趋势统计。 |
 | `ETA_HISTORY_TOKEN` | 可选 | 仅用于读取 `zktww/winget-pulse` 的 Actions 产物，需 Actions 只读权限。未设置时尝试 `GITHUB_TOKEN`。详见[预测评估](docs/verification.md#预测评估)。 |
+| `PULSE_USAGE_KEY` | 可选 | `pnpm usage:report 7` 的只读密钥。未配置时尝试已有同步密钥。 |
+| `PULSE_USAGE_REST_URL`、`PULSE_USAGE_REST_TOKEN` | 可选 | 通过 Redis REST 跨实例汇总每日计数。留空仅统计当前进程，详见[统计说明](docs/verification.md#读取汇总)。 |
 | `SYNC_ADMIN_KEY` | 可选 | 保护 `POST /api/sync` 手动强制同步端点的密钥。 |
 | `WINGET_REPO` | 可选 | 默认 `microsoft/winget-pkgs`。 |
 

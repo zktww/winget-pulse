@@ -1,9 +1,20 @@
+import { createHash } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
+import { CATALOG_CATEGORIES, catalogPath } from '../src/shared/catalog.ts';
+import { guidePaths } from '../src/shared/guides.ts';
+import { PRESET_PACKS } from '../src/shared/presetPacks.ts';
 
 const origin = 'https://winget.zktww.cn';
 const source = 'https://cdn.winget.microsoft.com/cache/source2.msix';
 const minute = 60_000;
-const shardSize = 5_000;
+const corePath = '/sitemaps/core.xml';
+const packagePath = '/sitemaps/packages.xml';
+const legacyPaths = [1, 2, 3, 4].map(i => `/sitemaps/packages-${i}.xml`);
+const expectedCore = [
+  '/', '/queue', '/packages', '/pack', '/updates', ...guidePaths(),
+  ...CATALOG_CATEGORIES.map(c => catalogPath(c.id)),
+  ...PRESET_PACKS.map(pack => '/pack?preset=' + encodeURIComponent(pack.key))
+];
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -15,12 +26,68 @@ function timestamp(value, label, now) {
   return time;
 }
 
-function locations(xml, root) {
-  check(xml.includes('<' + root + ' ') && xml.trimEnd().endsWith('</' + root + '>'), `Missing ${root}`);
-  const urls = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
-  check(urls.length && new Set(urls).size === urls.length, 'Missing or duplicate sitemap locations');
-  check(urls.every(url => url.startsWith(origin + '/')), 'Unexpected sitemap host');
+function pathsOf(urls, file) {
+  check(urls.length && new Set(urls).size === urls.length, `${file}: missing or duplicate sitemap locations`);
+  check(urls.every(url => url.startsWith(origin + '/')), `${file}: unexpected sitemap host`);
   return urls.map(url => url.slice(origin.length));
+}
+
+function locations(xml, root, file) {
+  check(xml.includes('<' + root + ' ') && xml.trimEnd().endsWith('</' + root + '>'), `${file}: missing ${root}`);
+  const urls = Array.from(xml.matchAll(/<loc>([^<]+)<\/loc>/g), m =>
+    m[1].replaceAll('&#39;', "'").replaceAll('&apos;', "'").replaceAll('&amp;', '&'));
+  return pathsOf(urls, file);
+}
+
+function comparePaths(expected, actual, file) {
+  const found = new Set(actual);
+  const missing = expected.filter(path => !found.has(path)).length;
+  const extra = found.size - expected.length + missing;
+  const duplicates = actual.length - found.size;
+  check(!missing && !extra && !duplicates,
+    `${file}: ${missing} missing, ${extra} unexpected, ${duplicates} duplicate URLs`);
+}
+
+async function checkSitemaps(request, now) {
+  const xmlTypes = ['application/xml', 'text/xml'];
+  // Always request a fixed list. Never follow links or shard numbers from a response.
+  for (const suffix of ['', '?audit=' + now]) {
+    const index = await request('/sitemap.xml' + suffix, xmlTypes);
+    comparePaths([corePath, packagePath], locations(await index.text(), 'sitemapindex', '/sitemap.xml'), '/sitemap.xml');
+    const [core, ...files] = await Promise.all([corePath, packagePath, '/sitemap.txt', ...legacyPaths].map(async path => {
+      const isText = path === '/sitemap.txt';
+      const response = await request(path + suffix, isText ? ['text/plain'] : xmlTypes);
+      const body = await response.text();
+      const paths = isText ? pathsOf(body.trimEnd().split(/\r?\n/), path) : locations(body, 'urlset', path);
+      const version = response.headers.get('X-Pulse-Catalog');
+      const count = response.headers.get('X-Pulse-Packages');
+      if (path !== corePath) {
+        check(/^[a-f0-9]{16}$/.test(version) && /^[1-9]\d*$/.test(count) && Number(count) <= 50_000,
+          `${path}: invalid or missing catalog metadata`);
+      }
+      return { path, version, total: Number(count), paths };
+    }));
+    comparePaths(expectedCore, core.paths, corePath);
+
+    // CDN entries expire independently. Re-read all files together once on skew.
+    // The overview is a separate snapshot and may legitimately differ.
+    const [packages, text, ...legacy] = files;
+    if (files.some(file => file.version !== packages.version)) {
+      if (!suffix) continue;
+      throw new Error('Mixed sitemap catalog versions after recheck: ' +
+        files.map(file => file.path + '=' + file.version).join(', '));
+    }
+    check(files.every(file => file.total === packages.total), 'Inconsistent X-Pulse-Packages for one catalog');
+    check(packages.paths.length === packages.total && packages.paths.every(path => /^\/p\/[^/?#\s]+$/.test(path)),
+      `${packagePath}: wrong package count or path`);
+    check(core.paths.length + packages.total <= 50_000, 'Text sitemap exceeds the URL limit');
+    const digest = createHash('sha256').update(packages.paths.join('\n')).digest('hex').slice(0, 16);
+    check(digest === packages.version, 'Package XML does not match X-Pulse-Catalog');
+    comparePaths([...core.paths, ...packages.paths], text.paths, text.path);
+    comparePaths(packages.paths, legacy.flatMap(file => file.paths), 'Legacy package sitemaps');
+    return { coreUrls: core.paths.length, packages: packages.total, legacyShards: legacy.length,
+      catalog: packages.version, rechecked: !!suffix };
+  }
 }
 
 // A run shares a single overview snapshot. A retry reads a new one only if needed.
@@ -41,7 +108,6 @@ function probes(fetchImpl, now) {
     return response;
   }
   const json = async path => (await request(path, ['application/json'])).json();
-  const xml = async path => (await request(path, ['application/xml', 'text/xml'])).text();
   let snapshot;
   const overview = () => snapshot ??= json('/api/v2/overview');
 
@@ -91,28 +157,7 @@ function probes(fetchImpl, now) {
         'Missing Git version badge');
       return { package: 'Git.Git' };
     },
-    async sitemap() {
-      // An unavailable overview has its own failed checks. Still inspect the XML.
-      const [index, meta] = await Promise.all([xml('/sitemap.xml'), overview().catch(() => null)]);
-      const paths = locations(index, 'sitemapindex');
-      const shardCount = paths.length - 1;
-      const total = meta?.cdnMeta?.totalPackages;
-      if (Number.isInteger(total) && total > 0) {
-        check(shardCount === Math.ceil(total / shardSize), `Found ${shardCount} shards for ${total} packages`);
-      }
-      const shards = Array.from({ length: shardCount }, (_, i) => `/sitemaps/packages-${i + 1}.xml`);
-      check(shardCount > 0 && paths.includes('/sitemaps/core.xml') && shards.every(path => paths.includes(path)),
-        'Missing or non-contiguous sitemap shards');
-      // Sample a different package shard each hour. Never request a URL supplied by XML.
-      const shard = shards[Math.floor(now / (60 * minute)) % shardCount];
-      const [coreXml, packageXml] = await Promise.all([xml('/sitemaps/core.xml'), xml(shard)]);
-      const core = locations(coreXml, 'urlset');
-      const packages = locations(packageXml, 'urlset');
-      check(['/', '/queue', '/packages', '/pack'].every(path => core.includes(path)), 'Missing core sitemap routes');
-      check(packages.length <= shardSize && (shard === shards.at(-1) || packages.length === shardSize)
-        && packages.every(path => /^\/p\/[^/?#]+$/.test(path)), 'Incorrect package shard contents');
-      return { shardCount, coreUrls: core.length, shard, sampledUrls: packages.length };
-    }
+    sitemap: () => checkSitemaps(request, now)
   };
 }
 

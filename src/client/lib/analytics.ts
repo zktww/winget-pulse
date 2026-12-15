@@ -1,4 +1,4 @@
-import { ALLOWED_UI_EVENTS } from '../../shared/events';
+import { ALLOWED_UI_EVENTS, normalizeUiEvent, type SearchSource, type UiEvent } from '../../shared/events';
 import {
   allowAnalytics, ANALYTICS_OPT_OUT, sanitizeAnalyticsEventParams,
   sanitizeAnalyticsLocation,
@@ -19,11 +19,16 @@ let lastLocation = '';
 const SHARE_VISIT = 'wp-share-visit:v1';
 type ShareSource = 'readme' | 'release';
 let sessionSource: ShareSource | undefined;
+type EventParams = Record<string, string | number | boolean>;
+// Children can report a visible section before the parent records its first route.
+// Only GA waits for this page view. First-party events remain independent.
+let earlyEvents: { name: string; params: EventParams }[] | undefined = [];
 
 // Keep only an enum and a local clock. No persistent identifier, URL, package or PR number.
 function recordShareVisit(location: string) {
   const ref = new URL(location).searchParams.get('ref');
   const source = ref === 'readme' || ref === 'release' ? ref : undefined;
+  let returnSource: ShareSource | undefined;
   const now = Date.now();
   try {
     const storage = window.localStorage;
@@ -33,7 +38,7 @@ function recordShareVisit(location: string) {
       first > 0 && first <= now && now - first <= 7 * 86400_000;
     if (valid && !counted && new Date(first).toDateString() !== new Date(now).toDateString()) {
       storage.setItem(SHARE_VISIT, `${firstSource}|${first}|1`);
-      trackEvent('share_return_7d', { share_source: firstSource });
+      returnSource = firstSource;
     } else if (source && !valid) {
       storage.setItem(SHARE_VISIT, `${source}|${now}`);
     } else if (!valid && firstSource) {
@@ -41,7 +46,7 @@ function recordShareVisit(location: string) {
     }
   } catch { /* Optional local counters. */ }
   if (source) sessionSource = source;
-  return source;
+  return { source, returnSource };
 }
 
 export function analyticsDisabled() {
@@ -58,6 +63,7 @@ export function toggleAnalytics() {
   try {
     window.localStorage.setItem(ANALYTICS_OPT_OUT, analyticsDisabled() ? '0' : '1');
     if (analyticsDisabled()) {
+      earlyEvents = undefined;
       sessionSource = undefined;
       window.localStorage.removeItem?.(SHARE_VISIT);
     }
@@ -154,7 +160,14 @@ export async function trackPageView(pathname: string, title?: string): Promise<v
   if (!analyticsEnabled()) return;
   const ctx = buildCurrentSanitizedContext(pathname, title);
   const gaId = await ensureAnalyticsReady();
-  if (!analyticsEnabled() || !gaId || !window.gtag || lastLocation === ctx.pageLocation) return;
+  const queued = earlyEvents;
+  earlyEvents = undefined;
+  if (!analyticsEnabled() || lastLocation === ctx.pageLocation) return;
+  const { source, returnSource } = recordShareVisit(ctx.pageLocation);
+  if (!gaId || !window.gtag) {
+    if (returnSource) sendFirstParty({ event: 'share_return_7d' });
+    return;
+  }
   const previous = lastLocation;
   lastLocation = ctx.pageLocation;
   window.gtag('set', {
@@ -162,7 +175,6 @@ export async function trackPageView(pathname: string, title?: string): Promise<v
     page_path: ctx.pagePath,
     page_title: ctx.pageTitle
   });
-  const source = recordShareVisit(ctx.pageLocation);
   window.gtag('event', 'page_view', {
     ...(source ? { share_source: source } : {}),
     ...(previous ? { page_referrer: previous } : {}),
@@ -170,49 +182,82 @@ export async function trackPageView(pathname: string, title?: string): Promise<v
     page_location: ctx.pageLocation,
     page_title: ctx.pageTitle
   });
+  if (returnSource) {
+    sendFirstParty({ event: 'share_return_7d' });
+    sendGaEvent('share_return_7d', { share_source: returnSource }, ctx);
+  }
+  queued?.forEach(({ name, params }) => sendGaEvent(name, params, ctx));
 }
 
-export function trackEvent(
-  eventName: string,
-  params?: Record<string, string | number | boolean>
-): void {
-  if (!analyticsEnabled()) return;
+function sendFirstParty(event: UiEvent) {
+  const body = JSON.stringify(event);
+  try {
+    if (navigator.sendBeacon?.('/api/event', new Blob([body], { type: 'application/json' }))) return;
+  } catch { /* The browser can reject the beacon before queueing it. */ }
+  try {
+    void fetch('/api/event', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true
+    }).catch(() => {});
+  } catch { /* Never block the user's action on telemetry. */ }
+}
 
-  if (ALLOWED_UI_EVENTS.has(eventName) && typeof navigator !== 'undefined' && !navigator.webdriver) {
-    try {
-      const payload = JSON.stringify({ event: eventName });
-      if (typeof navigator.sendBeacon === 'function') {
-        const blob = new Blob([payload], { type: 'application/json' });
-        navigator.sendBeacon('/api/event', blob);
-      } else {
-        fetch('/api/event', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: payload,
-          keepalive: true
-        }).catch(() => {});
-      }
-    } catch {
-      // Never block UI interaction
-    }
-  }
-
-  const safeParams = sanitizeAnalyticsEventParams(params);
+function sendGaEvent(name: string, params: EventParams, ctx = buildCurrentSanitizedContext()) {
+  if (!window.gtag || !lastLocation || !analyticsEnabled()) return;
   if (sessionSource && ['switch_version', 'copy_query_cmd', 'copy_install_cmd', 'open_upstream_release',
-    'watch_first', 'watch_target', 'watch_package'].includes(eventName)) {
-    safeParams.share_source = sessionSource;
+    'watch_first', 'watch_target', 'watch_package'].includes(name)) {
+    params.share_source = sessionSource;
   }
+  window.gtag('set', {
+    page_location: ctx.pageLocation,
+    page_path: ctx.pagePath,
+    page_title: ctx.pageTitle
+  });
+  window.gtag('event', name, params);
+}
 
-  void (async () => {
-    const gaId = initializedGaId ?? (await ensureAnalyticsReady());
-    if (gaId && analyticsEnabled() && window.gtag) {
-      const ctx = buildCurrentSanitizedContext();
-      window.gtag('set', {
-        page_location: ctx.pageLocation,
-        page_path: ctx.pagePath,
-        page_title: ctx.pageTitle
+export function trackEvent(eventName: string, params?: EventParams): void {
+  if (!analyticsEnabled()) return;
+  const firstParty = normalizeUiEvent({ ...params, event: eventName });
+  if (!firstParty && ALLOWED_UI_EVENTS.has(eventName)) return;
+  if (firstParty) sendFirstParty(firstParty);
+  const safeParams = sanitizeAnalyticsEventParams(params);
+  if (earlyEvents) {
+    if (earlyEvents.length < 20) earlyEvents.push({ name: eventName, params: safeParams });
+    return;
+  }
+  sendGaEvent(eventName, safeParams);
+}
+
+// Keep a single input in memory for this mounted search box. The debounced
+// requests can repeat on pagination, retries or a locale/filter change.
+export function createSearchTracker(source: SearchSource) {
+  let active = '';
+  let outcome: 'pending' | 'hit' | 'miss' | 'selected' = 'pending';
+  const key = (raw: string) => raw.trim().toLowerCase();
+  return {
+    input(raw: string) {
+      const next = key(raw);
+      if (active === next) return;
+      active = next;
+      outcome = 'pending';
+    },
+    restore(raw: string) {
+      // Following a link / restoring browser state is not typing a new query.
+      if (key(raw) !== active) active = '';
+    },
+    result(raw: string, count: number, partial = false, intent?: 'package' | 'author' | 'pr_number') {
+      if (active.length < 2 || key(raw) !== active || outcome !== 'pending' ||
+          !Number.isSafeInteger(count) || count < 0 || (partial && !count)) return;
+      outcome = count ? 'hit' : 'miss';
+      trackEvent(count ? 'search_query' : 'search_zero_result', {
+        source, result_count: count, query_length: Math.min(active.length, 64), ...(intent && { intent })
       });
-      window.gtag('event', eventName, safeParams);
+    },
+    select(raw: string, target: 'pkg' | 'pr' | 'author') {
+      if (outcome === 'hit' && active && key(raw) === active) {
+        outcome = 'selected';
+        trackEvent('select_search_result', { source, target_kind: target });
+      }
     }
-  })();
+  };
 }

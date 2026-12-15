@@ -4,6 +4,7 @@ import { formatDuration, formatEtaRange, formatRelativeAgo, type Locale } from '
 import { PaginationBar } from '../components/PaginationBar';
 import { SpaLink } from '../components/SpaLink';
 import { QueueRowBadge } from '../components/StatusPill';
+import { createSearchTracker, trackEvent } from '../lib/analytics';
 import { buildHref, withLocaleParam, type RouteState } from '../lib/router';
 
 interface QueueRadarViewProps {
@@ -41,6 +42,7 @@ export function QueueRadarView({
     VALID_SORTS.includes(initialSort as QueueSort) ? (initialSort as QueueSort) : 'rank'
   );
   const [keyword, setKeyword] = useState(initialQuery);
+  const [search] = useState(() => createSearchTracker('queue'));
   const [page, setPage] = useState(initialPage > 0 ? initialPage : 1);
   const [prJump, setPrJump] = useState('');
   const [hoveredSeg, setHoveredSeg] = useState<QueueFilter | null>(null);
@@ -65,9 +67,10 @@ export function QueueRadarView({
     setSortBy(
       VALID_SORTS.includes(initialSort as QueueSort) ? (initialSort as QueueSort) : 'rank'
     );
+    search.restore(initialQuery);
     setKeyword(initialQuery);
     setPage(initialPage > 0 ? initialPage : 1);
-  }, [initialFilter, initialSort, initialQuery, initialPage]);
+  }, [search, initialFilter, initialSort, initialQuery, initialPage]);
 
   // Mirror active filter, sort, search keyword & page to URL so refresh/share/Back preserve state
   useEffect(() => {
@@ -110,6 +113,7 @@ export function QueueRadarView({
           const json = (await res.json()) as PaginatedQueueResponse;
           if (!cancelled) {
             setQueueData(json);
+            search.result(trimmed, json.total, json.partial);
           }
         } catch {
           if (!cancelled) {
@@ -128,7 +132,7 @@ export function QueueRadarView({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [filter, sortBy, keyword, page, retry]);
+  }, [search, filter, sortBy, keyword, page, retry]);
 
   const funnel = overview?.funnel;
   const totalOpen = Math.max(1, funnel?.totalOpen ?? 0);
@@ -156,8 +160,14 @@ export function QueueRadarView({
     e.preventDefault();
     const num = Number(prJump.replace(/[^0-9]/g, ''));
     if (Number.isInteger(num) && num > 0) {
+      trackEvent('queue_pr_jump');
       onNavigate({ name: 'pr', num });
     }
+  };
+
+  const openResult = (route: RouteState) => {
+    if (!queueLoading) search.select(keyword, route.name === 'author' ? 'author' : 'pr');
+    onNavigate(route);
   };
 
   const handlePageChange = (nextPage: number) => {
@@ -765,6 +775,7 @@ export function QueueRadarView({
               <input
                 value={keyword}
                 onChange={(e) => {
+                  search.input(e.target.value);
                   setKeyword(e.target.value);
                   setPage(1);
                 }}
@@ -779,6 +790,7 @@ export function QueueRadarView({
                 <button
                   type="button"
                   onClick={() => {
+                    search.input('');
                     setKeyword('');
                     setPage(1);
                   }}
@@ -836,7 +848,7 @@ export function QueueRadarView({
               return (
                 <div
                   key={item.prNumber}
-                  onClick={() => onNavigate({ name: 'pr', num: item.prNumber })}
+                  onClick={() => openResult({ name: 'pr', num: item.prNumber })}
                   className="px-4 sm:px-6 py-3.5 flex items-center gap-3 sm:gap-4 card-hover cursor-pointer"
                   style={{ borderBottom: '1px solid var(--line)' }}
                 >
@@ -845,7 +857,7 @@ export function QueueRadarView({
                   <SpaLink
                     to={{ name: 'pr', num: item.prNumber }}
                     locale={locale}
-                    onNavigate={onNavigate}
+                    onNavigate={openResult}
                     stopPropagation
                     className="flex-1 min-w-0"
                   >
@@ -860,7 +872,7 @@ export function QueueRadarView({
                   <SpaLink
                     to={{ name: 'pr', num: item.prNumber }}
                     locale={locale}
-                    onNavigate={onNavigate}
+                    onNavigate={openResult}
                     stopPropagation
                     className="hidden sm:block mono text-[12px] shrink-0"
                     style={{ color: 'var(--brand)' }}
@@ -871,7 +883,7 @@ export function QueueRadarView({
                   <SpaLink
                     to={{ name: 'author', handle: item.author }}
                     locale={locale}
-                    onNavigate={onNavigate}
+                    onNavigate={openResult}
                     stopPropagation
                     className="hidden md:block text-[12px] w-28 truncate text-left hover:underline cursor-pointer shrink-0"
                     style={{ color: 'var(--muted)' }}

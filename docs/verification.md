@@ -20,7 +20,25 @@
 
 ## 使用情况指标
 
-第一方 `/api/event` 仅接收白名单事件名称。首次跟踪记 `watch_first`。同一浏览器在七天内跨自然日回访记一次 `watch_return_7d`。从变化卡复制本机核对命令或打开需要处理的 PR 记 `watch_change_action`，满足跨日和七天条件时另记一次 `watch_action_7d`。`watch_change_seen` 是面板进入视口的次数。以上均为行为信号。每日汇总不能直接给出精确的分群留存率。清理站点存储、设备切换和禁用统计都会影响计数。
+`POST /api/event` 在同源页面上接收动作名称和有限的枚举值。浏览器不上传搜索原文、剪贴板内容、装机单、文件名或访客标识。关闭页面统计后不发出网页动作。发送失败时，只有 `sendBeacon` 明确未入队或抛出异常才尝试一次 `fetch`。接口的 204 表示请求已处理，不保证每个动作都被记录。
+
+| 使用场景 | 统计方式 |
+| --- | --- |
+| 首页快捷入口、软件组合、在审 PR 和待收录软件 | 页面可见且区域进入视口至少 25% 时记一次 `discovery_view`，点击时按区域和去向记 `discovery_click`。流量小或同一次浏览多次点击时不推算用户点击率。 |
+| 全局搜索、软件库和队列 | 主动输入至少 2 个字符后，每次查询记录有结果、确认无结果和首次选择。同一查询的重试、翻页、切换语言或打开分享链接不增加搜索数。按 PR 号直达单列。 |
+| 待收录与已收录软件 | 比较查询命令复制、安装命令复制和版本切换。不要把未收录软件算作可安装的对象。 |
+| 关注与复访 | 首次关注会同时记录 `watch_first` 和对应的新增关注，不能相加。更换目标、取消关注单列。七天内跨日回访或操作在本机去重。清理存储和更换设备会影响结果。 |
+| 装机单 | 区分载入预设、复制单行命令、复制配置和下载文件。旧版未标记操作的导出单列。 |
+| 外部徽章 | 仅按来源类别、徽章类型、已核实的公开 PR 号或软件标识归类，未匹配项归为 `other`。不发送到 GA4。代理和 CDN 会影响源站请求数，无法据此统计独立用户或挂载仓库。 |
+
+### 读取汇总
+
+使用独立的 `PULSE_USAGE_KEY` 作为只读密钥。若未配置，则尝试已有的 `SYNC_ADMIN_KEY`。两个密钥都没有时不开放查询。凭证只通过 `Authorization: Bearer` 传递，不放在链接或前端变量里。
+
+- `pnpm usage:report 7` 读取正式站最近七个北京时间自然日，包含今天。可查 1 至 30 天。`pnpm usage:report --file report.json` 支持本地读取接口导出的 JSON。
+- `GET /api/admin/usage?days=7` 返回每日的 `ui` 和 `badges` 聚合计数。默认 `scope=instance` 只覆盖当前进程启动以来的动作，重启会清空。不要拿多个实例的局部数据估算全站。单日计数项达到 512 时，新徽章目标归入 `other`。
+- 需要跨实例统计时，仅在生产服务端配置 `PULSE_USAGE_REST_URL` 与 `PULSE_USAGE_REST_TOKEN`，连接独立的 HTTPS Redis REST 服务。服务需支持 [事务端点](https://upstash.com/docs/redis/features/restapi)及 `HINCRBY`、`EXPIRE`、`HGETALL`。每个自然日一组计数，最后一次写入后 30 天自动过期。启用后 `scope=shared`，没有历史回填。读取失败返回 503，写入失败仅记错误标记，不重试计数，不阻塞网页或徽章。
+- 页面首次浏览优先于跨日回访和首屏动作。验证手动 `page_view` 没有重复后，按相同日期对照 GA4 的来源、`session_start` 与浏览事件。后台唤醒不补发浏览。独立计数没有用户标识，仅适合比较动作量和入口趋势。
 
 ## 预测评估
 
@@ -50,11 +68,19 @@
 - `/guides` 使用已审核的双语内容，软件版本从本次目录读取。若包暂时缺失，页面提供查询命令。真实目录测试会标出需要复审的 ID。
 - `/updates` 按本地合并日期分组。`/api/updates` 从已有 GitHub 样本筛选近 7 天最多 200 条合并及 6 个在审版本。`/updates.rss` 和 `/updates.atom` 只返回其中精确匹配的软件包和版本，最多 60 条。按软件 ID 和版本去重，条目日期是合并时间。该样本不覆盖全部 WinGet 发布。没有可用快照时返回 503。
 - `/api/packages/Git.Git/upstream` 只访问 `src/shared/upstream.ts` 中核实过安装清单的公开仓库。8 个映射均可独立核查来源。GitHub 查询超时 2 秒，正常缓存 15 分钟，失败后退避 1 分钟，最多沿用 24 小时历史结果并标注过期。未映射返回 404，无可用数据返回 503。版本无法可靠比较时显示待确认。
-- 正式域名使用单次手动 `page_view`。在 GA4 数据流的增强型衡量中关闭历史记录事件触发的页面更改。验证同一次路由更新不会重复计数，`/?view=following` 记为虚拟路径 `/following`。本机退出开关在页脚，预览域名和自动浏览器不加载统计。外部嵌入只产生 `pulse.badge.external_embed` 聚合指标，不需要 Measurement Protocol 密钥。代理和缓存会影响请求量。
+- 正式域名使用单次手动 `page_view`。在 GA4 数据流的增强型衡量中关闭历史记录事件触发的页面更改。验证同一次路由更新不会重复计数，`/?view=following` 记为虚拟路径 `/following`。本机退出开关在页脚，预览域名和自动浏览器不加载统计。外部嵌入保留 `pulse.badge.external_embed` 聚合指标，并单独归类到徽章统计，不需要 Measurement Protocol 密钥。代理和缓存会影响请求量。
 - 仅接受软件与 PR 分享链接上的 `ref=readme`、`ref=release`。在 GA4 以 `share_source` 对照到站、版本切换、命令复制和跟踪行为。该标签代表链接来源，无法证明实际引荐域名。首次带标签访问后的另一天且在七天内再次浏览，按本地存储窗口最多记录一次 `share_return_7d`。换机事件为 `migration_preview`、`migration_save`、`migration_export`、`migration_compare`，不携带文件名和清单内容。
+
+## 站点地图与抓取
+
+- 构建时生成 `dist/sitemap.xml`、`dist/sitemaps/core.xml` 和 `dist/robots.txt`。索引仅列出核心页与全量软件 XML。核心地图包含 4 个主页面、近期更新、指南列表、31 篇指南、5 个类别和 9 个装机预设，不依赖队列快照。只有确知编辑日期的入口写入 `lastmod`。维护内容时同步更新 `src/server/sitemap.ts` 中对应日期，未知则省略。
+- `/sitemaps/packages.xml` 从同一份目录一次生成软件链接，`/sitemap.txt` 包含同一集合及核心链接。旧 `packages-1.xml` 到 `packages-4.xml` 仍按软件 ID 的稳定哈希分组，避免新增条目导致后续所有编号偏移。软件 XML 和 TXT 均附带 `X-Pulse-Catalog`（软件路径序列的 SHA-256 前 16 位）、`X-Pulse-Packages` 与 ETag。该摘要只表示 URL 集合及顺序。接近 50,000 条时需要改用带快照版本的多文件索引。参见 [Google 地图限制](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap)。
+- 生产巡检比对 8 个文件的全部链接、目录摘要、跨片重复和缺失。首次检测到多个目录版本会用同一新查询参数再读一次整组，仍不一致才报告混版。不要只检查 URL 总数。
+- `robots.txt` 请求 GPTBot 停止训练抓取，继续允许 Googlebot、Bingbot、OAI-SearchBot 和 ChatGPT-User。按 [OpenAI 各爬虫的独立设置](https://developers.openai.com/api/docs/bots/)区分训练与搜索。观察生效后的 CDN 请求和函数用量。爬虫规则不能强制拦截不遵守规范的请求。
+- `/following` 临时重定向到 `/?view=following`，跟踪记录仍在浏览器本地。Google 实时测试通过与索引报告更新是两个独立结果，核对报告时保留数据截止日期。
 
 ## 生产巡检和增量提交
 
-- 主仓库的 `production.yml` 每小时第 17 分钟 运行，另支持手动运行。检查健康、目录相对微软源的延迟、PR 样本时间、搜索命中、SSR 软件详情、徽章、地图索引与轮换分片。目录差值超过 60 分钟或 PR 快照超过 20 分钟时失败。`partial` 和未超过阈值的 `stale` 保留为状态提示。过期时概览和订阅至多等待进行中的刷新 900 毫秒，仍未取得新数据时返回原快照。网页在 12 秒后为相同的过期时间戳追加一次重试。巡检仅对失败项在 60 秒后复查，仍失败才标记工作流失败。
+- 主仓库的 `production.yml` 每小时第 17 分钟运行，另支持手动运行。检查健康、目录相对微软源的延迟、PR 样本时间、搜索命中、SSR 软件详情、徽章、全部站点地图和兼容分片。目录差值超过 60 分钟或 PR 快照超过 20 分钟时失败。`partial` 和未超过阈值的 `stale` 保留为状态提示。过期时概览和订阅至多等待进行中的刷新 900 毫秒，仍未取得新数据时返回原快照。网页在 12 秒后为相同的过期时间戳追加一次重试。巡检仅对失败项在 60 秒后复查，仍失败才标记工作流失败。
 - `indexnow.yml` 每日 03:27 UTC 或手动在主仓库 main 运行。先读取已上线的 `/api/indexnow/manifest`。用 Actions 缓存恢复 `tmp/indexnow-baseline.json`，对比包 ID、目录版本、指南内容和预设内容。动态入口仅跟踪路径增删。清单缺失、不完整或时间回退会阻止提交。
 - `pnpm seo:indexnow` 默认只读。显式 `pnpm seo:indexnow --submit` 才会建立或更新本地基线。首次或缓存失效只建立基线。之后先核对公开验证文件，再将变化网址按每批最多 10,000 条提交到一个 IndexNow 端点。所有批次返回 HTTP 200 或 202 后才保存新基线。202 表示等待验证，实际抓取和收录以搜索引擎报告为准。

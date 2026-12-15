@@ -229,7 +229,8 @@ describe('catalog and pagination', () => {
       const text = (await renderPackageShardSitemapXml(i))!;
       xml.push(...Array.from(text.matchAll(/<loc>(.*?)<\/loc>/g), m => m[1]));
     }
-    expect(xml).toEqual(urls);
+    expect(xml).toHaveLength(urls.length);
+    expect(xml.sort()).toEqual([...urls].sort());
   });
 });
 

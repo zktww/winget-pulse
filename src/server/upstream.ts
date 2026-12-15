@@ -90,7 +90,7 @@ for (const path of ['/badge/compare/:raw', '/api/badge/compare/:raw'] as const) 
     const source = upstreamSource(c.req.param('raw').replace(/\.svg$/i, ''));
     c.header('Cache-Control', 'no-store');
     if (!source) return c.notFound();
-    trackBadgeImpression({ kind: 'compare', requestHeaders: c.req.raw.headers });
+    trackBadgeImpression({ kind: 'compare', target: source.id, requestHeaders: c.req.raw.headers });
     const result = await comparisonFor(source);
     const status = result?.comparison;
     const rightText = !result ? 'unavailable' : result.stale ? 'stale'

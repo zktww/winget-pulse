@@ -1,3 +1,6 @@
+import { BookOpen, Layers, Rss } from 'lucide-react';
+import { isShelfPreset } from '../../shared/discovery';
+import { DiscoveryShelf, useDiscovery } from '../components/DiscoveryShelf';
 import { publicationLabel, type Publication } from '../../shared/publication';
 import { PackageLibrary } from '../components/PackageLibrary';
 import type { PrWatches } from '../lib/useWatchedPrs';
@@ -107,8 +110,6 @@ function buildPulseSvgGeometry(series: DailyThroughputPoint[] | undefined): {
 const HOT_CHIPS: Array<{ label: string; route: RouteState; mono?: boolean }> = [
   { label: 'Obsidian', route: { name: 'package', id: 'Obsidian.Obsidian' } },
   { label: 'VS Code', route: { name: 'package', id: 'Microsoft.VisualStudioCode' } },
-  { label: 'PowerToys', route: { name: 'package', id: 'Microsoft.PowerToys' } },
-  { label: '7-Zip', route: { name: 'package', id: '7zip.7zip' } },
   { label: 'Git', route: { name: 'package', id: 'Git.Git' } },
   { label: '#482214', route: { name: 'pr', num: 482214 }, mono: true }
 ];
@@ -125,6 +126,8 @@ export function HomeView({
   onSelectPresetPack,
   onToast
 }: HomeViewProps) {
+  const discovery = useDiscovery('home_search');
+  const zh = locale === 'zh';
   const [activePulseIdx, setActivePulseIdx] = useState<number | null>(null);
   const pulseSeries = overview?.dailySeries ?? [];
   const pulseGeo = useMemo(() => buildPulseSvgGeometry(pulseSeries), [pulseSeries]);
@@ -180,7 +183,7 @@ export function HomeView({
     <div>
       {/* ============ HERO ============ */}
       <section className="hero-glow">
-        <div className="max-w-3xl mx-auto px-4 sm:px-5 pt-12 sm:pt-16 pb-9 sm:pb-11 text-center">
+        <div className="max-w-3xl mx-auto px-4 sm:px-5 pt-10 sm:pt-14 pb-6 sm:pb-8 text-center">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[12px] mb-5 sm:mb-6 tint-brand">
             <span
               className="w-1.5 h-1.5 rounded-full live"
@@ -232,7 +235,7 @@ export function HomeView({
           {/* Search Trigger Bar */}
           <button
             type="button"
-            onClick={() => onOpenPalette('')}
+            onClick={() => { discovery.click('search'); onOpenPalette(''); }}
             className="mt-7 sm:mt-8 w-full flex items-center gap-3 h-13 sm:h-14 px-4 sm:px-5 rounded-2xl text-left text-[14px] sm:text-[15px] cursor-pointer transition-shadow"
             style={{
               background: 'var(--s0)',
@@ -256,47 +259,63 @@ export function HomeView({
             </kbd>
           </button>
 
-          {/* Popular Quick Chips */}
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[12px]">
-            <SpaLink to={{ name: 'pack', ids: [] }} locale={locale} onNavigate={onNavigate}
-              className="rounded-full px-3 py-1 font-semibold tint-brand">
-              {locale === 'zh' ? '我的装机单' : 'My pack'} · {packCount}
-            </SpaLink>
-            <SpaLink to={{ name: 'updates' }} locale={locale} onNavigate={onNavigate}
-              className="rounded-full px-3 py-1 font-semibold tint-brand">
-              {locale === 'zh' ? '近期更新 · RSS' : 'Updates · RSS'}
-            </SpaLink>
-            <SpaLink to={{ name: 'guides' }} locale={locale} onNavigate={onNavigate}
-              className="rounded-full px-3 py-1 font-semibold tint-brand">
-              {locale === 'zh' ? '选包指南' : 'Package guides'}
-            </SpaLink>
-            {HOT_CHIPS.map((chip) => (
+          <nav ref={discovery.ref} aria-label={zh ? '快捷入口' : 'Quick links'} className="mt-4">
+            <div className="grid grid-cols-3 gap-2 sm:gap-3">
+              {([
+                { icon: BookOpen, destination: 'guide', route: { name: 'guides' },
+                  title: zh ? '选包指南' : 'Guides', hint: zh ? '对比版本与用途' : 'Compare your options' },
+                { icon: Rss, destination: 'updates', route: { name: 'updates' },
+                  title: zh ? '近期更新' : 'Updates', hint: zh ? '查看新版本与 RSS' : 'New releases and RSS' },
+                { icon: Layers, destination: 'pack', route: { name: 'pack', ids: [] as string[] },
+                  title: zh ? '我的装机单' : 'My pack', hint: zh ? `已选 ${packCount} 款软件` : `${packCount} selected` }
+              ] as const).map(({ icon: Icon, destination, route, title, hint }) =>
+                <SpaLink key={destination} to={route} locale={locale} onNavigate={onNavigate}
+                  onBeforeNavigate={() => discovery.click(destination)}
+                  className="flex flex-col sm:flex-row gap-1.5 sm:gap-3 justify-center items-center rounded-2xl p-2.5 sm:py-3 card-hover border border-[var(--line)] bg-[var(--s0)]">
+                  <span className="tint-brand p-2 rounded-xl"><Icon size={18} aria-hidden /></span>
+                  <span className="sm:text-left">
+                    <b className="block text-[13px] sm:text-sm font-semibold">
+                      {title}{destination === 'pack' && packCount > 0 && <span className="sm:hidden num"> · {packCount}</span>}
+                    </b>
+                    <span className="hidden sm:block text-xs mt-0.5 text-[var(--muted)]">{hint}</span>
+                  </span>
+                </SpaLink>)}
+            </div>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 text-xs">
+              {HOT_CHIPS.map((chip) => (
+                <SpaLink
+                  key={chip.label}
+                  to={chip.route}
+                  onBeforeNavigate={chip.route.name === 'package' ? () => discovery.click('package') : undefined}
+                  locale={locale}
+                  onNavigate={onNavigate}
+                  className={`px-2.5 py-1 rounded-full card-hover cursor-pointer ${chip.mono ? 'mono' : ''}`}
+                  style={{ background: 'var(--s1)' }}
+                >
+                  {chip.label}
+                </SpaLink>
+              ))}
               <SpaLink
-                key={chip.label}
-                to={chip.route}
+                to={{ name: 'packages' }}
+                onBeforeNavigate={() => discovery.click('search')}
                 locale={locale}
                 onNavigate={onNavigate}
-                className={`px-2.5 py-1 rounded-full card-hover cursor-pointer ${chip.mono ? 'mono' : ''}`}
-                style={{ background: 'var(--s1)' }}
+                className="px-2.5 py-1 rounded-full card-hover cursor-pointer font-medium"
+                style={{ color: 'var(--brand)', background: 'var(--s1)' }}
               >
-                {chip.label}
+                {locale === 'zh' ? '全部软件库 →' : 'All Apps →'}
               </SpaLink>
-            ))}
-            <SpaLink
-              to={{ name: 'packages' }}
-              locale={locale}
-              onNavigate={onNavigate}
-              className="px-2.5 py-1 rounded-full card-hover cursor-pointer font-medium"
-              style={{ color: 'var(--brand)', background: 'var(--s1)' }}
-            >
-              {locale === 'zh' ? '全部软件库 →' : 'All Apps →'}
-            </SpaLink>
-          </div>
+            </div>
+          </nav>
         </div>
       </section>
 
       <PackageLibrary watches={watches} refreshKey={trackingRefresh} locale={locale}
         onNavigate={onNavigate} catalogUpdatedAt={overview?.cdnMeta.lastModified} />
+
+      <div className="max-w-6xl mx-auto px-4 sm:px-5 mb-5">
+        <DiscoveryShelf placement="home" locale={locale} onNavigate={onNavigate} />
+      </div>
 
       {overview && (
       <section className="max-w-6xl mx-auto px-4 sm:px-5">
@@ -727,11 +746,11 @@ export function HomeView({
           </div>
         </div>
 
-        {/* Column 3: Popular Install Packs */}
+        {/* Column 3: More Install Packs */}
         <div className="min-w-0">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[14px] font-semibold">
-              {locale === 'zh' ? '热门装机单' : 'Popular Setup Packs'}
+              {locale === 'zh' ? '更多装机单' : 'More setup packs'}
             </h2>
             <SpaLink
               to={{ name: 'pack', ids: [] }}
@@ -747,7 +766,7 @@ export function HomeView({
           </div>
 
           <div className="space-y-2.5">
-            {PRESET_PACKS.filter((p) => p.featured)
+            {PRESET_PACKS.filter(p => !isShelfPreset(p.key))
               .slice(0, 4)
               .map((preset) => (
                 <SpaLink

@@ -49,6 +49,7 @@ WinGet Pulse connects the WinGet catalog with [winget-pkgs reviews](https://gith
 - **Pick the right package.** Try `python 3.12`, `node lts` or `firefox esr`. Search and the catalog prioritize exact IDs, requested branches and languages. Copy a pinned command or keep searching as you build a pack.
 - **Follow a release.** Compare the catalog with a PR target. Follow package updates or a particular submission. Following shows changed targets, blocked submissions and commands for checking local availability. Mark changes as read when ready.
 - **Move to a new PC.** Open PC migration under Setup Pack and load the JSON from `winget export -o apps.json --include-versions`. Keep a version, follow latest or skip each item. Transfer the restore JSON, run `winget import -i winget-restore.json` and compare a new export for missing or different versions. Pins apply to the migration JSON. Regular packs follow latest.
+- **Find a starting point.** Compare software in the guides, browse recent updates, or preview essential, developer, creative and local AI packs. Previewing a pack leaves your saved list intact.
 - 📡 **Queue and release status** — Track new packages and updates separately, with measured recent merge times and rank provenance. New-package PRs show the 25th, 50th and 75th percentiles of remaining time for comparable merges over the last 30 days, plus 7- and 30-day rank charts. Backtests report observed coverage and median absolute error. Queue pace informs the estimate only after measured improvement.
 - 🛠️ **Actionable Bottleneck Diagnostics** — Translates raw GitHub labels (`Error-Hash-Mismatch`, `Validation-404-Error`, `Needs-CLA`, `Validation-Completed`) into plain-language guidance (`✅ No action needed` vs. copy-paste `komac` / `winget validate` fix commands).
 - 📦 **Shareable `.winget` DSC & Script Packs** — Combine apps into declarative **WinGet Configuration (`.winget`)**, PowerShell (`.ps1`), or CMD (`.bat`) scripts, or share stateless pack URLs (`/pack?ids=...`).
@@ -77,7 +78,7 @@ WinGet Pulse connects the WinGet catalog with [winget-pkgs reviews](https://gith
 Package authors can drop a live status badge into their README while a `microsoft/winget-pkgs` PR is queued. It displays your live FIFO rank during moderation and automatically flips to green **`published`** once synced to Microsoft CDN:
 
 ```markdown
-[![WinGet](https://winget.zktww.cn/badge/pr/482214.svg)](https://winget.zktww.cn/pr/482214)
+[![WinGet](https://winget.zktww.cn/badge/pr/482214.svg)](https://winget.zktww.cn/pr/482214?ref=readme)
 ```
 
 | Pipeline State | Badge Appearance |
@@ -140,7 +141,7 @@ flowchart LR
 | `GET /api/author/:handle` | `JSON` | Contributor's open in-flight PRs and recently merged PR history |
 | `GET /badge/pr/:num.svg` | `SVG` | PR status badge with aggregate external embed counts |
 | `GET /og/pr/:num.svg` | `SVG` | `1200×630` vector social card for PR progress |
-| `GET /sitemap.xml` | `XML` | Dynamic XML sitemap covering core views, active PRs & all published catalog packages |
+| `GET /sitemap.xml` | `XML` | Static index for 51 stable entry points and a single catalog snapshot |
 
 ---
 
@@ -192,6 +193,8 @@ pnpm run build     # Refresh catalog -> TypeScript check -> Vite production bund
 | :--- | :---: | :--- |
 | `GITHUB_TOKEN` | Recommended | Standard read-only GitHub PAT (no special scopes needed). Raises API quota from 60 to 5,000 req/hr and unlocks single-query GraphQL 7-day telemetry. |
 | `ETA_HISTORY_TOKEN` | Optional | Read-only access to the GitHub Actions artifacts for `zktww/winget-pulse`. Falls back to `GITHUB_TOKEN`. [Daily observations and backtesting](docs/verification.md#预测评估). |
+| `PULSE_USAGE_KEY` | Optional | Read-only bearer key for `pnpm usage:report 7`. Defaults to the sync key if configured. |
+| `PULSE_USAGE_REST_URL` and `PULSE_USAGE_REST_TOKEN` | Optional | Shared daily counters via Redis REST. Without these, counts cover one running instance only. See [verification](docs/verification.md). |
 | `SYNC_ADMIN_KEY` | Optional | Shared secret protecting `POST /api/sync` (`x-sync-key` or `Bearer` token). |
 | `WINGET_REPO` | Optional | Defaults to `microsoft/winget-pkgs`. |
 
@@ -215,7 +218,7 @@ winget-pulse/
 │   │   ├── classifier.ts        # PR title/path parser, label state machine & range ETA model
 │   │   ├── manifest-fetcher.ts  # Lazy raw YAML manifest parser with Runtime Cache
 │   │   ├── svg-cards.ts         # Dynamic SVG badge & 1200x630 share card renderer
-│   │   └── seo.ts               # Dynamic SSR HTML <title>/<meta>/JSON-LD & sitemap.xml
+│   │   └── seo.ts               # Dynamic SSR HTML <title>/<meta>/JSON-LD
 │   └── client/
 │       ├── App.tsx              # App shell, sticky header, H5 tab bar & global state
 │       ├── index.css            # Brand color tokens, surface hierarchy & signature pulse CSS

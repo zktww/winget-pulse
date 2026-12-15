@@ -1,3 +1,4 @@
+import { buildSitemapSnapshot, LEGACY_BUCKETS } from './sitemap.js';
 import { inNewPackageReview, newPackageEta, type EtaArchive } from '../shared/newPackageEta.js';
 import { getEtaArchive } from './queue/eta-archive.js';
 import { guidesForPackage } from '../shared/guides.js';
@@ -784,22 +785,23 @@ export async function getCatalogBatch(ids: string[]) {
   return { items: results, catalogUpdatedAt: cat.lastModified };
 }
 
-export async function getSitemapShardMeta(shardSize = 5000): Promise<{
-  totalPackages: number;
-  shardCount: number;
-  prNumbers: number[];
-  syncedAt: string;
-}> {
+export async function getSitemapShardMeta() {
   const cat = await ensureCatalogReady();
-  const prNumbers = prSnapshotState
-    ? prSnapshotState.inflightPrs.slice(0, 200).map((p) => p.prNumber)
-    : [];
-  return {
-    totalPackages: cat.totalPackages,
-    shardCount: Math.max(1, Math.ceil(cat.totalPackages / shardSize)),
-    prNumbers,
-    syncedAt: new Date(cat.lastModified).toISOString()
-  };
+  return { totalPackages: cat.totalPackages, shardCount: LEGACY_BUCKETS };
+}
+
+// Scope each rendered URL set to its own immutable catalog, including during
+// a background swap. A retired SQLite handle and its XML can be collected together.
+const sitemapCache = new WeakMap<CatalogState, ReturnType<typeof buildSitemapSnapshot>>();
+export async function getSitemapSnapshot() {
+  const cat = await ensureCatalogReady();
+  const previous = sitemapCache.get(cat);
+  if (previous) return previous;
+  const rows = cat.db.prepare('SELECT id FROM packages ORDER BY id').all() as Array<{ id: string }>;
+  if (rows.length !== cat.totalPackages) throw new Error('Incomplete sitemap catalog');
+  const snapshot = buildSitemapSnapshot(rows.map(row => row.id));
+  sitemapCache.set(cat, snapshot);
+  return snapshot;
 }
 
 export async function getIndexNowCatalog() {
@@ -811,20 +813,6 @@ export async function getIndexNowCatalog() {
     catalogLastModified: new Date(cat.lastModified).toISOString(),
     totalPackages: rows.length,
     packages: Object.fromEntries(rows.map(row => [row.id, row.latest_version]))
-  };
-}
-
-export async function getSitemapPackageSlice(
-  offset: number,
-  limit = 5000
-): Promise<{ ids: string[]; syncedAt: string }> {
-  const cat = await ensureCatalogReady();
-  const rows = cat.db
-    .prepare(`SELECT id FROM packages ORDER BY id ASC LIMIT ? OFFSET ?`)
-    .all(Math.min(cat.totalPackages, Math.max(1, limit)), Math.max(0, offset)) as Array<{ id: string }>;
-  return {
-    ids: rows.map((r) => r.id),
-    syncedAt: new Date(cat.lastModified).toISOString()
   };
 }
 

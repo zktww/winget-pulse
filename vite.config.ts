@@ -1,23 +1,25 @@
 import fs from 'node:fs';
+import { renderCoreSitemapXml, renderSitemapIndexXml, renderRobotsTxt } from './src/server/sitemap';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), {
-    name: 'runtime-sitemaps',
+    name: 'catalog-sitemaps',
     apply: 'build',
     writeBundle({ dir }) {
       if (!dir) return;
       for (const file of ['sitemap.xml', 'sitemap.txt', 'sitemaps']) {
         fs.rmSync(`${dir}/${file}`, { recursive: true, force: true });
       }
+      fs.mkdirSync(`${dir}/sitemaps`, { recursive: true });
+      fs.writeFileSync(`${dir}/robots.txt`, renderRobotsTxt());
+      fs.writeFileSync(`${dir}/sitemap.xml`, renderSitemapIndexXml());
+      fs.writeFileSync(`${dir}/sitemaps/core.xml`, renderCoreSitemapXml());
     }
   }],
   build: {
-    // Older checkouts can still contain ignored build-time sitemaps in public/.
-    // Make sure static files never shadow the live API rewrites.
-
     rollupOptions: {
       output: {
         entryFileNames: 'assets/app.[hash].js',

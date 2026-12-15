@@ -1,9 +1,10 @@
+import { picks, suggestTopic } from '../shared/discovery.js';
 import { referenceText } from '../shared/newPackageEta.js';
 import {
   CATALOG_CATEGORIES, CATALOG_PAGE_SIZE, catalogCategory, catalogHeading,
   catalogPageNumbers, catalogPath, catalogTitle
 } from '../shared/catalog.js';
-import { guideFor, guidePaths, guides, guidesForPackage } from '../shared/guides.js';
+import { guideFor, guides, guidesForPackage } from '../shared/guides.js';
 import { releaseFocus, releaseLabel, selectRelease } from '../shared/release.js';
 import { installCommand, queryVersionsCommand } from '../shared/wingetCommand.js';
 import { publicationLabel } from '../shared/publication.js';
@@ -23,7 +24,7 @@ import {
   getRecentUpdates,
   getPrDiagnosis,
   getRelatedPackagesFast,
-  getSitemapPackageSlice,
+  getSitemapSnapshot,
   getSitemapShardMeta,
   resolveBundledDataDir
 } from './store.js';
@@ -37,7 +38,7 @@ import {
 } from '../shared/analyticsPrivacy.js';
 
 const SITE_ORIGIN = (process.env.SITE_ORIGIN || 'https://winget.zktww.cn').replace(/\/+$/, '');
-const SITEMAP_SHARD_SIZE = 5000;
+
 
 const LOGO_UPPER_PATH =
   'M 6.5 160.5 L 10.8 86 C 12.4 59, 31.5 41, 56 41 L 137.5 41 C 149.5 48.5, 151.5 66, 136.5 75.5 C 119 85, 76 84.5, 48.5 93.5 C 23.5 101.8, 11.2 125.5, 6.5 160.5 Z';
@@ -45,6 +46,21 @@ const LOGO_LOWER_PATH =
   'M 6.4 162.8 C 20.5 137.5, 48.5 126.5, 90 120.8 C 134 114.6, 166.5 103, 177.8 82.5 C 180.5 76.5, 179.8 67, 175.8 59.5 L 185.5 85.5 L 179.6 161.5 C 177.5 188, 156.5 207, 130.5 207 L 38.5 207 C 18.5 207, 5.2 192.5, 5.8 173 Z';
 const LOGO_FIN_PATH =
   'M 137.5 41 L 206.5 13.2 C 213.8 10.3, 217.6 14.8, 214.2 22 L 185.5 85.5 C 179.2 64.5, 162.5 48.5, 137.5 41 Z';
+
+function relatedTools(id: string, isEn: boolean) {
+  const item = picks.find(p => p.key === suggestTopic(id));
+  if (!item || findPresetPackByKey(item.key)?.ids.some(pkg => pkg.toLowerCase() === id.toLowerCase())) return '';
+  const lang = isEn ? '?lang=en' : '';
+  return `<section class="rounded-2xl p-4 bg-[var(--s1)]">
+    <h2 class="font-semibold">${isEn ? 'Explore other apps' : '也可以看看'}</h2>
+    <nav class="flex flex-wrap gap-3 mt-3 text-sm text-[var(--brand)]">
+      ${item.apps.map(([app, name]) => `<a href="/p/${encodeURIComponent(app)}${lang}">${escHtml(name)}</a>`).join('')}
+      <a href="/guides/${item.guide[0]}${lang}">${escHtml(item.guide[isEn ? 2 : 1])}</a>
+      <a href="/pack?preset=${item.key}${isEn ? '&amp;lang=en' : ''}">${isEn ? 'Preview pack' : '预览装机单'} · ${item[isEn ? 'en' : 'zh']}</a>
+      <a href="/packages${lang}">${isEn ? 'Search catalog' : '搜索软件库'}</a>
+    </nav>
+  </section>`;
+}
 
 function renderIsomorphicShell(opts: {
   activeNav: 'home' | 'packages' | 'queue' | 'pack';
@@ -360,6 +376,8 @@ export async function renderSeoHtml(
           </div>
           <nav class="mt-4 flex flex-wrap items-center justify-center gap-2 text-[12px]">
             <a href="/packages${langSuffix}" class="px-2.5 py-1 rounded-full font-medium" style="color:var(--brand);background:var(--s1)">${isEn ? 'All Apps →' : '全部软件库 →'}</a>
+            <a href="/guides${langSuffix}" class="px-2.5 py-1 rounded-full font-semibold tint-brand">${isEn ? 'Package guides' : '选包指南'}</a>
+            <a href="/updates${langSuffix}" class="px-2.5 py-1 rounded-full font-semibold tint-brand">${isEn ? 'Updates · RSS' : '近期更新 · RSS'}</a>
             ${catalogCategoryLinks(isEn ? 'en' : 'zh')}
             <a href="/queue${langSuffix}" class="px-2.5 py-1 rounded-full" style="background:var(--s1)">${isEn ? 'Queue Radar' : 'PR 队列雷达'}</a>
             <a href="/pack${langSuffix}" class="px-2.5 py-1 rounded-full" style="background:var(--s1)">${isEn ? 'Setup Pack' : '批量装机清单'}</a>
@@ -509,6 +527,8 @@ export async function renderSeoHtml(
         <h1 class="text-[26px] sm:text-[30px] font-bold mono">${escHtml(inflightPr.packageId)}</h1>
         <p class="text-[14px]" style="color:var(--muted)">${escHtml(description)}</p>
         <p><a href="/pr/${inflightPr.prNumber}${langSuffix}" class="font-semibold" style="color:var(--brand)">${isEn ? `Inspect PR #${inflightPr.prNumber} Queue Progress →` : `查看 PR #${inflightPr.prNumber} 实时审核排队进度 →`}</a></p>
+        ${inflightPr.lane === 'newpkg' && inflightPr.stage !== 'blocked' && inflightPr.publication !== 'closed'
+          ? relatedTools(inflightPr.packageId, isEn) : ''}
       </div>`;
     } else {
       status = 404;
@@ -624,7 +644,8 @@ export async function renderSeoHtml(
               ${reference?.date ? `<p class="text-[13px] mt-2">${escHtml(reference.date)} ${isEn ? 'UTC' : '北京时间'} · ${isEn ? 'Confidence' : '可信度'} ${reference.confidence} · ${diagOrTimeout.newPackageEta!.samples}/${diagOrTimeout.newPackageEta!.totalSamples} ${isEn ? 'comparable merges' : '个可比样本'}</p>` : ''}
             </div>
           </div>
-          <div class="h-28 w-full rounded-3xl skeleton"></div>
+          ${hasValidPrPkg && pr.lane === 'newpkg' && !pr.publishedVersion && !diagOrTimeout.package?.latestVersion &&
+            !pr.mergedAt && !pr.publication && pr.stage !== 'blocked' ? relatedTools(pr.packageId, isEn) : ''}
         </div>`;
       }
     }
@@ -1274,7 +1295,7 @@ export function renderOpenApiJson(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'WinGet Pulse Public API',
-      version: '3.3.0',
+      version: '3.4.0',
       description:
         'Public read-only API for searching 16,600+ official Windows Package Manager (winget) packages and querying live microsoft/winget-pkgs Pull Request FIFO queue ranks & merge ETAs.'
     },
@@ -1470,119 +1491,12 @@ export function renderApiCatalogJson(): Record<string, unknown> {
   };
 }
 
-// A catalog sync time says when the snapshot was taken. It cannot tell us
-// which package pages changed, so omit lastmod until per-URL dates exist.
-function discoveryPaths() {
-  return ['/updates', ...guidePaths(), ...CATALOG_CATEGORIES.map(c => catalogPath(c.id))];
+export { coreSitemapPaths, renderCoreSitemapXml, renderSitemapIndexXml, renderRobotsTxt } from './sitemap.js';
+
+export async function renderSitemapText() {
+  return (await getSitemapSnapshot()).render('sitemap.txt')!;
 }
 
-export function coreSitemapPaths() {
-  return ['/', '/queue', '/packages', '/pack', ...discoveryPaths(),
-    ...PRESET_PACKS.map(pack => `/pack?preset=${encodeURIComponent(pack.key)}`)
-  ];
-}
-
-export async function renderSitemapText(): Promise<string> {
-  const { ids } = await getSitemapPackageSlice(0, Number.MAX_SAFE_INTEGER);
-  return [...coreSitemapPaths(), ...ids.map(id => `/p/${encodeURIComponent(id)}`)]
-    .map(route => SITE_ORIGIN + route).join('\n') + '\n';
-}
-
-export async function renderSitemapIndexXml(): Promise<string> {
-  const { shardCount } = await getSitemapShardMeta(SITEMAP_SHARD_SIZE);
-
-  const entries = [
-    `  <sitemap><loc>${SITE_ORIGIN}/sitemaps/core.xml</loc></sitemap>`
-  ];
-  for (let i = 1; i <= shardCount; i++) {
-    entries.push(
-      `  <sitemap><loc>${SITE_ORIGIN}/sitemaps/packages-${i}.xml</loc></sitemap>`
-    );
-  }
-
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.join('\n')}\n</sitemapindex>`;
-}
-
-export async function renderCoreSitemapXml(): Promise<string> {
-  const { prNumbers } = await getSitemapShardMeta(SITEMAP_SHARD_SIZE);
-
-  const urls: string[] = [
-    `  <url><loc>${SITE_ORIGIN}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
-    `  <url><loc>${SITE_ORIGIN}/queue</loc><changefreq>hourly</changefreq><priority>0.9</priority></url>`,
-    `  <url><loc>${SITE_ORIGIN}/packages</loc><changefreq>daily</changefreq><priority>0.9</priority></url>`,
-    `  <url><loc>${SITE_ORIGIN}/pack</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>`
-  ];
-
-  for (const route of discoveryPaths()) {
-    urls.push(`  <url><loc>${escHtml(SITE_ORIGIN + route)}</loc></url>`);
-  }
-
-  for (const preset of PRESET_PACKS) {
-    urls.push(
-      `  <url><loc>${SITE_ORIGIN}/pack?preset=${escHtml(encodeURIComponent(preset.key))}</loc><changefreq>weekly</changefreq><priority>0.75</priority></url>`
-    );
-  }
-
-  for (const num of prNumbers) {
-    urls.push(
-      `  <url><loc>${SITE_ORIGIN}/pr/${num}</loc><changefreq>hourly</changefreq><priority>0.7</priority></url>`
-    );
-  }
-
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
-}
-
-export async function renderPackageShardSitemapXml(shardIndex: number): Promise<string | null> {
-  const { shardCount } = await getSitemapShardMeta(SITEMAP_SHARD_SIZE);
-  if (!Number.isInteger(shardIndex) || shardIndex < 1 || shardIndex > shardCount) {
-    return null;
-  }
-  const offset = (shardIndex - 1) * SITEMAP_SHARD_SIZE;
-  const { ids } = await getSitemapPackageSlice(offset, SITEMAP_SHARD_SIZE);
-
-  const urls = ids.map(
-    (id) =>
-      `  <url><loc>${SITE_ORIGIN}/p/${escHtml(encodeURIComponent(id))}</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>`
-  );
-
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
-}
-
-export function renderRobotsTxt(): string {
-  return [
-    'User-agent: *',
-    'Allow: /',
-    '',
-    '# Search Engine & AI Discovery Crawlers Explicitly Permitted',
-    'User-agent: Googlebot',
-    'Allow: /',
-    '',
-    'User-agent: Bingbot',
-    'Allow: /',
-    '',
-    'User-agent: GPTBot',
-    'Allow: /',
-    '',
-    'User-agent: OAI-SearchBot',
-    'Allow: /',
-    '',
-    'User-agent: ChatGPT-User',
-    'Allow: /',
-    '',
-    'User-agent: ClaudeBot',
-    'Allow: /',
-    '',
-    'User-agent: PerplexityBot',
-    'Allow: /',
-    '',
-    'User-agent: Google-Extended',
-    'Allow: /',
-    '',
-    'User-agent: Applebot-Extended',
-    'Allow: /',
-    '',
-    `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
-    `Sitemap: ${SITE_ORIGIN}/sitemap.txt`,
-    ''
-  ].join('\n');
+export async function renderPackageShardSitemapXml(shardIndex: number) {
+  return (await getSitemapSnapshot()).render(`packages-${shardIndex}.xml`);
 }

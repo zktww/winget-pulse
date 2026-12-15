@@ -32,7 +32,8 @@ function browser({ origin = production, webdriver = false, disabled = false, blo
   const events = (name: string) => calls()
     .filter(([method, event]) => method === 'event' && event === name)
     .map(([, , payload]) => payload as Record<string, unknown>);
-  return { appendChild, fetcher, sendBeacon, calls, events, settings, location };
+  const beacons = () => Promise.all(sendBeacon.mock.calls.map(async ([, body]) => JSON.parse(await body.text())));
+  return { appendChild, fetcher, sendBeacon, calls, events, settings, location, beacons };
 }
 
 beforeEach(() => {
@@ -122,6 +123,57 @@ describe('browser analytics', () => {
     }));
   });
 
+  it.each(['full', 'throws'])('retries a rejected beacon once via keepalive when sendBeacon %s', async mode => {
+    const { fetcher, sendBeacon } = browser();
+    sendBeacon.mockImplementationOnce(() => {
+      if (mode === 'throws') throw new Error('Beacon unavailable');
+      return false;
+    });
+    const { trackEvent } = await import('./analytics');
+    trackEvent('discovery_click', { placement: 'pr', destination: 'guide', q: 'private' });
+    trackEvent('discovery_view', { placement: 'home' });
+    expect(sendBeacon).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledWith('/api/event', {
+      method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event: 'discovery_click', placement: 'pr', destination: 'guide' })
+    });
+  });
+
+  it('starts GA with the route before share returns or child effects, even with SSR initialization', async () => {
+    const { settings, beacons, appendChild } = browser();
+    const gtag = vi.fn();
+    window.gtag = gtag;
+    window.__WP_GA_ID__ = measurementId;
+    vi.spyOn(document, 'querySelector').mockReturnValue({} as Element);
+    settings.set('wp-share-visit:v1', 'readme|' + (Date.now() - 86_400_000));
+    const { trackEvent, trackPageView } = await import('./analytics');
+    trackEvent('discovery_view', { placement: 'home_search' });
+    expect(await beacons()).toEqual([{ event: 'discovery_view', placement: 'home_search' }]);
+    expect(gtag).not.toHaveBeenCalled();
+    await Promise.all([trackPageView('/'), trackPageView('/')]);
+    const events = gtag.mock.calls.filter(([method]) => method === 'event');
+    expect(events.map(([, name]) => name)).toEqual(['page_view', 'share_return_7d', 'discovery_view']);
+    expect(events[1][2]).toEqual({ share_source: 'readme' });
+    expect(gtag.mock.calls.some(([method]) => method === 'config')).toBe(false);
+    expect(appendChild).not.toHaveBeenCalled();
+    expect((await beacons())[1]).toEqual({ event: 'share_return_7d' });
+  });
+
+  it('keeps first-party return and discovery counts independent of GA availability', async () => {
+    const { fetcher, settings, beacons } = browser();
+    fetcher.mockResolvedValue(Response.json({ gaMeasurementId: null }));
+    settings.set('wp-share-visit:v1', 'release|' + (Date.now() - 86_400_000));
+    const { trackEvent, trackPageView } = await import('./analytics');
+    await trackPageView('/');
+    await trackPageView('/guides');
+    trackEvent('discovery_click', { placement: 'home_search', destination: 'updates', title: 'private' });
+    expect(await beacons()).toEqual([
+      { event: 'share_return_7d' }, { event: 'discovery_click', placement: 'home_search', destination: 'updates' }
+    ]);
+    expect(window.dataLayer).toBeUndefined();
+  });
+
   it.each([
     { origin: 'http://localhost:5173' }, { origin: 'http://127.0.0.1' },
     { origin: 'https://winget-pulse-preview.vercel.app' },
@@ -182,6 +234,59 @@ describe('browser analytics', () => {
     // A subsequent click must not add a beacon to the one already sent before opt-out.
     trackEvent('copy_readme_snippet');
     expect(sendBeacon).toHaveBeenCalledOnce();
+  });
+});
+
+describe('search funnel', () => {
+  it.each(['catalog', 'queue', 'global'] as const)('records the result and selection once per %s search', async source => {
+    const { events, beacons, calls } = browser();
+    const { createSearchTracker, trackPageView } = await import('./analytics');
+    await trackPageView('/packages?q=private');
+    const search = createSearchTracker(source);
+    search.restore('linked');
+    search.result('linked', 8);
+    search.select('linked', 'pkg');
+    search.input('p');
+    search.result('p', 2);
+    search.input('private');
+    search.result('prior', 6);
+    search.result('private', 0, true);
+    expect(await beacons()).toEqual([]);
+    search.result('private', 4);
+    search.input(' PRIVATE ');
+    search.result('PRIVATE', 10);
+    search.restore('private');
+    search.result('private', 10);
+    search.select('prior', 'pkg');
+    search.select('private', 'pr');
+    search.select('private', 'pr');
+    expect(events('search_query')).toEqual([{ source, result_count: 4, query_length: 7 }]);
+    expect(events('select_search_result')).toEqual([{ source, target_kind: 'pr' }]);
+    expect(await beacons()).toEqual([{ event: 'search_query', source }, { event: 'select_search_result', source }]);
+    expect(JSON.stringify(calls())).not.toMatch(/linked|prior|private/i);
+  });
+
+  it('counts confirmed misses separately and ignores stale results after clearing or navigating', async () => {
+    const { events, beacons } = browser();
+    const { createSearchTracker, trackPageView } = await import('./analytics');
+    await trackPageView('/queue');
+    const search = createSearchTracker('queue');
+    search.input('missing');
+    search.result('missing', 0);
+    search.result('missing', 0);
+    search.select('missing', 'pr');
+    search.input('');
+    search.result('missing', 2);
+    search.input('new');
+    search.restore('other');
+    search.result('new', 3);
+    search.input('missing');
+    search.result('missing', 1);
+    expect(await beacons()).toEqual([
+      { event: 'search_zero_result', source: 'queue' },
+      { event: 'search_query', source: 'queue' }
+    ]);
+    expect(events('select_search_result')).toEqual([]);
   });
 });
 

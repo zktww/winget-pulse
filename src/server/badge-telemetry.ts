@@ -1,4 +1,5 @@
 import { metric } from '@vercel/functions';
+import { recordUsage } from './usage.js';
 
 export type BadgeKind = 'pr' | 'pkg' | 'compare';
 
@@ -11,7 +12,7 @@ const OWN_HOST_RE =
   /(?:^|\.)(?:winget\.zktww\.cn|winget-pulse[^\s/]*\.vercel\.app|localhost|127\.0\.0\.1)$/i;
 
 const SEARCH_CRAWLER_RE =
-  /Googlebot|bingbot|Baiduspider|YandexBot|DuckDuckBot|Applebot|Bytespider|PetalBot|SemrushBot|AhrefsBot|MJ12bot/i;
+  /GPTBot|OAI-SearchBot|ChatGPT-User|Google-InspectionTool|ClaudeBot|PerplexityBot|Googlebot|bingbot|Baiduspider|YandexBot|DuckDuckBot|Applebot|Bytespider|PetalBot|SemrushBot|AhrefsBot|MJ12bot/i;
 
 /**
  * Classifies an incoming `/badge/*` HTTP request so we ONLY record genuine external
@@ -62,8 +63,9 @@ export function classifyBadgeEmbedRequest(headers: {
 }
 
 // A cached image request is not a visit. Keep this aggregate separate from web analytics.
-export function trackBadgeImpression({ kind, requestHeaders }: {
+export function trackBadgeImpression({ kind, target, requestHeaders }: {
   kind: BadgeKind;
+  target?: string;
   requestHeaders: Headers;
 }): void {
   const { shouldTrack, source } = classifyBadgeEmbedRequest({
@@ -72,6 +74,8 @@ export function trackBadgeImpression({ kind, requestHeaders }: {
     secFetchSite: requestHeaders.get('sec-fetch-site')
   });
   if (!shouldTrack) return;
+  // Only canonical IDs resolved by the catalog / upstream are passed in.
+  recordUsage({ kind, source, target: target ?? 'other' });
   try {
     metric('pulse.badge.external_embed', 1, { kind, source });
   } catch {

@@ -2,7 +2,8 @@ import { indexNowRoutes } from './indexnow.js';
 import { renderUpdatesFeed } from './updates.js';
 import { upstreamRoutes } from './upstream.js';
 import { releaseFocus } from '../shared/release.js';
-import { ALLOWED_UI_EVENTS } from '../shared/events.js';
+import { normalizeUiEvent } from '../shared/events.js';
+import { recordUsage, usageReport } from './usage.js';
 import { UpstreamUnavailable } from './github/client.js';
 import { packParams, readPackIds, PACK_LIMIT } from '../shared/packIds.js';
 import { generatePackScript } from '../shared/packParser.js';
@@ -14,6 +15,7 @@ import {
   getAuthorProfile,
   getOverviewData,
   getRecentUpdates,
+  getSitemapSnapshot,
   getPackageBadgeTarget,
   getPackageDetail,
   getCatalogBatch,
@@ -40,12 +42,10 @@ import {
   renderLlmsFullTxt,
   renderLlmsTxt,
   renderOpenApiJson,
-  renderPackageShardSitemapXml,
   renderRobotsTxt,
   renderRouteMarkdown,
   renderSeoHtml,
-  renderSitemapIndexXml,
-  renderSitemapText
+  renderSitemapIndexXml
 } from './seo.js';
 import { resolvePackageIcon } from './icon-service.js';
 
@@ -116,8 +116,7 @@ function safeMetric(name: string, value: number, attrs?: Record<string, string>)
   }
 }
 
-async function verifyAdminKey(provided: string | undefined): Promise<boolean> {
-  const expected = (process.env.SYNC_ADMIN_KEY ?? '').trim();
+async function verifyAdminKey(provided: string | undefined, expected = process.env.SYNC_ADMIN_KEY?.trim()): Promise<boolean> {
   if (!expected || !provided) return false;
   const encoder = new TextEncoder();
   const [hashA, hashB] = await Promise.all([
@@ -159,7 +158,7 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'winget-pulse',
-    version: '3.3.0',
+    version: '3.4.0',
     runtime: `node-${process.versions.node}`,
     timestamp: new Date().toISOString()
   });
@@ -206,17 +205,39 @@ for (const route of ['/api/updates', '/api/updates.atom', '/api/updates.rss', '/
   });
 }
 
-app.post('/api/event', async (c) => {
+app.post('/api/event', async c => {
+  // Only actions from the site itself. Never store the body or any free-text
+  // fields, even if an older client includes extra properties.
+  const site = c.req.header('sec-fetch-site');
+  const length = Number(c.req.header('content-length') ?? 0);
+  const origin = c.req.header('origin');
+  const crossSite = site ? site !== 'same-origin' : origin && origin !== new URL(c.req.url).origin;
+  if (crossSite || length > 1024 ||
+    !/^application\/json\b/i.test(c.req.header('content-type') ?? '')) return c.body(null, 204);
   try {
-    const body = (await c.req.json()) as { event?: string };
-    const ev = (body?.event ?? '').trim();
-    if (ALLOWED_UI_EVENTS.has(ev)) {
-      safeMetric('pulse.ui_event', 1, { event: ev });
+    const event = normalizeUiEvent(await c.req.json());
+    if (event) {
+      safeMetric('pulse.ui_event', 1, { ...event });
+      recordUsage(event);
     }
-  } catch {
-    // Ignore malformed client beacons
-  }
+  } catch { /* Ignore invalid beacons. */ }
   return c.body(null, 204);
+});
+
+app.get('/api/admin/usage', async c => {
+  c.header('Cache-Control', 'private, no-store');
+  c.header('CDN-Cache-Control', 'no-store');
+  c.header('X-Robots-Tag', 'noindex');
+  const token = c.req.header('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
+  const key = process.env.PULSE_USAGE_KEY?.trim() || process.env.SYNC_ADMIN_KEY?.trim();
+  if (!key || !await verifyAdminKey(token, key)) return c.json({ error: 'Unauthorized' }, 401);
+  const raw = c.req.query('days') ?? '7';
+  if (!/^(?:[1-9]|[12]\d|30)$/.test(raw)) return c.json({ error: 'Expected 1–30 days' }, 400);
+  try {
+    return c.json(await usageReport(Number(raw)));
+  } catch {
+    return c.json({ error: 'Usage data unavailable' }, 503);
+  }
 });
 
 app.get('/api/search', async (c) => {
@@ -434,7 +455,7 @@ async function handlePrBadge(
   });
   safeMetric('pulse.badge.pr.duration_ms', Math.round(performance.now() - startedAt));
   trackBadgeImpression({
-    kind: 'pr',
+    kind: 'pr', target: pr ? String(pr.prNumber) : undefined,
     requestHeaders: reqHeaders
   });
   return buildBadgeSvgResponse(renderPrBadgeSvg(pr, prNum, styleOpts), reqHeaders, isHealthy);
@@ -472,7 +493,7 @@ async function handlePackageBadge(
   safeMetric('pulse.badge.pkg', 1, { state, healthy: isHealthy ? 'true' : 'false' });
   safeMetric('pulse.badge.pkg.duration_ms', Math.round(performance.now() - startedAt));
   trackBadgeImpression({
-    kind: 'pkg',
+    kind: 'pkg', target: pkg?.id || inflightPr?.packageId,
     requestHeaders: reqHeaders
   });
   return buildBadgeSvgResponse(
@@ -642,57 +663,43 @@ app.get('/icon/:raw', (c) => handlePackageIcon(c.req.param('raw')));
 
 // ============ SITEMAPS, ROBOTS & GEO DISCOVERY ============
 
-async function handleSitemapIndex(): Promise<Response> {
-  const xml = await renderSitemapIndexXml();
-  return new Response(xml, {
-    status: 200,
-    headers: {
-      'Content-Type': 'application/xml; charset=utf-8',
-      'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=300'
+// Production serves the two small, fixed XML files directly from dist. These
+// routes also support the development server and /api/... compatibility URLs.
+async function sitemapResponse(file: string, ifNoneMatch?: string) {
+  const isText = file === 'sitemap.txt';
+  const headers = new Headers({
+    'Content-Type': (isText ? 'text/plain' : 'application/xml') + '; charset=utf-8',
+    'Cache-Control': 'public, max-age=60',
+    'CDN-Cache-Control': 'public, s-maxage=900, stale-while-revalidate=300'
+  });
+  let body: string;
+  if (file === 'sitemap.xml' || file === 'core.xml') {
+    body = file === 'core.xml' ? renderCoreSitemapXml() : renderSitemapIndexXml();
+  } else {
+    if (!isText && !/^packages(?:-[1-4])?\.xml$/.test(file)) {
+      return new Response('Sitemap not found', { status: 404 });
     }
+    const snapshot = await getSitemapSnapshot();
+    body = snapshot.render(file)!;
+    headers.set('X-Pulse-Catalog', snapshot.version);
+    headers.set('X-Pulse-Packages', String(snapshot.count));
+  }
+  const etag = computeWeakEtag(body);
+  headers.set('ETag', etag);
+  if (ifNoneMatch === etag) return new Response(null, { status: 304, headers });
+  return new Response(body, { headers });
+}
+
+for (const prefix of ['', '/api']) {
+  for (const file of ['sitemap.txt', 'sitemap.xml']) {
+    app.get(`${prefix}/${file}`, c => sitemapResponse(file, c.req.header('if-none-match')));
+  }
+  app.get(`${prefix}/sitemaps/:file`, c => {
+    const file = c.req.param('file');
+    if (file === 'sitemap.txt' || file === 'sitemap.xml') return c.notFound();
+    return sitemapResponse(file, c.req.header('if-none-match'));
   });
 }
-
-for (const route of ['/sitemap.txt', '/api/sitemap.txt']) app.get(route, async c => {
-  c.header('Cache-Control', 'public, s-maxage=900, stale-while-revalidate=300');
-  return c.text(await renderSitemapText());
-});
-
-app.get('/api/sitemap.xml', () => handleSitemapIndex());
-app.get('/sitemap.xml', () => handleSitemapIndex());
-
-async function handleSitemapShard(file: string): Promise<Response> {
-  if (file === 'core.xml') {
-    const xml = await renderCoreSitemapXml();
-    return new Response(xml, {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/xml; charset=utf-8',
-        'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=300'
-      }
-    });
-  }
-
-  const m = file.match(/^packages-(\d+)\.xml$/i);
-  if (m) {
-    const idx = Number(m[1]);
-    const xml = await renderPackageShardSitemapXml(idx);
-    if (xml) {
-      return new Response(xml, {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/xml; charset=utf-8',
-          'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=300'
-        }
-      });
-    }
-  }
-
-  return new Response('Sitemap shard not found', { status: 404 });
-}
-
-app.get('/api/sitemaps/:file', (c) => handleSitemapShard(c.req.param('file')));
-app.get('/sitemaps/:file', (c) => handleSitemapShard(c.req.param('file')));
 
 async function handleLlmsTxt(full: boolean): Promise<Response> {
   const md = full ? await renderLlmsFullTxt() : await renderLlmsTxt();
@@ -745,24 +752,11 @@ app.get('/.well-known/api-catalog', () =>
   })
 );
 
-app.get('/api/robots.txt', () =>
-  new Response(renderRobotsTxt(), {
-    status: 200,
-    headers: {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Cache-Control': 'public, s-maxage=86400'
-    }
-  })
-);
-app.get('/robots.txt', () =>
-  new Response(renderRobotsTxt(), {
-    status: 200,
-    headers: {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Cache-Control': 'public, s-maxage=86400'
-    }
-  })
-);
+for (const route of ['/robots.txt', '/api/robots.txt']) app.get(route, c => {
+  c.header('Cache-Control', 'public, max-age=300');
+  c.header('CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=600');
+  return c.text(renderRobotsTxt());
+});
 
 app.get('/api/seo', async (c) => {
   const reqUrl = new URL(c.req.url);

@@ -8,6 +8,7 @@ import { PaginationBar } from '../components/PaginationBar';
 import { SpaLink } from '../components/SpaLink';
 import { packageRoute, ResultVersions } from '../components/PackageResult';
 import { installCommand } from '../../shared/wingetCommand';
+import { createSearchTracker } from '../lib/analytics';
 import { buildHref, withLocaleParam, type RouteState } from '../lib/router';
 
 interface PackagesCatalogViewProps {
@@ -40,6 +41,7 @@ export function PackagesCatalogView({
   onToast
 }: PackagesCatalogViewProps) {
   const [query, setQuery] = useState(initialQuery);
+  const [search] = useState(() => createSearchTracker('catalog'));
   const [category, setCategory] = useState(initialCategory || 'all');
   const [mode, setMode] = useState(initialMode || 'all');
   const [publisher, setPublisher] = useState(initialPublisher || '');
@@ -54,13 +56,14 @@ export function PackagesCatalogView({
 
   // Sync state when browser Back/Forward or CommandPalette navigates to /packages?...
   useEffect(() => {
+    search.restore(initialQuery);
     setQuery(initialQuery);
     setCategory(initialCategory || 'all');
     setMode(initialMode || 'all');
     setPublisher(initialPublisher || '');
     setCommand(initialCommand || '');
     setPage(initialPage > 0 ? initialPage : 1);
-  }, [initialQuery, initialCategory, initialMode, initialPublisher, initialCommand, initialPage]);
+  }, [search, initialQuery, initialCategory, initialMode, initialPublisher, initialCommand, initialPage]);
 
   function catalogRoute(nextPage: number, cat = category, nextMode = mode): RouteState {
     return {
@@ -115,6 +118,7 @@ export function PackagesCatalogView({
             setItems(json.items);
             setTotal(json.total);
             setPartial(!!json.partial);
+            search.result(trimmed, json.total, json.partial, 'package');
             const lastPage = Math.max(1, Math.ceil(json.total / PAGE_SIZE));
             if (page > lastPage && (trimmed || trimmedPub || trimmedCmd || mode !== 'all')) {
               setPage(lastPage);
@@ -138,7 +142,12 @@ export function PackagesCatalogView({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [category, mode, publisher, command, query, page, requestKey, locale]);
+  }, [search, category, mode, publisher, command, query, page, requestKey, locale]);
+
+  const openResult = (route: RouteState) => {
+    search.select(query, route.name === 'pr' ? 'pr' : 'pkg');
+    onNavigate(route);
+  };
 
   const handlePageChange = (nextPage: number) => {
     if (nextPage === page) return;
@@ -183,6 +192,7 @@ export function PackagesCatalogView({
           <input
             value={query}
             onChange={(e) => {
+              search.input(e.target.value);
               setQuery(e.target.value);
               setPage(1);
             }}
@@ -197,6 +207,7 @@ export function PackagesCatalogView({
             <button
               type="button"
               onClick={() => {
+                search.input('');
                 setQuery('');
                 setPage(1);
               }}
@@ -284,7 +295,7 @@ export function PackagesCatalogView({
               return (
                 <div
                   key={pkg.id}
-                  onClick={() => onNavigate(route)}
+                  onClick={() => openResult(route)}
                   className="rounded-3xl p-5 flex flex-col justify-between gap-4 card-hover cursor-pointer"
                   style={{ background: 'var(--s1)' }}
                 >
@@ -292,7 +303,7 @@ export function PackagesCatalogView({
                     <SpaLink
                       to={route}
                       locale={locale}
-                      onNavigate={onNavigate}
+                      onNavigate={openResult}
                       stopPropagation
                       className="flex items-center gap-3 min-w-0"
                     >
@@ -357,7 +368,7 @@ export function PackagesCatalogView({
                       <SpaLink
                         to={{ name: 'pr', num: pkg.inflight.prNumber }}
                         locale={locale}
-                        onNavigate={onNavigate}
+                        onNavigate={openResult}
                         stopPropagation
                         className="w-full h-8 px-3 rounded-xl text-[12px] font-semibold tint-warn cursor-pointer inline-flex items-center justify-center"
                       >

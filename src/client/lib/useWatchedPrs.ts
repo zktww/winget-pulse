@@ -95,9 +95,10 @@ export function useWatchedPrs(locale: Locale, toast: (msg: string) => void) {
 
   const acknowledge = (pr: WatchedPrEntry, retarget = false) => {
     if (!current.current.includes(pr)) return;
+    if (retarget && (!pr.targetVersion || pr.targetVersion === pr.requestedVersion)) return;
     const next = current.current.map(entry => entry === pr ? markPrRead(entry, retarget) : entry);
     if (!save(next)) return toast(storageMessage);
-    trackEvent(retarget ? 'watch_target' : 'watch_read');
+    trackEvent(retarget ? 'watch_retarget' : 'watch_read');
   };
   return { entries, outdated, storageError, toggle, refresh, sync, acknowledge };
 }

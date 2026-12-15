@@ -128,7 +128,9 @@ describe('catalog navigation and discovery', () => {
       expect(xml).toContain(`<loc>${origin}${path}</loc>`);
       expect(paths).toContain(origin + path);
     }
-    expect(xml).not.toContain('<lastmod>');
+    expect(xml).toContain('/guides/git-for-windows</loc><lastmod>2026-12-13</lastmod>');
+    expect(xml).not.toContain('/updates</loc><lastmod>');
+    expect(xml).not.toContain('/pr/');
     expect(await renderSitemapIndexXml()).not.toContain('<lastmod>');
     const shard = await renderPackageShardSitemapXml(1);
     expect(shard).toContain(`<loc>${origin}/p/`);

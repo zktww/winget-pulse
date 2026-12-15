@@ -1,3 +1,4 @@
+import { DiscoveryShelf } from '../components/DiscoveryShelf';
 import { guidesForPackage } from '../../shared/guides';
 import { getLibrary, saveLibrary, recordVisit } from '../lib/packageLibrary';
 import { rememberFirstWatch, type WatchedPrEntry } from '../lib/tracking';
@@ -815,6 +816,13 @@ export function PackageDetailView({
           : (zh ? '命令指定当前目录版本。装机单默认跟随最新版本，安装前请在本机核对。'
             : 'The command pins the catalog version. Packs follow latest. Check availability locally.')}
       </p>
+
+      {!pkg.latestVersion && focus.source?.lane === 'newpkg' && focus.state !== 'closed' &&
+        focus.state !== 'blocked' && (
+          <div className="mt-5">
+            <DiscoveryShelf placement="package" packageId={pkg.id} locale={locale} onNavigate={onNavigate} />
+          </div>
+        )}
 
       {/* Interactive Winget Parameter Capsules */}
       {pkg.latestVersion && !queryOnly ? (

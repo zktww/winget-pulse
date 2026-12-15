@@ -6,7 +6,7 @@ import { packageRoute, ResultVersions } from './PackageResult';
 import { installCommand } from '../../shared/wingetCommand';
 import { InflightStatusPill } from './StatusPill';
 import type { Locale } from '../i18n';
-import { trackEvent } from '../lib/analytics';
+import { createSearchTracker, trackEvent } from '../lib/analytics';
 import type { RouteState } from '../lib/router';
 
 interface CommandPaletteProps {
@@ -43,6 +43,7 @@ export function CommandPalette({
   onTogglePack
 }: CommandPaletteProps) {
   const [query, setQuery] = useState(initialQuery);
+  const [search] = useState(() => createSearchTracker('global'));
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [results, setResults] = useState<UnifiedSearchResponse | null>(null);
@@ -65,6 +66,7 @@ export function CommandPalette({
   }, [open, initialQuery]);
 
   useEffect(() => {
+    search.input(open ? query : '');
     if (!open) return;
     const trimmed = query.trim();
     setFailed(false);
@@ -94,20 +96,15 @@ export function CommandPalette({
         if (!cancelled && json.intent === 'package' && trimmed.length >= 3 &&
             json.packages.length < 3 && !json.prs.length) {
           setResults(json);
+          // Users can select a local match before the optional PR lookup finishes.
+          search.result(trimmed, json.packages.length, true, json.intent);
           const full = await fetch(url, init);
           if (!full.ok) throw new Error('PR search failed');
           json = await full.json();
         }
         if (!cancelled) {
           setResults(json);
-          if (trimmed.length >= 2) {
-            const totalHits = json.packages.length + json.prs.length;
-            trackEvent(totalHits === 0 ? 'search_zero_result' : 'search_query', {
-              intent: json.intent,
-              result_count: totalHits,
-              query_length: Math.min(trimmed.length, 64)
-            });
-          }
+          search.result(trimmed, json.packages.length + json.prs.length, false, json.intent);
         }
       } catch {
         if (!cancelled) setFailed(true);
@@ -121,7 +118,7 @@ export function CommandPalette({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query, locale]);
+  }, [search, open, query, locale]);
 
   const commands = useMemo<PaletteOption[]>(() => {
     const base: PaletteOption[] = [
@@ -245,13 +242,13 @@ export function CommandPalette({
     if (!opt) return;
     onClose();
     if (opt.kind === 'pkg') {
-      trackEvent('select_search_result', { target_kind: 'pkg', package_id: opt.pkg.id });
+      search.select(query, 'pkg');
       onNavigate(packageRoute(opt.pkg));
     } else if (opt.kind === 'pr') {
-      trackEvent('select_search_result', { target_kind: 'pr', pr_number: opt.pr.prNumber });
+      search.select(query, 'pr');
       onNavigate({ name: 'pr', num: opt.pr.prNumber });
     } else if (opt.kind === 'author') {
-      trackEvent('select_search_result', { target_kind: 'author' });
+      search.select(query, 'author');
       onNavigate({ name: 'author', handle: opt.handle });
     } else {
       opt.action();

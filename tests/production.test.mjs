@@ -1,25 +1,42 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { checkProduction } from '../scripts/check-production.mjs';
+import { CATALOG_CATEGORIES } from '../src/shared/catalog.ts';
+import { guides } from '../src/shared/guides.ts';
+import { PRESET_PACKS } from '../src/shared/presetPacks.ts';
 
 // Run with either the dependency-free Node runner or the project's Vitest suite.
 const { test } = process.env.VITEST ? await import('vitest') : await import('node:test');
 const now = Date.parse('2026-12-13T12:00:00Z');
 const origin = 'https://winget.zktww.cn';
 const ago = minutes => new Date(now - minutes * 60_000).toISOString();
-const xml = (root, paths) => new Response(
+const core = ['/', '/queue', '/packages', '/pack', '/updates', '/guides',
+  ...guides.map(g => '/guides/' + g.slug),
+  ...CATALOG_CATEGORIES.map(c => '/packages?category=' + c.id),
+  ...PRESET_PACKS.map(pack => '/pack?preset=' + pack.key)
+];
+const packages = ['/p/Git.Git', '/p/7zip.7zip', '/p/AT%26T.Example', "/p/Example.Owner'sTool"];
+const catalogHash = paths => createHash('sha256').update(paths.join('\n')).digest('hex').slice(0, 16);
+const version = catalogHash(packages);
+const headersFor = (total, hash = version) => ({ 'X-Pulse-Catalog': hash, 'X-Pulse-Packages': String(total) });
+const text = (paths, headers) => new Response(paths.map(path => origin + path + '\n').join(''), {
+  headers: { 'content-type': 'text/plain; charset=utf-8', ...headers }
+});
+const xml = (root, paths, headers) => new Response(
   `<${root} xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
   paths.map(path => {
     const item = root === 'urlset' ? 'url' : 'sitemap';
-    return `<${item}><loc>${origin}${path}</loc></${item}>`;
-  }).join('') + `</${root}>`, { headers: { 'content-type': 'application/xml; charset=utf-8' } }
+    return `<${item}><loc>${origin}${path.replaceAll("'", '&#39;')}</loc></${item}>`;
+  }).join('') + `</${root}>`, { headers: { 'content-type': 'application/xml; charset=utf-8', ...headers } }
 );
 
-function fixture({ status = 'fresh', sampleAge = 3, sourceAge = 150, catalogAge = 150 } = {}) {
+function fixture({ status = 'fresh', sampleAge = 3, sourceAge = 150, catalogAge = 150, ids = packages } = {}) {
+  const metadata = headersFor(ids.length, catalogHash(ids));
   const endpoints = {
-    '/api/health': () => Response.json({ ok: true, service: 'winget-pulse', version: '3.0.0' }),
+    '/api/health': () => Response.json({ ok: true, service: 'winget-pulse', version: '3.4.0' }),
     '/api/v2/overview': () => Response.json({
       status, syncedAt: ago(sampleAge),
-      cdnMeta: { totalPackages: 2, lastModified: ago(catalogAge), sourceVersion: 'test' }
+      cdnMeta: { totalPackages: ids.length, lastModified: ago(catalogAge), sourceVersion: 'test' }
     }),
     '/cache/source2.msix': () => new Response(null, { headers: { 'last-modified': ago(sourceAge) } }),
     '/api/search': () => Response.json({ packages: [{ id: 'Python.Python.3.12', latestVersion: '3.12.10' }] }),
@@ -29,11 +46,15 @@ function fixture({ status = 'fresh', sampleAge = 3, sourceAge = 150, catalogAge 
     ),
     '/badge/pkg/Git.Git.svg': () => new Response('<svg><title>winget Git.Git: v2.56.1.2</title></svg>',
       { headers: { 'content-type': 'image/svg+xml' } }),
-    '/sitemap.xml': () => xml('sitemapindex', ['/sitemaps/core.xml', '/sitemaps/packages-1.xml']),
-    '/sitemaps/core.xml': () => xml('urlset', ['/', '/queue', '/packages', '/pack']),
-    '/sitemaps/packages-1.xml': () => xml('urlset', ['/p/Git.Git', '/p/7zip.7zip'])
+    '/sitemap.xml': () => xml('sitemapindex', ['/sitemaps/core.xml', '/sitemaps/packages.xml']),
+    '/sitemaps/core.xml': () => xml('urlset', core),
+    '/sitemaps/packages.xml': () => xml('urlset', ids, metadata),
+    '/sitemap.txt': () => text([...core, ...ids], metadata)
   };
-  const calls = {}, reports = [], pauses = [];
+  for (let i = 0; i < 4; i++) {
+    endpoints[`/sitemaps/packages-${i + 1}.xml`] = () => xml('urlset', ids.filter((_, n) => n % 4 === i), metadata);
+  }
+  const calls = {}, sitemapRequests = [], reports = [], pauses = [];
   async function fetchImpl(input, init) {
     const url = new URL(input);
     const path = url.pathname;
@@ -43,6 +64,7 @@ function fixture({ status = 'fresh', sampleAge = 3, sourceAge = 150, catalogAge 
     assert.equal(init.redirect, 'error');
     assert.ok(init.signal instanceof AbortSignal);
     if (path === '/api/search') assert.equal(url.searchParams.get('local'), '1');
+    if (path.startsWith('/sitemap')) sitemapRequests.push(url.pathname + url.search);
     calls[path] = (calls[path] ?? 0) + 1;
     return endpoints[path](calls[path]);
   }
@@ -51,7 +73,7 @@ function fixture({ status = 'fresh', sampleAge = 3, sourceAge = 150, catalogAge 
     pause: async ms => { pauses.push(ms); },
     report: line => reports.push(JSON.parse(line))
   });
-  return { run, calls, reports, pauses, endpoints };
+  return { run, calls, sitemapRequests, reports, pauses, endpoints };
 }
 
 test('a stable Microsoft index does not age out and PR lag is reported independently', async () => {
@@ -111,11 +133,86 @@ test('rejects a broken index before trying any shard URL', async () => {
   assert.equal(monitor.calls['/sitemaps/core.xml'], undefined);
 });
 
-test('detects a missing final sitemap shard even when the remaining numbers are contiguous', async () => {
+test('reads every fixed sitemap, regardless of the independently refreshed overview version', async () => {
   const monitor = fixture();
   monitor.endpoints['/api/v2/overview'] = () => Response.json({
     status: 'fresh', syncedAt: ago(1), cdnMeta: { totalPackages: 5_001, lastModified: ago(150) }
   });
+  assert.deepEqual(await monitor.run(), []);
+  assert.equal(monitor.sitemapRequests.length, 8);
+  const result = monitor.reports.find(r => r.name === 'sitemap');
+  assert.equal(result.coreUrls, 51);
+  assert.equal(result.packages, packages.length);
+  assert.equal(result.catalog, version);
+  assert.equal(result.rechecked, false);
+});
+
+test('detects 107 missing packages and 107 repeated across legacy shards despite the correct total', async () => {
+  const ids = Array.from({ length: 17_358 }, (_, i) => '/p/Example.Item' + i);
+  const monitor = fixture({ ids });
+  const shard = ids.filter((_, n) => n % 4 === 2);
+  shard.splice(0, 107, ...ids.filter((_, n) => n % 4 === 3).slice(0, 107));
+  monitor.endpoints['/sitemaps/packages-3.xml'] = () => xml('urlset', shard, headersFor(ids.length, catalogHash(ids)));
   assert.deepEqual(await monitor.run(), ['sitemap']);
-  assert.equal(monitor.calls['/api/v2/overview'], 1);
+  assert.match(monitor.reports.find(r => r.name === 'sitemap').error, /107 missing, 0 unexpected, 107 duplicate/);
+  assert.equal(monitor.sitemapRequests.length, 8);
+});
+
+test('rejects missing, duplicate and transient core paths, package drift, bad headers and incomplete text', async () => {
+  const headers = headersFor(packages.length);
+  for (const [path, response] of [
+    ['/sitemaps/core.xml', xml('urlset', [...core, '/pr/482214'])],
+    ['/sitemaps/core.xml', xml('urlset', [...core.slice(1), '/other'])],
+    ['/sitemaps/core.xml', xml('urlset', [...core, '/guides'])],
+    ['/sitemaps/packages.xml', xml('urlset', [...packages.slice(1), packages[1]], headers)],
+    ['/sitemaps/packages.xml', xml('urlset', packages.slice(1), headers)],
+    ['/sitemaps/packages.xml', xml('urlset', [...packages.slice(1), '/pr/482214'], headers)],
+    ['/sitemaps/packages-2.xml', xml('urlset', ['/p/Unexpected.ID'], headers)],
+    ['/sitemaps/packages-3.xml', xml('urlset', [packages[2]], headersFor(8))],
+    ['/sitemaps/packages-4.xml', new Response(null, { status: 404 })],
+    ['/sitemap.txt', text([...core, ...packages])],
+    ['/sitemap.txt', text([...core, ...packages], headersFor(packages.length, 'invalid'))],
+    ['/sitemap.txt', text([...core, ...packages, packages[0]], headers)],
+    ['/sitemap.txt', text([...core, ...packages.slice(1), '/p/Unexpected.ID'], headers)],
+    ['/sitemap.txt', text([...core.slice(1), ...packages], headers)]
+  ]) {
+    const monitor = fixture();
+    monitor.endpoints[path] = () => response;
+    assert.deepEqual(await monitor.run(), ['sitemap'], path);
+  }
+});
+
+test('catches a changed package list carrying a stale snapshot fingerprint', async () => {
+  const monitor = fixture();
+  monitor.endpoints['/sitemaps/packages.xml'] = () => xml('urlset', packages.toReversed(), headersFor(packages.length));
+  assert.deepEqual(await monitor.run(), ['sitemap']);
+  assert.match(monitor.reports.find(r => r.name === 'sitemap').error, /does not match X-Pulse-Catalog/);
+});
+
+test('rejects foreign URLs in an index without following any link', async () => {
+  const monitor = fixture();
+  monitor.endpoints['/sitemap.xml'] = () => new Response(
+    '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap>' +
+    '<loc>https://example.net/sitemaps/packages.xml</loc></sitemap></sitemapindex>',
+    { headers: { 'content-type': 'application/xml' } });
+  assert.deepEqual(await monitor.run(), ['sitemap']);
+  assert.deepEqual(monitor.sitemapRequests, ['/sitemap.xml']);
+});
+
+test('rechecks all files once with the same query on version skew and reports persistent mismatches', async () => {
+  for (const recover of [true, false]) {
+    const monitor = fixture();
+    const path = '/sitemaps/packages-3.xml';
+    const normal = monitor.endpoints[path];
+    monitor.endpoints[path] = n => recover && n > 1 ? normal()
+      : xml('urlset', ['/p/Old.ID'], headersFor(5, '3a7c60b737b48a00'));
+    assert.deepEqual(await monitor.run(), recover ? [] : ['sitemap']);
+    const result = monitor.reports.find(r => r.name === 'sitemap');
+    if (recover) assert.equal(result.rechecked, true);
+    else assert.match(result.error, /Mixed sitemap catalog versions after recheck.*packages-3.xml=3a7c60b737b48a00/);
+    assert.equal(monitor.sitemapRequests.length, 16);
+    const first = monitor.sitemapRequests.slice(0, 8);
+    assert.deepEqual(monitor.sitemapRequests.slice(8), first.map(name => name + '?audit=' + now));
+    assert.equal(monitor.calls['/api/v2/overview'], 1);
+  }
 });
