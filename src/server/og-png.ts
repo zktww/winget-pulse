@@ -67,16 +67,17 @@ async function resolveFontsForText(text: string): Promise<Font[]> {
   }
 
   try {
+    const deadline = AbortSignal.timeout(1200);
     const cssUrl = `https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@700&text=${encodeURIComponent(nonAscii)}`;
     const cssRes = await fetch(cssUrl, {
       headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; U; Intel Mac OS X 10_6_8; de-at) AppleWebKit/533.21.1 (KHTML, like Gecko) Version/5.0.5 Safari/533.21.1' },
-      signal: AbortSignal.timeout(1500)
+      signal: deadline
     });
     if (cssRes.ok) {
       const css = await cssRes.text();
       const fontUrlMatch = css.match(/src:\s*url\(([^)]+)\)/);
       if (fontUrlMatch?.[1]) {
-        const fontRes = await fetch(fontUrlMatch[1], { signal: AbortSignal.timeout(1500) });
+        const fontRes = await fetch(fontUrlMatch[1], { signal: deadline });
         if (fontRes.ok) {
           const buf = await fontRes.arrayBuffer();
           if (cjkSubsetCache.size > 64) cjkSubsetCache.clear();

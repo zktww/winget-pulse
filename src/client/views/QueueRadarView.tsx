@@ -655,7 +655,7 @@ export function QueueRadarView({
                     return (
                       <span
                         key={pt.date}
-                        className="flex-1 text-center mono text-[10px] truncate transition-colors"
+                        className="flex-1 min-w-0 text-center mono text-[10px] leading-normal py-0.5 whitespace-nowrap overflow-x-clip transition-colors"
                         style={{
                           color: isActive ? 'var(--brand)' : isLast ? 'var(--ink)' : 'var(--muted)',
                           fontWeight: isActive ? 700 : 400

@@ -15,7 +15,7 @@ const queueQuery = `query NewPackageQueue($after: String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number createdAt isDraft
-        labels(first: 100) { totalCount nodes { name } }
+        labels(first: 50) { totalCount nodes { name } }
       }
     }
   }
@@ -74,13 +74,15 @@ function inQueue({ labels, isDraft }) {
 class QueueChanged extends Error {}
 
 export async function fetchQueue(options) {
-  try {
-    return await readPages(options);
-  } catch (error) {
-    if (!(error instanceof QueueChanged)) throw error;
-    // A merge while paging can change the final total. Never splice two scans.
-    await (options.pause ?? wait)(10_000);
-    return readPages(options);
+  const maxAttempts = options.maxAttempts ?? 6;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await readPages(options);
+    } catch (error) {
+      if (!(error instanceof QueueChanged) || attempt >= maxAttempts) throw error;
+      // A merge while paging can change the final total. Never splice two scans.
+      await (options.pause ?? wait)(10_000);
+    }
   }
 }
 
@@ -90,6 +92,7 @@ async function readPages(options) {
   const cursors = new Set();
   let after = null;
   let lastCreated = 0;
+  let expectedTotal = null;
   for (;;) {
     const { pullRequests: page } = await query(options, queueQuery, { after });
     const { nodes, totalCount, pageInfo } = page ?? {};
@@ -97,6 +100,11 @@ async function readPages(options) {
         typeof pageInfo?.hasNextPage !== 'boolean' ||
         (pageInfo.hasNextPage && nodes.length !== pageSize)) {
       throw new Error('Incomplete new-package queue page');
+    }
+    if (expectedTotal === null) {
+      expectedTotal = totalCount;
+    } else if (totalCount !== expectedTotal) {
+      throw new QueueChanged(`Queue changed during scan (${totalCount} reported, expected ${expectedTotal})`);
     }
     for (const node of nodes) {
       if (!validPr(node?.number) || seen.has(node.number) || !validTime(node.createdAt) ||

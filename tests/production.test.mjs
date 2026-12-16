@@ -216,3 +216,34 @@ test('rechecks all files once with the same query on version skew and reports pe
     assert.equal(monitor.calls['/api/v2/overview'], 1);
   }
 });
+
+test('rechecks ?audit= sequentially so concurrent uncached probes do not fan out onto a cold instance', async () => {
+  const monitor = fixture();
+  let inFlight = 0;
+  let maxAuditConcurrency = 0;
+  const baseFetch = async (input, init) => {
+    const url = new URL(input);
+    const isAudit = url.searchParams.has('audit');
+    inFlight++;
+    if (isAudit) maxAuditConcurrency = Math.max(maxAuditConcurrency, inFlight);
+    try {
+      await Promise.resolve();
+      // Simulate concurrent overflow (>1 in-flight request) hitting a cold instance with an older catalog.
+      if (inFlight > 1 && url.pathname === '/sitemaps/packages-3.xml') {
+        return xml('urlset', ['/p/Old.ID'], headersFor(5, '3a7c60b737b48a00'));
+      }
+      monitor.calls[url.pathname] = (monitor.calls[url.pathname] ?? 0) + 1;
+      return monitor.endpoints[url.pathname](monitor.calls[url.pathname]);
+    } finally {
+      inFlight--;
+    }
+  };
+  const failed = await checkProduction({
+    fetchImpl: baseFetch,
+    clock: () => now,
+    report: line => monitor.reports.push(JSON.parse(line))
+  });
+  assert.deepEqual(failed, []);
+  assert.equal(maxAuditConcurrency, 1);
+  assert.equal(monitor.reports.find(r => r.name === 'sitemap').rechecked, true);
+});

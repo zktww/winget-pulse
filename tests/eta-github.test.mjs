@@ -131,14 +131,21 @@ it('rejects bad inputs before fetching and refuses missing or inconsistent outco
   }
 });
 
-it('restarts once from the first cursor after a changing total and never mixes scans', async () => {
+it('restarts from the first cursor after a changing total, aborts early on mid-scan drift and never mixes scans', async () => {
   const pause = vi.fn();
-  const pages = [page(rows(100), 105, 'more'), page(rows(4, 101), 103), page(rows(3, 211))];
+  const pages = [
+    page(rows(100), 305, 'p1'),
+    page(rows(100, 101), 304, 'p2'),
+    page(rows(100), 105, 'more'),
+    page(rows(4, 101), 105),
+    page(rows(3, 211))
+  ];
   const request = vi.fn(async () => reply({ pullRequests: pages.shift() }));
   expect((await fetchQueue({ token, pause, request })).map(r => r.pr)).toEqual([211, 212, 213]);
+  expect(pause).toHaveBeenCalledTimes(2);
   expect(pause).toHaveBeenCalledWith(10_000);
-  expect(request).toHaveBeenCalledTimes(3);
-  for (let i = 0; i < 2; i++) pages.push(page(rows(100), 105, 'more'), page(rows(4, 101), 103));
+  expect(request).toHaveBeenCalledTimes(5);
+  for (let i = 0; i < 6; i++) pages.push(page(rows(100), 105, 'more'), page(rows(4, 101), 103));
   await expect(fetchQueue({ token, pause, request })).rejects.toThrow('Queue changed');
-  expect(request).toHaveBeenCalledTimes(7);
+  expect(request).toHaveBeenCalledTimes(17);
 });

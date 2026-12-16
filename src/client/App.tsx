@@ -16,11 +16,11 @@ import {
 import { analyticsDisabled, analyticsEnabled, toggleAnalytics, trackEvent, trackPageView } from './lib/analytics';
 import { sanitizeAnalyticsLocation } from '../shared/analyticsPrivacy';
 import { buildHref, getRoutePattern, useRouter, withLocaleParam } from './lib/router';
+import GuidesView from './views/GuidesView';
 import { HomeView } from './views/HomeView';
+import UpdatesView from './views/UpdatesView';
 import { useWatchedPrs } from './lib/useWatchedPrs';
 
-const GuidesView = lazy(() => import('./views/GuidesView'));
-const UpdatesView = lazy(() => import('./views/UpdatesView'));
 const PackDrawer = lazy(() => import('./components/PackDrawer').then(m => ({ default: m.PackDrawer })));
 const AuthorProfileView = lazy(() => import('./views/AuthorProfileView').then(m => ({ default: m.AuthorProfileView })));
 const PackageDetailView = lazy(() => import('./views/PackageDetailView').then(m => ({ default: m.PackageDetailView })));

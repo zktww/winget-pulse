@@ -192,6 +192,7 @@ async function ensureCatalogReady(): Promise<CatalogState> {
           const fresh = await fetchLiveCatalogState();
           const prev = catalogState;
           catalogState = fresh;
+          syncSharedSitemapCache(fresh);
           retireCatalogState(prev);
         } catch (err) {
           if (catalogState) {
@@ -241,13 +242,19 @@ async function ensureCatalogReady(): Promise<CatalogState> {
         }
       }
       const cntRow = db.prepare(`SELECT COUNT(*) AS cnt FROM packages`).get() as { cnt: number };
+      const bundledAgeMs = Date.now() - (Date.parse(meta.lastModified) || 0);
       catalogState = createCatalogState({
         db,
         etag: meta.etag,
         lastModified: meta.lastModified,
         sourceVersion: meta.sourceVersion,
         totalPackages: cntRow?.cnt ?? meta.totalPackages,
-        lastCheckedAtMs: meta.sourceVersion === 'fixture' ? Date.now() : Date.now() - CATALOG_CHECK_INTERVAL_MS + 10_000
+        lastCheckedAtMs:
+          meta.sourceVersion === 'fixture'
+            ? Date.now()
+            : bundledAgeMs > CATALOG_CHECK_INTERVAL_MS
+              ? 0
+              : Date.now() - CATALOG_CHECK_INTERVAL_MS + 10_000
       });
       return catalogState;
     }
@@ -792,15 +799,49 @@ export async function getSitemapShardMeta() {
 
 // Scope each rendered URL set to its own immutable catalog, including during
 // a background swap. A retired SQLite handle and its XML can be collected together.
+const SITEMAP_IDS_CACHE_KEY = 'sitemap-ids:v1';
 const sitemapCache = new WeakMap<CatalogState, ReturnType<typeof buildSitemapSnapshot>>();
-export async function getSitemapSnapshot() {
-  const cat = await ensureCatalogReady();
-  const previous = sitemapCache.get(cat);
-  if (previous) return previous;
+let sharedSitemapMemo: { lastModifiedMs: number; snapshot: ReturnType<typeof buildSitemapSnapshot> } | null = null;
+
+function extractSortedCatalogIds(cat: CatalogState): string[] {
   const rows = cat.db.prepare('SELECT id FROM packages ORDER BY id').all() as Array<{ id: string }>;
   if (rows.length !== cat.totalPackages) throw new Error('Incomplete sitemap catalog');
-  const snapshot = buildSitemapSnapshot(rows.map(row => row.id));
+  return rows.map(row => row.id);
+}
+
+function syncSharedSitemapCache(cat: CatalogState, precomputedIds?: string[]): void {
+  if (cat.sourceVersion === 'fixture') return;
+  const lastModifiedMs = Date.parse(cat.lastModified) || 0;
+  if (lastModifiedMs <= 0) return;
+  try {
+    const ids = precomputedIds ?? extractSortedCatalogIds(cat);
+    scheduleDetached(cacheSet(SITEMAP_IDS_CACHE_KEY, { lastModifiedMs, ids }, 86_400));
+  } catch {
+    // Best-effort cross-instance cache sync
+  }
+}
+
+export async function getSitemapSnapshot() {
+  const cat = await ensureCatalogReady();
+  const localMs = Date.parse(cat.lastModified) || 0;
+  if (cat.sourceVersion !== 'fixture') {
+    const shared = await cacheGet<{ lastModifiedMs: number; ids: string[] }>(SITEMAP_IDS_CACHE_KEY);
+    if (shared && shared.lastModifiedMs > localMs && Array.isArray(shared.ids) && shared.ids.length > 0) {
+      if (!sharedSitemapMemo || sharedSitemapMemo.lastModifiedMs !== shared.lastModifiedMs) {
+        sharedSitemapMemo = {
+          lastModifiedMs: shared.lastModifiedMs,
+          snapshot: buildSitemapSnapshot(shared.ids)
+        };
+      }
+      return sharedSitemapMemo.snapshot;
+    }
+  }
+  const previous = sitemapCache.get(cat);
+  if (previous) return previous;
+  const ids = extractSortedCatalogIds(cat);
+  const snapshot = buildSitemapSnapshot(ids);
   sitemapCache.set(cat, snapshot);
+  syncSharedSitemapCache(cat, ids);
   return snapshot;
 }
 

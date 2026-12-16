@@ -50,11 +50,12 @@ function comparePaths(expected, actual, file) {
 
 async function checkSitemaps(request, now) {
   const xmlTypes = ['application/xml', 'text/xml'];
+  const targets = [corePath, packagePath, '/sitemap.txt', ...legacyPaths];
   // Always request a fixed list. Never follow links or shard numbers from a response.
   for (const suffix of ['', '?audit=' + now]) {
     const index = await request('/sitemap.xml' + suffix, xmlTypes);
     comparePaths([corePath, packagePath], locations(await index.text(), 'sitemapindex', '/sitemap.xml'), '/sitemap.xml');
-    const [core, ...files] = await Promise.all([corePath, packagePath, '/sitemap.txt', ...legacyPaths].map(async path => {
+    const readTarget = async path => {
       const isText = path === '/sitemap.txt';
       const response = await request(path + suffix, isText ? ['text/plain'] : xmlTypes);
       const body = await response.text();
@@ -66,7 +67,17 @@ async function checkSitemaps(request, now) {
           `${path}: invalid or missing catalog metadata`);
       }
       return { path, version, total: Number(count), paths };
-    }));
+    };
+    // Pass 1 reads cached CDN files concurrently; ?audit= rechecks sequentially so
+    // uncached origin requests reuse one warm instance instead of fanning out to cold ones.
+    let core, files;
+    if (!suffix) {
+      [core, ...files] = await Promise.all(targets.map(readTarget));
+    } else {
+      const sequential = [];
+      for (const path of targets) sequential.push(await readTarget(path));
+      [core, ...files] = sequential;
+    }
     comparePaths(expectedCore, core.paths, corePath);
 
     // CDN entries expire independently. Re-read all files together once on skew.

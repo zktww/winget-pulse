@@ -3,6 +3,7 @@ import { renderUpdatesFeed } from './updates.js';
 import { upstreamRoutes } from './upstream.js';
 import { releaseFocus } from '../shared/release.js';
 import { normalizeUiEvent } from '../shared/events.js';
+import { cacheGet, cacheSet } from './cache.js';
 import { recordUsage, usageReport } from './usage.js';
 import { UpstreamUnavailable } from './github/client.js';
 import { packParams, readPackIds, PACK_LIMIT } from '../shared/packIds.js';
@@ -57,6 +58,8 @@ const DISCOVERY_LINK_HEADER =
 // 3-Tier Global Edge Caching Profiles
 const CATALOG_CDN_CACHE = 'public, s-maxage=1800, stale-while-revalidate=21600';
 const CATALOG_BROWSER_CACHE = 'public, max-age=60, stale-while-revalidate=300';
+const OG_PUBLISHED_CDN_CACHE =
+  'public, s-maxage=86400, stale-while-revalidate=604800, stale-if-error=604800';
 const REALTIME_CDN_CACHE = 'public, s-maxage=60, stale-while-revalidate=300';
 const REALTIME_BROWSER_CACHE = 'public, max-age=15, stale-while-revalidate=60';
 const BADGE_CDN_CACHE =
@@ -521,7 +524,7 @@ async function handlePrOg(rawParam: string): Promise<Response> {
   const clean = rawParam.replace(/\.(?:svg|png)$/i, '').replace(/^#/, '');
   const prNum = Number(clean);
   const safeNum = Number.isInteger(prNum) && prNum > 0 ? prNum : 0;
-  const diag = safeNum > 0 ? await getPrDiagnosis(safeNum) : null;
+  const diag = safeNum > 0 ? await withDeadline(getPrDiagnosis(safeNum, 500), 2200, null) : null;
 
   if (wantsSvg) {
     return new Response(renderPrOgSvg(diag, safeNum), {
@@ -549,7 +552,7 @@ async function handlePrOg(rawParam: string): Promise<Response> {
 app.get('/api/og/pr/:raw', (c) => handlePrOg(c.req.param('raw')));
 app.get('/og/pr/:raw', (c) => handlePrOg(c.req.param('raw')));
 
-async function handlePackageOg(rawParam: string): Promise<Response> {
+async function handlePackageOg(rawParam: string, ifNoneMatch?: string): Promise<Response> {
   const wantsSvg = /\.svg$/i.test(rawParam);
   const pkgId = decodeURIComponent(rawParam).replace(/\.(?:svg|png)$/i, '').trim();
 
@@ -565,23 +568,46 @@ async function handlePackageOg(rawParam: string): Promise<Response> {
     });
   }
 
-  const { pkg, inflightPr } = await getPackageBadgeTarget(pkgId);
-  const pngBytes = await renderPackageOgPng(pkg, inflightPr, pkgId);
-  safeMetric('pulse.og.pkg_png', 1, { found: pkg || inflightPr ? 'true' : 'false' });
-  return new Response(Buffer.from(pngBytes), {
-    status: 200,
-    headers: {
-      'Content-Type': 'image/png',
-      'CDN-Cache-Control': pkg?.latestVersion ? CATALOG_CDN_CACHE : REALTIME_CDN_CACHE,
-      'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600'
+  const { pkg, inflightPr } = await withDeadline(
+    getPackageBadgeTarget(pkgId),
+    2000,
+    { pkg: null, inflightPr: null }
+  );
+  const publishedKey = pkg?.latestVersion ? `og-pkg-png:v1:${pkg.id}:${pkg.latestVersion}` : null;
+  const etag = publishedKey ? computeWeakEtag(publishedKey) : undefined;
+  const headers: Record<string, string> = {
+    'Content-Type': 'image/png',
+    'CDN-Cache-Control': pkg?.latestVersion ? OG_PUBLISHED_CDN_CACHE : REALTIME_CDN_CACHE,
+    'Cache-Control': pkg?.latestVersion
+      ? 'public, max-age=3600, stale-while-revalidate=86400'
+      : 'public, max-age=300, stale-while-revalidate=3600'
+  };
+  if (etag) {
+    headers.ETag = etag;
+    if (ifNoneMatch === etag) {
+      return new Response(null, { status: 304, headers });
     }
-  });
+  }
+  if (publishedKey) {
+    const cachedBase64 = await cacheGet<string>(publishedKey);
+    if (cachedBase64) {
+      safeMetric('pulse.og.pkg_png', 1, { found: 'true', cache: 'hit' });
+      return new Response(Buffer.from(cachedBase64, 'base64'), { status: 200, headers });
+    }
+  }
+  const pngBytes = await renderPackageOgPng(pkg, inflightPr, pkgId);
+  const pngBuf = Buffer.from(pngBytes);
+  if (publishedKey) {
+    void cacheSet(publishedKey, pngBuf.toString('base64'), 86_400);
+  }
+  safeMetric('pulse.og.pkg_png', 1, { found: pkg || inflightPr ? 'true' : 'false', cache: 'miss' });
+  return new Response(pngBuf, { status: 200, headers });
 }
 
-app.get('/api/og/p/:raw', (c) => handlePackageOg(c.req.param('raw')));
-app.get('/og/p/:raw', (c) => handlePackageOg(c.req.param('raw')));
-app.get('/api/og/pkg/:raw', (c) => handlePackageOg(c.req.param('raw')));
-app.get('/og/pkg/:raw', (c) => handlePackageOg(c.req.param('raw')));
+app.get('/api/og/p/:raw', (c) => handlePackageOg(c.req.param('raw'), c.req.header('if-none-match')));
+app.get('/og/p/:raw', (c) => handlePackageOg(c.req.param('raw'), c.req.header('if-none-match')));
+app.get('/api/og/pkg/:raw', (c) => handlePackageOg(c.req.param('raw'), c.req.header('if-none-match')));
+app.get('/og/pkg/:raw', (c) => handlePackageOg(c.req.param('raw'), c.req.header('if-none-match')));
 
 async function handlePackOg(reqUrl: string): Promise<Response> {
   const u = new URL(reqUrl);
@@ -594,8 +620,8 @@ async function handlePackOg(reqUrl: string): Promise<Response> {
     status: 200,
     headers: {
       'Content-Type': 'image/png',
-      'CDN-Cache-Control': CATALOG_CDN_CACHE,
-      'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600'
+      'CDN-Cache-Control': OG_PUBLISHED_CDN_CACHE,
+      'Cache-Control': 'public, max-age=3600, stale-while-revalidate=86400'
     }
   });
 }
@@ -665,12 +691,12 @@ app.get('/icon/:raw', (c) => handlePackageIcon(c.req.param('raw')));
 
 // Production serves the two small, fixed XML files directly from dist. These
 // routes also support the development server and /api/... compatibility URLs.
-async function sitemapResponse(file: string, ifNoneMatch?: string) {
+async function sitemapResponse(file: string, ifNoneMatch?: string, bypassCache = false) {
   const isText = file === 'sitemap.txt';
   const headers = new Headers({
     'Content-Type': (isText ? 'text/plain' : 'application/xml') + '; charset=utf-8',
-    'Cache-Control': 'public, max-age=60',
-    'CDN-Cache-Control': 'public, s-maxage=900, stale-while-revalidate=300'
+    'Cache-Control': bypassCache ? 'no-store' : 'public, max-age=60',
+    'CDN-Cache-Control': bypassCache ? 'no-store' : 'public, s-maxage=900, stale-while-revalidate=300'
   });
   let body: string;
   if (file === 'sitemap.xml' || file === 'core.xml') {
@@ -692,12 +718,13 @@ async function sitemapResponse(file: string, ifNoneMatch?: string) {
 
 for (const prefix of ['', '/api']) {
   for (const file of ['sitemap.txt', 'sitemap.xml']) {
-    app.get(`${prefix}/${file}`, c => sitemapResponse(file, c.req.header('if-none-match')));
+    app.get(`${prefix}/${file}`, c =>
+      sitemapResponse(file, c.req.header('if-none-match'), Boolean(c.req.query('audit'))));
   }
   app.get(`${prefix}/sitemaps/:file`, c => {
     const file = c.req.param('file');
     if (file === 'sitemap.txt' || file === 'sitemap.xml') return c.notFound();
-    return sitemapResponse(file, c.req.header('if-none-match'));
+    return sitemapResponse(file, c.req.header('if-none-match'), Boolean(c.req.query('audit')));
   });
 }
 
