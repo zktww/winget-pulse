@@ -79,7 +79,7 @@ interface CatalogState {
 
 let catalogState: CatalogState | null = null;
 let catalogInitPromise: Promise<CatalogState> | null = null;
-let catalogRefreshInFlight = false;
+let catalogRefreshPromise: Promise<void> | null = null;
 
 let prSnapshotState: PrSnapshot | null = null;
 let prRefreshPromise: Promise<PrSnapshot> | null = null;
@@ -169,51 +169,60 @@ async function fetchLiveCatalogState(): Promise<CatalogState> {
   }
 }
 
+function startCatalogRefresh(): Promise<void> {
+  if (catalogRefreshPromise) return catalogRefreshPromise;
+  const checkPromise = (async () => {
+    try {
+      const head = await fetch(CDN_MSIX_URL, {
+        method: 'HEAD', signal: AbortSignal.timeout(5000),
+        headers: { 'User-Agent': 'WinGet-Pulse/2.0' }
+      });
+      if (!head.ok) throw new Error(`CDN HEAD ${head.status}`);
+      const latestEtag = (head.headers.get('etag') ?? '').replace(/"/g, '');
+      if (catalogState && latestEtag && latestEtag === catalogState.etag) {
+        catalogState.lastCheckedAtMs = Date.now();
+        const remoteLastMod = head.headers.get('last-modified');
+        if (remoteLastMod && Number.isFinite(Date.parse(remoteLastMod))) {
+          catalogState.lastModified = remoteLastMod;
+        }
+        metric('pulse.catalog_sync', 1, { outcome: 'not_modified' });
+        return;
+      }
+      const fresh = await fetchLiveCatalogState();
+      const prev = catalogState;
+      catalogState = fresh;
+      syncSharedSitemapCache(fresh);
+      retireCatalogState(prev);
+    } catch (err) {
+      if (catalogState) {
+        // Back off 2 minutes on transient CDN check error instead of retrying every request
+        catalogState.lastCheckedAtMs = Date.now() - CATALOG_CHECK_INTERVAL_MS + 120_000;
+      }
+      console.error(
+        JSON.stringify({
+          message: 'background catalog hot-swap failed',
+          error: err instanceof Error ? err.message : String(err)
+        })
+      );
+    } finally {
+      catalogRefreshPromise = null;
+    }
+  })();
+  catalogRefreshPromise = checkPromise;
+  scheduleDetached(checkPromise);
+  return checkPromise;
+}
+
+export function isCatalogRefreshPending(): boolean {
+  if (catalogRefreshPromise) return true;
+  if (!catalogState || catalogState.sourceVersion === 'fixture') return false;
+  return Date.now() - catalogState.lastCheckedAtMs > CATALOG_CHECK_INTERVAL_MS;
+}
+
 async function ensureCatalogReady(): Promise<CatalogState> {
   if (catalogState) {
-    if (
-      Date.now() - catalogState.lastCheckedAtMs > CATALOG_CHECK_INTERVAL_MS &&
-      !catalogRefreshInFlight
-    ) {
-      catalogRefreshInFlight = true;
-      const checkPromise = (async () => {
-        try {
-          const head = await fetch(CDN_MSIX_URL, {
-            method: 'HEAD', signal: AbortSignal.timeout(5000),
-            headers: { 'User-Agent': 'WinGet-Pulse/2.0' }
-          });
-          if (!head.ok) throw new Error(`CDN HEAD ${head.status}`);
-          const latestEtag = (head.headers.get('etag') ?? '').replace(/"/g, '');
-          if (catalogState && latestEtag && latestEtag === catalogState.etag) {
-            catalogState.lastCheckedAtMs = Date.now();
-            metric('pulse.catalog_sync', 1, { outcome: 'not_modified' });
-            return;
-          }
-          const fresh = await fetchLiveCatalogState();
-          const prev = catalogState;
-          catalogState = fresh;
-          syncSharedSitemapCache(fresh);
-          retireCatalogState(prev);
-        } catch (err) {
-          if (catalogState) {
-            // Back off 2 minutes on transient CDN check error instead of retrying every request
-            catalogState.lastCheckedAtMs = Date.now() - CATALOG_CHECK_INTERVAL_MS + 120_000;
-          }
-          console.error(
-            JSON.stringify({
-              message: 'background catalog hot-swap failed',
-              error: err instanceof Error ? err.message : String(err)
-            })
-          );
-        } finally {
-          catalogRefreshInFlight = false;
-        }
-      })();
-      try {
-        waitUntil(checkPromise);
-      } catch {
-        // Ignore outside Vercel runtime
-      }
+    if (Date.now() - catalogState.lastCheckedAtMs > CATALOG_CHECK_INTERVAL_MS) {
+      startCatalogRefresh();
     }
     return catalogState;
   }
@@ -243,6 +252,10 @@ async function ensureCatalogReady(): Promise<CatalogState> {
       }
       const cntRow = db.prepare(`SELECT COUNT(*) AS cnt FROM packages`).get() as { cnt: number };
       const bundledAgeMs = Date.now() - (Date.parse(meta.lastModified) || 0);
+      const needsImmediateCheck =
+        meta.sourceVersion !== 'fixture' &&
+        !process.env.VITEST &&
+        bundledAgeMs > CATALOG_CHECK_INTERVAL_MS;
       catalogState = createCatalogState({
         db,
         etag: meta.etag,
@@ -252,10 +265,13 @@ async function ensureCatalogReady(): Promise<CatalogState> {
         lastCheckedAtMs:
           meta.sourceVersion === 'fixture'
             ? Date.now()
-            : bundledAgeMs > CATALOG_CHECK_INTERVAL_MS
+            : needsImmediateCheck
               ? 0
               : Date.now() - CATALOG_CHECK_INTERVAL_MS + 10_000
       });
+      if (needsImmediateCheck) {
+        startCatalogRefresh();
+      }
       return catalogState;
     }
 
@@ -668,13 +684,20 @@ async function linkedPullRequest(packageId: string, pr: number): Promise<Infligh
   return item?.packageId.toLowerCase() === packageId.toLowerCase() ? item : undefined;
 }
 
-export async function getPackageBadgeTarget(packageId: string, pr?: number): Promise<{
+export async function getPackageBadgeTarget(
+  packageId: string,
+  pr?: number,
+  budgetMs = 2200
+): Promise<{
   pkg: PackageSummary | null;
   inflightPr: InflightPrItem | null;
 }> {
   if (!isValidWinGetPackageId(packageId)) {
     return { pkg: null, inflightPr: null };
   }
+  const deadlineAt = performance.now() + budgetMs;
+  const remainingMs = () => Math.round(deadlineAt - performance.now());
+
   const fastPkg = await getPackageSummaryFast(packageId);
   if (pr) {
     const linked = await linkedPullRequest(packageId, pr).catch(error => {
@@ -709,16 +732,17 @@ export async function getPackageBadgeTarget(packageId: string, pr?: number): Pro
     if (cached) {
       found = cached;
     } else {
+      const searchTimeout = Math.max(400, Math.min(1300, remainingMs() - 200));
       const searchQ = `repo:${WINGET_REPO} is:pr is:open "${packageId}" in:title`;
       const searchRes = await fetchJsonSafe<GitHubSearchResponse>(
         `https://api.github.com/search/issues?q=${encodeURIComponent(searchQ)}&per_page=3`,
         {
           headers: buildGitHubHeaders(),
-          signal: AbortSignal.timeout(1400)
+          signal: AbortSignal.timeout(searchTimeout)
         }
       );
       if (!Array.isArray(searchRes?.items) || searchRes.incomplete_results) {
-        if (backupBadgePr?.pr) return { pkg: fastPkg, inflightPr: backupBadgePr.pr };
+        if (backupBadgePr?.pr) return { pkg: fastPkg, inflightPr: { ...backupBadgePr.pr, stale: true } };
         throw new UpstreamUnavailable();
       }
       const rawItems = searchRes?.items ?? [];
@@ -731,16 +755,41 @@ export async function getPackageBadgeTarget(packageId: string, pr?: number): Pro
 
   let primaryPr = found[0] ?? null;
   if (primaryPr && primaryPr.stage === 'moderator' && primaryPr.queueRank === null) {
-    const exact = await getPrBadgeTarget(primaryPr.prNumber);
-    if (exact) primaryPr = exact;
+    const backupRanked =
+      backupBadgePr?.pr &&
+      backupBadgePr.pr.prNumber === primaryPr.prNumber &&
+      backupBadgePr.pr.queueRank !== null
+        ? { ...backupBadgePr.pr, stale: true }
+        : { ...primaryPr, stale: true };
+    const rankBudget = remainingMs() - 100;
+    if (rankBudget >= 350) {
+      const exact = await new Promise<InflightPrItem | null>((resolve) => {
+        const timer = setTimeout(() => resolve(backupRanked), rankBudget);
+        getPrBadgeTarget(primaryPr!.prNumber).then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val ?? backupRanked);
+          },
+          () => {
+            clearTimeout(timer);
+            resolve(backupRanked);
+          }
+        );
+      });
+      if (exact) primaryPr = exact;
+    } else {
+      primaryPr = backupRanked;
+    }
   }
 
-  scheduleDetached(
-    Promise.all([
-      cacheSet(freshBadgeKey, { pr: primaryPr }, 240),
-      cacheSet(backupBadgeKey, { pr: primaryPr }, 7 * 86400)
-    ])
-  );
+  if (!primaryPr?.stale) {
+    scheduleDetached(
+      Promise.all([
+        cacheSet(freshBadgeKey, { pr: primaryPr }, 240),
+        cacheSet(backupBadgeKey, { pr: primaryPr }, 7 * 86400)
+      ])
+    );
+  }
 
   return { pkg: fastPkg, inflightPr: primaryPr };
 }
@@ -943,8 +992,29 @@ export async function getRecentUpdates(): Promise<UpdatesResponse> {
   return { status: snapshotStatus(snap), syncedAt: snap.syncedAt, catalogUpdatedAt: cat.lastModified, ...sample };
 }
 
-export async function getOverviewData(): Promise<OverviewResponse> {
-  const cat = await ensureCatalogReady();
+export async function getOverviewData(forceRefresh = false): Promise<OverviewResponse> {
+  let cat = await ensureCatalogReady();
+  if (
+    cat.sourceVersion !== 'fixture' &&
+    (catalogRefreshPromise || (forceRefresh && !process.env.VITEST && Date.now() - cat.lastCheckedAtMs > 60_000))
+  ) {
+    const refresh = startCatalogRefresh();
+    const graceMs = forceRefresh ? 4500 : 850;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, graceMs);
+      refresh.then(
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        () => {
+          clearTimeout(timer);
+          resolve();
+        }
+      );
+    });
+    if (catalogState) cat = catalogState;
+  }
   const snap = await ensurePrSnapshot(cat, SNAPSHOT_GRACE_MS);
 
   const sortedQueue = [...snap.inflightPrs].sort((a, b) => {

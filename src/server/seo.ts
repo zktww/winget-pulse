@@ -727,6 +727,9 @@ export async function renderSeoHtml(
     }
   } else if (cleanPath === '/queue') {
     activeNav = 'queue';
+    if (['filter', 'sort', 'q', 'page'].some((k) => searchParams.get(k)?.trim())) {
+      robotsMeta = '<meta name="robots" content="noindex, follow" />';
+    }
     title = isEn
       ? 'Queue Radar — Live microsoft/winget-pkgs PR Pipeline & Backlog Telemetry | WinGet Pulse'
       : '队列雷达 — microsoft/winget-pkgs 实时审核分布与吞吐趋势 | WinGet Pulse';
@@ -899,9 +902,17 @@ export async function renderSeoHtml(
     activeNav = 'pack';
     const { ids: rawIds } = readPackIds(searchParams);
     let ids = rawIds;
-    const matchedPreset = findPresetPackByKey(searchParams.get('preset'));
+    const rawPreset = searchParams.get('preset')?.trim() ?? '';
+    const matchedPreset = findPresetPackByKey(rawPreset);
     if (ids.length === 0 && matchedPreset) {
       ids = [...matchedPreset.ids];
+    }
+    const hasCustomTitle = Boolean(searchParams.get('title')?.trim());
+    const isUpgradePack = searchParams.get('mode') === 'upgrade';
+    const isCuratedPackEntry =
+      rawIds.length === 0 && !hasCustomTitle && !isUpgradePack && (!rawPreset || Boolean(matchedPreset));
+    if (!isCuratedPackEntry) {
+      robotsMeta = '<meta name="robots" content="noindex, follow" />';
     }
     const customPackTitle = (
       searchParams.get('title') ??
@@ -909,7 +920,6 @@ export async function renderSeoHtml(
     )
       .trim()
       .slice(0, 48);
-    const isUpgradePack = searchParams.get('mode') === 'upgrade';
     if (ids.length > 0) {
       const sample = ids.slice(0, 4).join(' · ');
       const actionLabelZh = isUpgradePack ? '批量升级清单' : '批量装机单';

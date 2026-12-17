@@ -228,6 +228,18 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     const aiSignals = parseSeoSignals(aiPackSeo.html);
     expect(aiSignals.canonicals).toEqual(['https://winget.zktww.cn/pack?preset=ai-local']);
     expect(aiPackSeo.html).toContain('Ollama.Ollama');
+    expect(aiPackSeo.html).not.toContain('noindex');
+
+    const barePackSeo = await renderSeoHtml('/pack', new URLSearchParams());
+    expect(barePackSeo.html).not.toContain('noindex');
+
+    // Ad-hoc user pack URLs, unknown preset keys, and filtered queue queries stay crawl-budget safe (noindex)
+    const adhocPackSeo = await renderSeoHtml('/pack', new URLSearchParams('ids=Git.Git,7zip.7zip'));
+    expect(adhocPackSeo.html).toContain('content="noindex, follow"');
+    const unknownPresetSeo = await renderSeoHtml('/pack', new URLSearchParams('preset=nonexistent-pack'));
+    expect(unknownPresetSeo.html).toContain('content="noindex, follow"');
+    const filteredQueueSeo = await renderSeoHtml('/queue', new URLSearchParams('filter=newpkg&page=3'));
+    expect(filteredQueueSeo.html).toContain('content="noindex, follow"');
 
     const coreSitemap = await renderCoreSitemapXml();
     for (const preset of PRESET_PACKS) {

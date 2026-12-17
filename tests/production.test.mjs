@@ -247,3 +247,39 @@ test('rechecks ?audit= sequentially so concurrent uncached probes do not fan out
   assert.equal(maxAuditConcurrency, 1);
   assert.equal(monitor.reports.find(r => r.name === 'sitemap').rechecked, true);
 });
+
+test('passes ?refresh=1 on overview retry so stale CDN snapshots do not mask a completed catalog hot-swap', async () => {
+  const monitor = fixture({ sourceAge: 10 });
+  const overviewQueries = [];
+  const baseFetch = async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname === '/api/v2/overview') {
+      overviewQueries.push(url.search);
+      const isRefresh = url.searchParams.get('refresh') === '1';
+      return Response.json({
+        status: 'fresh',
+        syncedAt: ago(2),
+        cdnMeta: {
+          totalPackages: packages.length,
+          lastModified: ago(isRefresh ? 10 : 420),
+          sourceVersion: isRefresh ? 'live' : 'bundled'
+        }
+      });
+    }
+    if (url.pathname === '/cache/source2.msix') {
+      return new Response(null, { headers: { 'last-modified': ago(10) } });
+    }
+    monitor.calls[url.pathname] = (monitor.calls[url.pathname] ?? 0) + 1;
+    return monitor.endpoints[url.pathname](monitor.calls[url.pathname]);
+  };
+  const failed = await checkProduction({
+    fetchImpl: baseFetch,
+    retry: true,
+    clock: () => now,
+    pause: async ms => { monitor.pauses.push(ms); },
+    report: line => monitor.reports.push(JSON.parse(line))
+  });
+  assert.deepEqual(failed, []);
+  assert.deepEqual(overviewQueries, ['', '?refresh=1']);
+  assert.deepEqual(monitor.pauses, [60_000]);
+});

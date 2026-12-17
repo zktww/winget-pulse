@@ -142,6 +142,41 @@ describe('snapshot and failure semantics', () => {
     expect(publicationOf({...item, publishedVersion: null})).toBe('unconfirmed');
     expect(publicationOf({...item, publishedVersion: null, mergedAt: new Date().toISOString()})).toBe('pending');
   });
+
+  it('retains the in-review PR badge and 7-day ranked backup when secondary rank lookup stalls near the badge deadline', async () => {
+    vi.useFakeTimers();
+    const { app } = await import('./app');
+    const never = new Promise<Response>(() => {});
+    let stallPull = true;
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(url);
+      if (u.pathname === '/search/issues' && (u.searchParams.get('q') ?? '').includes('zktww.ChatGPTInstaller')) {
+        return Response.json({ total_count: 1, incomplete_results: false, items: [pull(482214, 'zktww.ChatGPTInstaller')] });
+      }
+      if (u.pathname.endsWith('/pulls/482214') && stallPull) return never;
+      return github(url);
+    });
+    const coldPromise = app.request('/badge/pkg/zktww.ChatGPTInstaller.svg');
+    await vi.advanceTimersByTimeAsync(2300);
+    const coldRes = await coldPromise;
+    expect(coldRes.status).toBe(200);
+    expect(coldRes.headers.get('cdn-cache-control')).toContain('s-maxage=15');
+    const coldSvg = await coldRes.text();
+    expect(coldSvg).not.toContain('unlisted');
+    expect(coldSvg).toContain('in queue v1.0');
+
+    // Once one healthy lookup populates the 7-day backup, a subsequent stall keeps the ranked badge.
+    stallPull = false;
+    const warmSvg = await (await app.request('/badge/pkg/zktww.ChatGPTInstaller.svg')).text();
+    expect(warmSvg).toContain('#1/1');
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    stallPull = true;
+    const backupPromise = app.request('/badge/pkg/zktww.ChatGPTInstaller.svg');
+    await vi.advanceTimersByTimeAsync(2300);
+    const backupRes = await backupPromise;
+    expect(backupRes.headers.get('cdn-cache-control')).toContain('s-maxage=15');
+    expect(await backupRes.text()).toContain('#1/1');
+  });
 });
 
 describe('version links', () => {

@@ -25,6 +25,7 @@ import {
   getPackageVersions,
   getPrBadgeTarget,
   getPrDiagnosis,
+  isCatalogRefreshPending,
   listCatalogPackages,
   queryQueuePage,
   searchUnified
@@ -180,10 +181,12 @@ app.get('/api/config', (c) => {
 
 for (const path of ['/api/overview', '/api/v2/overview']) app.get(path, async (c) => {
   const t0 = performance.now();
-  const overview = await getOverviewData();
+  const forceRefresh = c.req.query('refresh') === '1';
+  const overview = await getOverviewData(forceRefresh);
   safeMetric('pulse.api.overview_ms', Math.round(performance.now() - t0), { outcome: 'ok' });
-  if (overview.status !== 'fresh' || c.req.query('refresh') === '1') {
+  if (overview.status !== 'fresh' || forceRefresh || isCatalogRefreshPending()) {
     c.header('Cache-Control', 'no-store');
+    c.header('CDN-Cache-Control', 'no-store');
   } else {
     c.header('CDN-Cache-Control', REALTIME_CDN_CACHE);
     c.header('Cache-Control', REALTIME_BROWSER_CACHE);
@@ -484,14 +487,14 @@ async function handlePackageBadge(
   }
   const startedAt = performance.now();
   const { pkg, inflightPr } = await withDeadline(
-    getPackageBadgeTarget(pkgId),
+    getPackageBadgeTarget(pkgId, undefined, 2200),
     BADGE_ORIGIN_DEADLINE_MS,
     { pkg: null, inflightPr: null }
   );
   const state = pkg?.latestVersion ? 'published' : inflightPr ? 'inflight' : 'missing';
   const isHealthy = Boolean(
     pkg?.latestVersion ||
-      (inflightPr && (inflightPr.stage !== 'moderator' || inflightPr.queueRank !== null))
+      (inflightPr && !inflightPr.stale && (inflightPr.stage !== 'moderator' || inflightPr.queueRank !== null))
   );
   safeMetric('pulse.badge.pkg', 1, { state, healthy: isHealthy ? 'true' : 'false' });
   safeMetric('pulse.badge.pkg.duration_ms', Math.round(performance.now() - startedAt));

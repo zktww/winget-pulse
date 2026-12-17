@@ -101,8 +101,8 @@ async function checkSitemaps(request, now) {
   }
 }
 
-// A run shares a single overview snapshot. A retry reads a new one only if needed.
-function probes(fetchImpl, now) {
+// A run shares a single overview snapshot. A retry requests a fresh origin check.
+function probes(fetchImpl, now, attempt = 1) {
   async function request(path, types) {
     const head = path === source;
     const response = await fetchImpl(head ? source : origin + path, {
@@ -120,7 +120,7 @@ function probes(fetchImpl, now) {
   }
   const json = async path => (await request(path, ['application/json'])).json();
   let snapshot;
-  const overview = () => snapshot ??= json('/api/v2/overview');
+  const overview = () => snapshot ??= json(attempt > 1 ? '/api/v2/overview?refresh=1' : '/api/v2/overview');
 
   return {
     async health() {
@@ -177,7 +177,7 @@ export async function checkProduction({
 } = {}) {
   let pending;
   for (let attempt = 1; attempt <= (retry ? 2 : 1); attempt++) {
-    const checks = probes(fetchImpl, clock());
+    const checks = probes(fetchImpl, clock(), attempt);
     const results = await Promise.all((pending ?? Object.keys(checks)).map(async name => {
       const start = performance.now();
       const elapsed = () => Math.round(performance.now() - start);
