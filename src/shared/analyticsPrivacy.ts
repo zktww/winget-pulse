@@ -12,6 +12,8 @@ const FORBIDDEN_EVENT_PARAM_KEYS = new Set([
   'search_term',
   'q',
   'query',
+  'term',
+  'content',
   'snippet_prefix',
   'title',
   'filename',
@@ -20,6 +22,15 @@ const FORBIDDEN_EVENT_PARAM_KEYS = new Set([
   'ids',
   'email'
 ]);
+
+// GA4 gtag.js treats `source`, `medium`, and `campaign` on custom events as
+// campaign-attribution overrides (`cs`/`cm`/`cn`), which would overwrite the
+// visitor's real session source (e.g. `catalog / (not set)` under Unassigned).
+const RESERVED_GA_ATTRIBUTION_KEY_MAP: Record<string, string> = {
+  source: 'ui_source',
+  medium: 'ui_medium',
+  campaign: 'ui_campaign'
+};
 
 function isSafeAnalyticsPackageSegment(raw: string): boolean {
   const s = raw.trim();
@@ -183,13 +194,18 @@ export function sanitizeAnalyticsEventParams(
   if (!params) return {};
   const safe: Record<string, string | number | boolean> = {};
   for (const [key, val] of Object.entries(params)) {
-    if (FORBIDDEN_EVENT_PARAM_KEYS.has(key.toLowerCase())) {
+    const lower = key.toLowerCase();
+    if (FORBIDDEN_EVENT_PARAM_KEYS.has(lower)) {
+      continue;
+    }
+    const outKey = RESERVED_GA_ATTRIBUTION_KEY_MAP[lower] ?? key;
+    if (outKey !== key && Object.prototype.hasOwnProperty.call(params, outKey)) {
       continue;
     }
     if (typeof val === 'string') {
-      safe[key] = scrubPotentialPiiText(val).slice(0, 100);
+      safe[outKey] = scrubPotentialPiiText(val).slice(0, 100);
     } else if (typeof val === 'number' || typeof val === 'boolean') {
-      safe[key] = val;
+      safe[outKey] = val;
     }
   }
   return safe;

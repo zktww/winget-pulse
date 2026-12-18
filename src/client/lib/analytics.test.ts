@@ -260,10 +260,35 @@ describe('search funnel', () => {
     search.select('prior', 'pkg');
     search.select('private', 'pr');
     search.select('private', 'pr');
-    expect(events('search_query')).toEqual([{ source, result_count: 4, query_length: 7 }]);
-    expect(events('select_search_result')).toEqual([{ source, target_kind: 'pr' }]);
+    expect(events('search_query')).toEqual([{ ui_source: source, result_count: 4, query_length: 7 }]);
+    expect(events('select_search_result')).toEqual([{ ui_source: source, target_kind: 'pr' }]);
     expect(await beacons()).toEqual([{ event: 'search_query', source }, { event: 'select_search_result', source }]);
     expect(JSON.stringify(calls())).not.toMatch(/linked|prior|private/i);
+  });
+
+  it('remaps reserved GA4 campaign keys (source/medium/campaign) and drops term/content so custom events never overwrite session attribution', async () => {
+    const { events } = browser();
+    window.__WP_GA_ID__ = measurementId;
+    const { trackPageView, trackEvent } = await import('./analytics');
+    await trackPageView('/pack');
+    trackEvent('load_preset_pack', {
+      preset_key: 'ai-local',
+      count: 7,
+      source: 'home',
+      medium: 'shelf',
+      campaign: 'featured',
+      term: 'secret-term',
+      content: 'secret-content'
+    });
+    expect(events('load_preset_pack')).toEqual([
+      {
+        preset_key: 'ai-local',
+        count: 7,
+        ui_source: 'home',
+        ui_medium: 'shelf',
+        ui_campaign: 'featured'
+      }
+    ]);
   });
 
   it('counts confirmed misses separately and ignores stale results after clearing or navigating', async () => {

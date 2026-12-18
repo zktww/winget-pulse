@@ -133,10 +133,11 @@ export function App() {
 
   const watches = useWatchedPrs(locale, showToast);
   const [syncFailed, setSyncFailed] = useState(false);
+  const [staleRetriedStamp, setStaleRetriedStamp] = useState<string | null>(null);
   const lastFetch = useRef(0);
   const fetching = useRef(false);
   const fetchOverview = useCallback(
-    async (isManual = false) => {
+    async (isManual = false, silentStaleStamp?: string) => {
       if (fetching.current || document.visibilityState === 'hidden') return;
       fetching.current = true;
       if (lastFetch.current) setTrackingRefresh(n => n + 1);
@@ -150,6 +151,11 @@ export function App() {
         const json = (await res.json()) as OverviewResponse;
         setOverview(json);
         setSyncFailed(false);
+        if (json.status !== 'stale') {
+          setStaleRetriedStamp(null);
+        } else if (silentStaleStamp) {
+          setStaleRetriedStamp(silentStaleStamp);
+        }
       } catch {
         setSyncFailed(true);
       } finally {
@@ -180,7 +186,8 @@ export function App() {
   // timestamp instead of waiting for the next regular poll or repeatedly hitting GitHub.
   useEffect(() => {
     if (overview?.status !== 'stale') return;
-    const retry = window.setTimeout(() => void fetchOverview(false), 12_000);
+    const stamp = overview.syncedAt;
+    const retry = window.setTimeout(() => void fetchOverview(false, stamp), 12_000);
     return () => window.clearTimeout(retry);
   }, [overview?.status, overview?.syncedAt, fetchOverview]);
 
@@ -444,7 +451,11 @@ export function App() {
 
       {/* ============ ROUTE CONTENT ============ */}
       <main className="flex-1">
-        {(syncFailed || overview?.status === 'stale' || overview?.status === 'partial') && (
+        {(syncFailed ||
+          overview?.status === 'partial' ||
+          (overview?.status === 'stale' &&
+            (staleRetriedStamp === overview.syncedAt ||
+              Date.now() - (Date.parse(overview.syncedAt) || 0) >= 15 * 60_000))) && (
           <div role="status" className="tint-warn text-center text-[13px] py-2 px-4">
             {locale === 'zh' ? (overview ? '部分队列数据可能延迟' : '队列暂不可用，仍可搜索软件')
               : (overview ? 'Some queue data may be delayed' : 'Queue unavailable. Catalog search still works.')}
