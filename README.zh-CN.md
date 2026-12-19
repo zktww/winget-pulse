@@ -145,6 +145,9 @@ flowchart LR
 
 ### 运行监测与统计
 
+- `/api/health/eta` 在预测样本满 36 小时预警，满 48 小时或不可用时返回 503。Vercel 每天独立访问 `/api/health/jobs` 检查 GitHub 定时巡检是否漏跑。每日两次采集机会，同一 UTC 日只保留一份预测。
+- 自测时在新标签页打开[内部访问入口](https://winget.zktww.cn/#internal)，从页脚退出。`pnpm usage:report 7` 可按搜索和推荐入口查看直达详情后的首次复制或新增跟踪。
+
 - `pnpm check:production` 只读检查线上服务。`pnpm check:production --retry` 在一分钟后复查失败项。`pnpm seo:indexnow` 预览已部署站点相对本地基线的差异，构建不会通知搜索引擎。自动巡检与增量提交的触发条件见[验证说明](docs/verification.md)。
 - 维护者可在软件或 PR 页面复制 README、Release 片段。仅当声明的目标版本与目录一致时才提供该版本的安装命令。浏览器页脚可关闭本机访问统计。
 

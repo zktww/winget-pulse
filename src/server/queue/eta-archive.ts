@@ -120,16 +120,23 @@ async function download(token: string): Promise<EtaArchive | null> {
 // This index is shared by all PRs in one process. Never put the entire roster in a per-PR cache.
 let cached: EtaArchive | null = null;
 let expires = 0;
+let nextProbe = 0;
 let pending: Promise<EtaArchive | null> | undefined;
 
-export async function getEtaArchive(): Promise<EtaArchive | null> {
+export async function getEtaArchive({ recheckAgeMs }: { recheckAgeMs?: number } = {}): Promise<EtaArchive | null> {
   const token = process.env.ETA_HISTORY_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim();
   if (!token || process.env.VITEST || (process.env.WINGET_REPO && process.env.WINGET_REPO !== 'microsoft/winget-pkgs')) {
     return null;
   }
-  if (Date.now() < expires) return cached;
+  // Allow the monitor's one-minute retry to see a recovered GitHub download
+  // without invalidating a healthy snapshot or changing normal PR backoff.
+  const started = Date.now();
+  const probe = recheckAgeMs !== undefined && started >= nextProbe &&
+    (!cached?.merges?.durationsSeconds.length || started - Date.parse(cached.merges.at) >= recheckAgeMs);
+  if (started < expires && !probe) return cached;
   pending ??= download(token).catch(() => null).then(data => {
     const now = Date.now();
+    nextProbe = now + 45_000;
     if (data || !cached || now - Date.parse(cached.days.at(-1)!.at) > ARCHIVE_MAX_AGE_MS) cached = data;
     expires = data
       ? Math.min(now + CACHE_MS, Date.parse(data.days.at(-1)!.at) + ARCHIVE_MAX_AGE_MS)

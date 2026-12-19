@@ -192,7 +192,7 @@ export async function renderPrOgPng(
   const ver = pr?.targetVersion ? `v${pr.targetVersion.slice(0, 16)}` : '';
   const author = pr ? `@${pr.author}` : 'microsoft/winget-pkgs';
   const laneLabel = pr?.lane === 'newpkg' ? 'New-Package Queue' : 'Version Update Fast Lane';
-  const reference = diag?.newPackageEta && referenceText(diag.newPackageEta, 'en');
+  const reference = diag?.newPackageEta && referenceText(diag.newPackageEta, 'en', diag.etaPending);
   const etaText = reference?.value ?? formatEtaEn(pr);
   const rankText =
     pr?.queueRank && pr.laneTotal

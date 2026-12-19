@@ -203,14 +203,19 @@ export function PrDetailView({
     const timer = window.setTimeout(async () => {
       lastRefresh.current = refreshKey;
       try {
-        const result = await fetch(`/api/prs/${prNumber}${poll ? '' : '?eta=refresh'}`, { signal: controller.signal });
-        if (!result.ok) return;
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+        const result = await fetch(`/api/prs/${prNumber}${poll ? '' : '?eta=refresh'}`, { signal });
+        if (!result.ok) throw new Error('PR refresh failed');
         const next = await result.json() as PrEstimatorResponse;
-        if (!controller.signal.aborted && next.pr.prNumber === prNumber) {
-          setData(poll ? next : { ...next, etaPending: false });
-          syncWatchedRef.current?.(next.pr);
-        }
-      } catch { /* A missing trend must not hide the PR. */ }
+        if (controller.signal.aborted) return;
+        if (next.pr.prNumber !== prNumber) throw new Error('Unexpected PR');
+        setData(poll ? next : { ...next, etaPending: false });
+        syncWatchedRef.current?.(next.pr);
+      } catch {
+        // End the single archive retry even on timeout. The original response
+        // still carries a labelled fallback sample or an unavailable reason.
+        if (!controller.signal.aborted && data.etaPending) setData({ ...data, etaPending: false });
+      }
     }, poll ? 0 : 1800);
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [data, prNumber, loading, refreshKey]);
@@ -311,7 +316,7 @@ export function PrDetailView({
 
   const { pr, aheadInLane, passedInLane, fixCommand, localTestCommand } = data;
   const eta = formatEtaRange(pr, locale);
-  const reference = data.newPackageEta && referenceText(data.newPackageEta, locale);
+  const reference = data.newPackageEta && referenceText(data.newPackageEta, locale, data.etaPending);
   const isSynced = pr.publication === 'published';
   const isMerged = Boolean(pr.mergedAt);
 
@@ -655,7 +660,7 @@ export function PrDetailView({
         </div>
 
         {data.newPackageEta ? (
-          <NewPackageReference eta={data.newPackageEta} locale={locale} onRetry={triggerRetry} />
+          <NewPackageReference eta={data.newPackageEta} pending={data.etaPending} locale={locale} onRetry={triggerRetry} />
         ) : (
           <div className="rounded-3xl p-6" style={{ background: 'var(--s1)' }}>
             <div className="text-[12px]" style={{ color: 'var(--muted)' }}>
@@ -677,7 +682,7 @@ export function PrDetailView({
           </div>
         )}
       </div>
-      {data.newPackageEta && <RankTrend key={pr.prNumber} points={data.newPackageEta.rankHistory} locale={locale} />}
+      {data.newPackageEta && !data.etaPending && <RankTrend key={pr.prNumber} points={data.newPackageEta.rankHistory} locale={locale} />}
 
       {/* Actionable Guidance Banner */}
       {pr.publication && !isSynced ? (
@@ -943,11 +948,12 @@ export function PrDetailView({
           <div className="mt-3 flex items-center gap-2">
             <button
               type="button"
+              disabled={data.etaPending}
               onClick={() => {
                 downloadPrSharePng(data, locale);
                 onToast(locale === 'zh' ? '正在导出高清 PNG 分享卡…' : 'Downloading PNG card…');
               }}
-              className="h-8 px-3.5 rounded-lg text-[12px] font-semibold text-white cursor-pointer"
+              className="h-8 px-3.5 rounded-lg text-[12px] font-semibold text-white cursor-pointer disabled:opacity-50 disabled:cursor-wait"
               style={{ background: 'var(--brand)' }}
             >
               {locale === 'zh' ? '⬇ 保存 PNG 卡片' : '⬇ Save PNG'}

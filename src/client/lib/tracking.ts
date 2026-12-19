@@ -1,7 +1,8 @@
 import type { Publication } from '../../shared/publication';
 import { releaseState, type ReleaseSource } from '../../shared/release';
 import type { InflightPrItem, PrLane, PrStage } from '../../shared/types';
-import { trackEvent } from './analytics';
+import { FIRST_WATCH } from '../../shared/analyticsPrivacy';
+import { analyticsEnabled, trackEvent } from './analytics';
 
 export const WATCH_STORAGE_KEY = 'wp-watched-prs:v1';
 export interface WatchedPrEntry {
@@ -115,8 +116,8 @@ export async function fetchBatches<T>(
   return failed;
 }
 
-const FIRST_WATCH = 'wp-first-watch:v1';
 export function rememberFirstWatch() {
+  if (!analyticsEnabled()) return;
   try {
     if (localStorage.getItem(FIRST_WATCH)) return;
     localStorage.setItem(FIRST_WATCH, String(Date.now()));
@@ -126,6 +127,7 @@ export function rememberFirstWatch() {
 
 // Local time comparison only. No app IDs, version strings or timestamps in event payloads.
 function countOnReturn(event: 'watch_return_7d' | 'watch_action_7d', key: string, now: number) {
+  if (!analyticsEnabled()) return;
   try {
     const first = Number(localStorage.getItem(FIRST_WATCH));
     if (!first || now <= first || now - first > 7 * 86_400_000 ||

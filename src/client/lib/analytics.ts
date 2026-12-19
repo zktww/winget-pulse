@@ -1,6 +1,8 @@
-import { ALLOWED_UI_EVENTS, normalizeUiEvent, type SearchSource, type UiEvent } from '../../shared/events';
 import {
-  allowAnalytics, ANALYTICS_OPT_OUT, sanitizeAnalyticsEventParams,
+  ALLOWED_UI_EVENTS, DETAIL_ACTIONS, normalizeUiEvent, type DetailEntry, type SearchSource, type UiEvent
+} from '../../shared/events';
+import {
+  allowAnalytics, ANALYTICS_OPT_OUT, FIRST_WATCH, INTERNAL_HASH, INTERNAL_VISIT, sanitizeAnalyticsEventParams,
   sanitizeAnalyticsLocation,
   sanitizeAnalyticsTitle
 } from '../../shared/analyticsPrivacy';
@@ -23,6 +25,27 @@ type EventParams = Record<string, string | number | boolean>;
 // Children can report a visible section before the parent records its first route.
 // Only GA waits for this page view. First-party events remain independent.
 let earlyEvents: { name: string; params: EventParams }[] | undefined = [];
+
+// A result click can credit just one successful copy or follow on the detail
+// page it opens. Do not persist or send a query, path or visitor ID for this.
+let referral: { entry: DetailEntry; prefix: '/p/' | '/pr/'; path?: string } | undefined;
+
+function creditDetailAction(event: UiEvent, params?: EventParams) {
+  if (event.event === 'select_search_result' && event.source) {
+    const kind = params?.target_kind;
+    referral = kind === 'pr' || kind === 'pkg'
+      ? { entry: event.source, prefix: kind === 'pr' ? '/pr/' : '/p/' } : undefined;
+  } else if (event.event === 'discovery_click' && event.placement) {
+    referral = event.destination === 'package' ? { entry: event.placement, prefix: '/p/' } : undefined;
+  } else if (referral?.path && referral.path === window.location.pathname &&
+      DETAIL_ACTIONS.some(action => action === event.event)) {
+    // Palette copies can also happen over a detail page.
+    if (event.event.startsWith('copy_') && (params?.source !== 'detail' ||
+        (typeof params.package_id === 'string' && referral.path !== '/p/' + encodeURIComponent(params.package_id)))) return;
+    event.detail_entry = referral.entry;
+    referral = undefined;
+  }
+}
 
 // Keep only an enum and a local clock. No persistent identifier, URL, package or PR number.
 function recordShareVisit(location: string) {
@@ -49,14 +72,43 @@ function recordShareVisit(location: string) {
   return { source, returnSource };
 }
 
+let sessionUnavailable = false;
 export function analyticsDisabled() {
-  try { return window.localStorage.getItem(ANALYTICS_OPT_OUT) === '1'; }
+  try { return sessionUnavailable || window.localStorage.getItem(ANALYTICS_OPT_OUT) === '1'; }
   catch { return true; }
 }
 
+// A private bookmark can suppress even the first visit. The fragment never
+// reaches the server and is removed from the address bar before links are shared.
+let internalVisit = false;
+export function initInternalVisit() {
+  internalVisit = window.location.hash === INTERNAL_HASH;
+  sessionUnavailable = false;
+  try {
+    if (internalVisit) {
+      window.sessionStorage.setItem(INTERNAL_VISIT, '1');
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+    } else {
+      internalVisit = window.sessionStorage.getItem(INTERNAL_VISIT) === '1';
+    }
+  } catch { sessionUnavailable = true; /* Keep any explicit exclusion in memory. */ }
+}
+
+export function isInternalVisit() {
+  return internalVisit || window.location.hash === INTERNAL_HASH;
+}
+
+export function endInternalVisit() {
+  try { window.sessionStorage.removeItem(INTERNAL_VISIT); } catch { /* Storage denied. */ }
+  if (window.location.hash === INTERNAL_HASH) {
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+  }
+  window.location.reload();
+}
+
 export function analyticsEnabled() {
-  return typeof window !== 'undefined' &&
-    allowAnalytics(window.location.hostname, !!window.navigator.webdriver, analyticsDisabled());
+  return typeof window !== 'undefined' && !isInternalVisit() &&
+    allowAnalytics(window.location.hostname, !!window.navigator.webdriver, analyticsDisabled(), window.navigator.userAgent);
 }
 
 export function toggleAnalytics() {
@@ -65,7 +117,10 @@ export function toggleAnalytics() {
     if (analyticsDisabled()) {
       earlyEvents = undefined;
       sessionSource = undefined;
-      window.localStorage.removeItem?.(SHARE_VISIT);
+      referral = undefined;
+      for (const key of [SHARE_VISIT, FIRST_WATCH, FIRST_WATCH + ':return', FIRST_WATCH + ':action']) {
+        window.localStorage.removeItem(key);
+      }
     }
     window.location.reload();
   } catch { /* Storage blocked. Keep analytics disabled. */ }
@@ -159,6 +214,11 @@ export async function ensureAnalyticsReady(): Promise<string | null> {
 export async function trackPageView(pathname: string, title?: string): Promise<void> {
   if (!analyticsEnabled()) return;
   const ctx = buildCurrentSanitizedContext(pathname, title);
+  if (referral) {
+    const path = ctx.pagePath.split('?')[0];
+    if (!referral.path && path.startsWith(referral.prefix) && !path.includes('[redacted]')) referral.path = path;
+    if (referral.path !== path) referral = undefined;
+  }
   const gaId = await ensureAnalyticsReady();
   const queued = earlyEvents;
   earlyEvents = undefined;
@@ -219,8 +279,12 @@ export function trackEvent(eventName: string, params?: EventParams): void {
   if (!analyticsEnabled()) return;
   const firstParty = normalizeUiEvent({ ...params, event: eventName });
   if (!firstParty && ALLOWED_UI_EVENTS.has(eventName)) return;
-  if (firstParty) sendFirstParty(firstParty);
+  if (firstParty) {
+    creditDetailAction(firstParty, params);
+    sendFirstParty(firstParty);
+  }
   const safeParams = sanitizeAnalyticsEventParams(params);
+  if (firstParty?.detail_entry) safeParams.detail_entry = firstParty.detail_entry;
   if (earlyEvents) {
     if (earlyEvents.length < 20) earlyEvents.push({ name: eventName, params: safeParams });
     return;

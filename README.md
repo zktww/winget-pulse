@@ -164,6 +164,9 @@ flowchart LR
 
 ### Monitoring and analytics
 
+- `/api/health/eta` warns when the last review sample is 36 hours old and returns 503 at 48 hours or when unavailable. A daily Vercel job checks `/api/health/jobs` for missed GitHub schedules. The second daily observation run reuses a successful sample from the same UTC day.
+- Use [internal mode](https://winget.zktww.cn/#internal) in a new tab for checks without analytics. Exit from the footer. Entry-level action counts in `pnpm usage:report 7` include only the first eligible copy or follow per directly opened detail page.
+
 - `pnpm check:production` probes the live service. Append `--retry` to repeat failed checks after one minute. `pnpm seo:indexnow` previews changed URLs on the deployed site against a local baseline. Builds do not notify search engines. See [verification notes](docs/verification.md).
 - Maintainers can copy README and Release snippets from package or PR pages. Version-specific install commands require a matching catalog entry. The footer lets visitors opt out of analytics on the current device.
 

@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InflightPrItem } from '../../shared/types';
-import { trackEvent } from './analytics';
+import { analyticsEnabled, trackEvent } from './analytics';
 import { getLibrary, mergeCatalogVersion, recordVisit, saveLibrary } from './packageLibrary';
 import {
   changeKey, countWatchAction, countWatchReturn, fetchBatches, markPrRead, mergeLivePrIntoWatched, readWatchedPrs,
   rememberFirstWatch, startPrWatch, WATCH_STORAGE_KEY
 } from './tracking';
 
-vi.mock('./analytics', () => ({ trackEvent: vi.fn() }));
+vi.mock('./analytics', () => ({ trackEvent: vi.fn(), analyticsEnabled: vi.fn(() => true) }));
 
 const pr: InflightPrItem = {
   prNumber: 505199, packageId: 'TylerHats.SyncCrest', title: 'New version', packageName: 'SyncCrest',
@@ -95,6 +95,19 @@ describe('PR and target tracking', () => {
 });
 
 describe('package tracking', () => {
+  it('does not prime or consume attribution counters during an internal visit', () => {
+    const now = Date.now();
+    vi.mocked(analyticsEnabled).mockReturnValueOnce(false);
+    rememberFirstWatch();
+    expect(localStorage.getItem('wp-first-watch:v1')).toBeNull();
+    rememberFirstWatch();
+    vi.mocked(analyticsEnabled).mockReturnValueOnce(false);
+    countWatchReturn(now + 2 * 86_400_000);
+    expect(localStorage.getItem('wp-first-watch:v1:return')).toBeNull();
+    countWatchReturn(now + 2 * 86_400_000);
+    expect(vi.mocked(trackEvent).mock.calls).toEqual([['watch_first'], ['watch_return_7d']]);
+  });
+
   it('keeps the acknowledged and latest versions unchanged on detail visits and stale refreshes', () => {
     const saved = { id: 'Git.Git', name: 'Git', version: '1.0', favorite: true };
     const changed = mergeCatalogVersion(saved, '2.0', pr.checkedAt);

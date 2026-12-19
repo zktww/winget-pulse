@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { usageReport } from './usage.js';
 import { github } from '../../tests/github.js';
@@ -75,6 +76,54 @@ it('aggregates only approved dimensions, splitting by Beijing date, never by vis
     { date: '2026-12-16', ui: [{ event: 'watch_first', count: 1 }] }
   ] });
   expect(JSON.stringify([data, metric.mock.calls])).not.toMatch(/secret|private|unknown|example.net/);
+});
+
+it('guards the cached GA bootstrap before the React app loads', async () => {
+  vi.stubEnv('GA_MEASUREMENT_ID', 'G-TEST000000');
+  const { renderSeoHtml } = await import('./seo');
+  const { html } = await renderSeoHtml('/guides', new URLSearchParams());
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .find(match => match[1].includes('window.__WP_GA_ID__'))?.[1];
+  expect(script).toBeTruthy();
+  function run({ hash = '', userAgent = 'Mozilla/5.0', optOut = false, internal = false, webdriver = false,
+    hostname = 'winget.zktww.cn' } = {}) {
+    const window = {};
+    const appendChild = vi.fn();
+    runInNewContext(script!, {
+      window, location: { hostname, hash }, navigator: { userAgent, webdriver },
+      document: { createElement: () => ({}), head: { appendChild } },
+      localStorage: { getItem: (key: string) => optOut && key === 'wp-analytics-disabled' ? '1' : null },
+      sessionStorage: { getItem: (key: string) => internal && key === 'wp-internal-visit' ? '1' : null }
+    });
+    return appendChild.mock.calls.length;
+  }
+  expect(run()).toBe(1);
+  for (const options of [{ hash: '#internal' }, { internal: true }, { optOut: true },
+    { userAgent: 'Reflectionbot/1.0' }, { userAgent: 'Googlebot' }, { userAgent: 'Chrome-Lighthouse' },
+    { webdriver: true }, { hostname: 'winget-pulse-preview.vercel.app' }]) {
+    expect(run(options)).toBe(0);
+  }
+});
+
+it('rejects crawler and cross-origin UI traffic before writing usage or sending custom metrics', async () => {
+  const { app } = await import('./app');
+  const post = (headers: Record<string, string>) => app.request('https://winget.zktww.cn/api/event', {
+    ...event({ event: 'watch_target', detail_entry: 'queue', q: 'private' }),
+    headers: { 'content-type': 'application/json', ...headers }
+  });
+  for (const agent of ['Reflectionbot/1.0', 'Slackbot', 'HeadlessChrome/146', 'Googlebot', 'Google-InspectionTool']) {
+    expect((await post({ 'user-agent': agent, 'sec-fetch-site': 'same-origin' })).status).toBe(204);
+  }
+  await post({});
+  await post({ 'sec-fetch-site': 'same-origin', origin: 'https://example.test' });
+  vi.stubEnv('VERCEL_ENV', 'preview');
+  await post({ 'sec-fetch-site': 'same-origin' });
+  expect(metric).not.toHaveBeenCalled();
+  vi.stubEnv('VERCEL_ENV', 'production');
+  await post({ origin: 'https://winget.zktww.cn', 'user-agent': 'Mozilla/5.0' });
+  expect(metric.mock.calls).toEqual([['pulse.ui_event', 1, { event: 'watch_target', detail_entry: 'queue' }]]);
+  const report = await (await app.request(endpoint + '?days=1', auth)).json() as Report;
+  expect(report.days[0].ui).toEqual([{ event: 'watch_target', detail_entry: 'queue', count: 1 }]);
 });
 
 it('attributes only resolved public badge targets and excludes crawlers and site previews', async () => {

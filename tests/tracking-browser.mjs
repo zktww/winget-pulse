@@ -29,9 +29,14 @@ export async function checkTracking(page) {
     });
     return route.fulfill({ json: { items } });
   };
-  const mockPackages = route => route.fulfill({ json: {
-    catalogUpdatedAt: '2100-01-01T00:00:00Z', items: [{ id: 'Git.Git', latestVersion: '2.0' }]
-  }});
+  let packageChecks = 0;
+  let catalogStamp = '2100-01-01T00:00:00Z';
+  const mockPackages = route => {
+    packageChecks++;
+    return route.fulfill({ json: {
+      catalogUpdatedAt: catalogStamp, items: [{ id: 'Git.Git', latestVersion: '2.0' }]
+    }});
+  };
   await page.route(prs, mockPrs);
   await page.route(packages, mockPackages);
   try {
@@ -77,6 +82,39 @@ export async function checkTracking(page) {
     await following.getByText('Sample.App11', { exact: true }).waitFor();
     assert.equal(await mark.count(), 0);
     assert.equal((await records()).length, 13);
+
+    // Arriving overview metadata must not cause another package lookup.
+    // If its snapshot is newer, show a warning until the explicit retry.
+    await page.evaluate(key => localStorage.removeItem(key), watchKey);
+    const { app } = await import('../src/server/app.ts');
+    const overview = await (await app.request('/api/v2/overview')).json();
+    overview.cdnMeta.lastModified = '2100-01-02T00:00:00Z';
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    const overviewRoute = '**/api/v2/overview';
+    const delayedOverview = async route => {
+      await hold;
+      return route.fulfill({ json: overview });
+    };
+    await page.route(overviewRoute, delayedOverview);
+    try {
+      packageChecks = 0;
+      const checked = page.waitForResponse(res => res.url().includes('/api/packages/batch?'));
+      await page.goto('http://localhost/?view=following&lang=zh');
+      await checked;
+      await following.getByText('跟踪更新', { exact: true }).waitFor();
+      release();
+      const warning = following.getByText(/部分查询失败/);
+      await warning.waitFor();
+      assert.equal(packageChecks, 1);
+      catalogStamp = overview.cdnMeta.lastModified;
+      await following.getByRole('button', { name: '重试' }).click();
+      await warning.waitFor({ state: 'hidden' });
+      assert.equal(packageChecks, 2);
+    } finally {
+      release();
+      await page.unroute(overviewRoute, delayedOverview);
+    }
   } finally {
     await page.unroute(prs, mockPrs);
     await page.unroute(packages, mockPackages);

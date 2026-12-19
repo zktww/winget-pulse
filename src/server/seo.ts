@@ -1,7 +1,7 @@
 import { picks, suggestTopic } from '../shared/discovery.js';
 import { referenceText } from '../shared/newPackageEta.js';
 import {
-  CATALOG_CATEGORIES, CATALOG_PAGE_SIZE, catalogCategory, catalogHeading,
+  CATALOG_CATEGORIES, CATALOG_PAGE_SIZE, catalogCategory, catalogHeading, isCatalogMode,
   catalogPageNumbers, catalogPath, catalogTitle
 } from '../shared/catalog.js';
 import { guideFor, guides, guidesForPackage } from '../shared/guides.js';
@@ -33,6 +33,9 @@ import { formatEtaRangeZh } from './svg-cards.js';
 import { findPresetPackByKey, PRESET_PACKS } from '../shared/presetPacks.js';
 import {
   ANALYTICS_OPT_OUT,
+  EXCLUDED_VISITOR_UA,
+  INTERNAL_HASH,
+  INTERNAL_VISIT,
   sanitizeAnalyticsLocation,
   sanitizeAnalyticsTitle
 } from '../shared/analyticsPrivacy.js';
@@ -62,20 +65,25 @@ function relatedTools(id: string, isEn: boolean) {
   </section>`;
 }
 
+type ShellNav = 'home' | 'packages' | 'queue' | 'pack' | 'following';
+
 function renderIsomorphicShell(opts: {
-  activeNav: 'home' | 'packages' | 'queue' | 'pack';
+  activeNav: ShellNav;
   isEn: boolean;
   altLangHref: string;
   mainHtml: string;
 }): string {
   const { activeNav, isEn, altLangHref, mainHtml } = opts;
   const langSuffix = isEn ? '?lang=en' : '';
-  const navDefs: Array<{ key: 'home' | 'packages' | 'queue' | 'pack'; href: string; label: string }> = [
+  const navDefs: Array<{ key: ShellNav; href: string; label: string }> = [
     { key: 'home', href: `/${langSuffix}`, label: isEn ? 'Home' : '首页' },
     { key: 'packages', href: `/packages${langSuffix}`, label: isEn ? 'Software' : '软件库' },
     { key: 'queue', href: `/queue${langSuffix}`, label: isEn ? 'Queue Radar' : '队列雷达' },
     { key: 'pack', href: `/pack${langSuffix}`, label: isEn ? 'Setup Pack' : '装机清单' }
   ];
+  if (activeNav === 'following') navDefs.push({
+    key: 'following', href: '/?view=following' + (isEn ? '&amp;lang=en' : ''), label: isEn ? 'Following' : '我的跟踪'
+  });
 
   const desktopNavHtml = navDefs
     .map((n) => {
@@ -299,7 +307,7 @@ function buildFaqSchema(isEn: boolean) {
 export async function renderSeoHtml(
   rawRoute: string,
   searchParams: URLSearchParams
-): Promise<{ html: string; status: number }> {
+): Promise<{ html: string; status: number; noStore: boolean }> {
   const cleanPath = (rawRoute.startsWith('/') ? rawRoute : `/${rawRoute}`).replace(/\/+$/, '') || '/';
   const isEn = searchParams.get('lang')?.toLowerCase() === 'en';
 
@@ -332,9 +340,29 @@ export async function renderSeoHtml(
   let status = 200;
   let robotsMeta = '';
   const langSuffix = isEn ? '?lang=en' : '';
-  let activeNav: 'home' | 'packages' | 'queue' | 'pack' = 'home';
+  let activeNav: ShellNav = 'home';
+  let noStore = false;
 
-  if (cleanPath === '/') {
+  if (cleanPath === '/following' || (cleanPath === '/' && searchParams.get('view') === 'following')) {
+    // No catalog lookup or personal data in this shell. Only the browser can
+    // tell whether there are follows, so avoid rendering a false empty state.
+    activeNav = 'following';
+    noStore = true;
+    const heading = isEn ? 'Following' : '我的跟踪';
+    title = heading + ' — WinGet Pulse';
+    description = isEn ? 'Your followed apps and pull requests are saved only in this browser.'
+      : '你跟踪的软件和 PR 仅保存在此浏览器中。';
+    canonical = SITE_ORIGIN + '/?view=following';
+    robotsMeta = '<meta name="robots" content="noindex, follow" />';
+    ssrBodyHtml = `<section class="max-w-6xl mx-auto px-4 sm:px-5 py-6 sm:py-10">
+      <h1 class="text-2xl font-bold mb-5">${heading}</h1>
+      <div class="rounded-2xl p-5 border border-[var(--line)]">
+        <p class="text-sm text-[var(--muted)]">${description}</p>
+        <div role="status" class="mt-3 h-16 skeleton rounded-xl" aria-label="${isEn ? 'Loading follows' : '正在读取跟踪记录'}"></div>
+        <noscript>${isEn ? 'Enable JavaScript to view your follows.' : '请启用 JavaScript 查看跟踪记录。'}</noscript>
+      </div>
+    </section>`;
+  } else if (cleanPath === '/') {
     activeNav = 'home';
     const [popular, shardMeta] = await Promise.all([
       getPopularPackagesFast(24),
@@ -598,7 +626,9 @@ export async function renderSeoHtml(
           : pr.queueRank && pr.laneTotal
             ? `${pr.rankSource === 'estimated' ? '≈' : ''}#${pr.queueRank.toLocaleString('en-US')}/${pr.laneTotal.toLocaleString('en-US')}`
             : stages[pr.stage];
-        const reference = diagOrTimeout.newPackageEta && referenceText(diagOrTimeout.newPackageEta, language);
+        noStore = !!diagOrTimeout.etaPending;
+        const reference = diagOrTimeout.newPackageEta &&
+          referenceText(diagOrTimeout.newPackageEta, language, diagOrTimeout.etaPending);
         const eta = reference ? reference.value : pr.publication ? publicationLabel(pr.publication, language)
           : pr.etaMinMinutes == null ? (isEn ? 'Unavailable' : '暂无预测')
           : isEn ? `${pr.etaMinMinutes}–${pr.etaMaxMinutes} min` : formatEtaRangeZh(pr);
@@ -785,12 +815,13 @@ export async function renderSeoHtml(
     const locale = isEn ? 'en' : 'zh';
     const requested = searchParams.get('category');
     const category = catalogCategory(requested)?.id;
+    const mode = searchParams.get('mode') || 'all';
     const rawPage = searchParams.get('page') ?? '1';
     const page = Number(rawPage);
-    const invalid = (!!requested && requested !== 'all' && !category)
+    const invalid = !isCatalogMode(mode) || (!!requested && requested !== 'all' && !category)
       || !/^\d+$/.test(rawPage) || page < 1 || !Number.isSafeInteger(page * CATALOG_PAGE_SIZE);
     const filtered = ['q', 'publisher', 'command'].some(key => searchParams.get(key)?.trim())
-      || (searchParams.get('mode') || 'all') !== 'all';
+      || mode !== 'all';
 
     // Arbitrary searches and live PR filters belong to the interactive UI.
     // Do not expose those queries in metadata, trigger GitHub fetches, or show unfiltered cards.
@@ -1029,8 +1060,9 @@ export async function renderSeoHtml(
   const gaSnippet =
     gaId && !hasShellGa
       ? `<script>(function(){
-      if(location.hostname!=='winget.zktww.cn'||navigator.webdriver)return;
-      try{if(localStorage.getItem('${ANALYTICS_OPT_OUT}')==='1')return;}catch(e){return;}
+      if(location.hostname!=='winget.zktww.cn'||navigator.webdriver||${EXCLUDED_VISITOR_UA}.test(navigator.userAgent))return;
+      if(location.hash==='${INTERNAL_HASH}')return;
+      try{if(localStorage.getItem('${ANALYTICS_OPT_OUT}')==='1'||sessionStorage.getItem('${INTERNAL_VISIT}')==='1')return;}catch(e){return;}
       window.dataLayer=window.dataLayer||[];
       var gtag=window.gtag=function(){window.dataLayer.push(arguments);};
       window.__WP_GA_ID__=${scriptJson(gaId)};
@@ -1104,7 +1136,7 @@ export async function renderSeoHtml(
       html = html.replace('<div id="root"></div>', `<div id="root">${wrappedShellHtml}</div>`);
     }
   }
-  return { html, status };
+  return { html, status, noStore };
 }
 
 // ============ GEO: MARKDOWN CONTENT NEGOTIATION & LLMS.TXT ============
@@ -1112,7 +1144,8 @@ export async function renderSeoHtml(
 export async function renderRouteMarkdown(
   rawRoute: string,
   searchParams: URLSearchParams
-): Promise<string> {
+): Promise<{ markdown: string; noStore: boolean }> {
+  const result = (markdown: string, noStore = false) => ({ markdown, noStore });
   const cleanPath =
     (rawRoute.startsWith('/') ? rawRoute : `/${rawRoute}`)
       .replace(/\.md$/i, '')
@@ -1125,14 +1158,14 @@ export async function renderRouteMarkdown(
     if (detail === undefined && !fastPkg) throw new UpstreamUnavailable();
     const p = detail?.package ?? fastPkg;
     if (!p) {
-      return `# ${pkgId}\n\nPackage not found in published WinGet catalog or active PR queue.\n`;
+      return result(`# ${pkgId}\n\nPackage not found in published WinGet catalog or active PR queue.\n`);
     }
     const command = (p.latestVersion && installCommand(p.id, p.latestVersion)) || queryVersionsCommand(p.id);
     const m = detail?.manifest ?? null;
     const inflightPrs = detail?.inflightPrs ?? (p.inflight ? [p.inflight] : []);
     const recentMergedPrs = detail?.recentMergedPrs ?? [];
     const relatedPackages = detail?.relatedPackages ?? [];
-    return [
+    return result([
       `# ${p.name} (\`${p.id}\`)`,
       '',
       `- **Publisher**: ${p.publisher}`,
@@ -1177,7 +1210,7 @@ export async function renderRouteMarkdown(
         : ''
     ]
       .filter(Boolean)
-      .join('\n');
+      .join('\n'));
   }
 
   if (cleanPath.startsWith('/pr/')) {
@@ -1188,11 +1221,11 @@ export async function renderRouteMarkdown(
         : null;
     if (diag === undefined) throw new UpstreamUnavailable();
     if (!diag) {
-      return `# PR #${prNum}\n\nPull Request #${prNum} was not found in microsoft/winget-pkgs.\n`;
+      return result(`# PR #${prNum}\n\nPull Request #${prNum} was not found in microsoft/winget-pkgs.\n`);
     }
     const { pr, aheadInLane, passedInLane, fixCommand, localTestCommand } = diag;
-    const reference = diag.newPackageEta && referenceText(diag.newPackageEta, 'en');
-    return [
+    const reference = diag.newPackageEta && referenceText(diag.newPackageEta, 'en', diag.etaPending);
+    return result([
       `# PR #${pr.prNumber}: ${pr.title}`,
       '',
       `- **Package ID**: [${pr.packageId}](${SITE_ORIGIN}/p/${encodeURIComponent(pr.packageId)})`,
@@ -1217,7 +1250,7 @@ export async function renderRouteMarkdown(
       `## Local Manifest Test Command\n\n\`\`\`powershell\n${localTestCommand}\n\`\`\`\n`
     ]
       .filter(Boolean)
-      .join('\n');
+      .join('\n'), diag.etaPending);
   }
 
   if (cleanPath === '/pack') {
@@ -1228,17 +1261,17 @@ export async function renderRouteMarkdown(
       const heading = matchedPreset
         ? `${matchedPreset.emoji} ${matchedPreset.titleEn} / ${matchedPreset.titleZh} (${ids.length} apps)`
         : `WinGet Pulse — Batch Install Pack (${ids.length} apps)`;
-      return `# ${heading}\n\n${ids
+      return result(`# ${heading}\n\n${ids
         .map((id) => `- \`winget install -e --id ${id}\` (${SITE_ORIGIN}/p/${encodeURIComponent(id)})`)
-        .join('\n')}\n`;
+        .join('\n')}\n`);
     }
-    return `# WinGet Pulse — Curated Windows Setup Packs\n\n${PRESET_PACKS.map(
+    return result(`# WinGet Pulse — Curated Windows Setup Packs\n\n${PRESET_PACKS.map(
       (p) =>
         `- **${p.emoji} ${p.titleEn} (${p.titleZh})** (${p.ids.length} apps): ${SITE_ORIGIN}/pack?preset=${p.key}`
-    ).join('\n')}\n`;
+    ).join('\n')}\n`);
   }
 
-  return renderLlmsTxt();
+  return result(await renderLlmsTxt());
 }
 
 export async function renderLlmsTxt(): Promise<string> {
@@ -1305,12 +1338,22 @@ export function renderOpenApiJson(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'WinGet Pulse Public API',
-      version: '3.4.0',
+      version: '3.4.1',
       description:
         'Public read-only API for searching 16,600+ official Windows Package Manager (winget) packages and querying live microsoft/winget-pkgs Pull Request FIFO queue ranks & merge ETAs.'
     },
     servers: [{ url: SITE_ORIGIN }],
     paths: {
+      '/api/health/eta': {
+        get: { operationId: 'getEtaHealth', summary: 'Age and size of the current 30-day review sample',
+          responses: { '200': { description: 'Available, warning after 36 hours' },
+            '503': { description: 'Unavailable, empty or at least 48 hours old' } } }
+      },
+      '/api/health/jobs': {
+        get: { operationId: 'getJobHealth', summary: 'Daily sample and scheduled production check freshness',
+          responses: { '200': { description: 'Both jobs are within their time budgets' },
+            '503': { description: 'A job is overdue or its last success could not be verified' } } }
+      },
       '/api/updates': {
         get: { operationId: 'getRecentUpdates', summary: 'Recent sampled merges, catalog status and reviews',
           responses: { '200': { description: 'Up to 200 merges, timestamps and freshness' },

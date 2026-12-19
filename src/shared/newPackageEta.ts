@@ -248,11 +248,14 @@ function dateRange(start: string, end: string, locale: Locale) {
   return a + '至' + (b.startsWith(month) ? b.slice(month.length) : b.startsWith(year) ? b.slice(year.length) : b);
 }
 
-export function referenceText(eta: NewPackageEta, locale: Locale) {
+export function referenceText(eta: NewPackageEta, locale: Locale, pending = false) {
   const zh = locale === 'zh';
   const label = eta.method === 'blended' ? (zh ? '合并时间估算' : 'Estimated merge')
     : (zh ? '历史耗时参考' : 'Historical reference');
   const confidence = zh ? { low: '低', medium: '中', high: '高' }[eta.confidence] : eta.confidence;
+  if (pending) {
+    return { label, confidence, value: zh ? '正在核对历史样本…' : 'Checking past merges…', date: null };
+  }
   if (eta.remainingDays !== null && eta.referenceAt) {
     const lo = eta.optimisticDays ?? eta.remainingDays;
     const hi = eta.conservativeDays ?? eta.remainingDays;

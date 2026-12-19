@@ -124,12 +124,12 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
     CREATE INDEX idx_packages_moniker ON packages(moniker);
     CREATE INDEX idx_packages_all_sort ON packages(
       CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END,
-      name COLLATE NOCASE
+      name COLLATE NOCASE, id
     );
     CREATE INDEX idx_packages_cat_sort ON packages(
       category,
       CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END,
-      name COLLATE NOCASE
+      name COLLATE NOCASE, id
     );
     CREATE VIRTUAL TABLE packages_fts USING fts5(
       id,

@@ -24,6 +24,15 @@ it('rejects arbitrary names, free-form dimensions and incomplete discovery event
   }
 });
 
+it('allows only recognized entry points on command copies and new watches', () => {
+  const action = { event: 'watch_target', detail_entry: 'queue' };
+  expect(normalizeUiEvent({ ...action, id: 'secret', source: 'private', target: 'private' })).toEqual(action);
+  expect(normalizeUiEvent({ ...action, event: 'watch_first' })).toEqual({ event: 'watch_first' });
+  for (const detail_entry of ['untrusted', 'https://example.test', ['pr'], 1]) {
+    expect(normalizeUiEvent({ ...action, detail_entry })).toBeNull();
+  }
+});
+
 it('keeps script copies distinct from downloads, including cached clients', () => {
   for (const action of ['download', 'copy']) {
     const event = { event: 'export_pack_file', action };

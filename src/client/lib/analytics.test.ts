@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ANALYTICS_OPT_OUT, sanitizeAnalyticsLocation } from '../../shared/analyticsPrivacy';
+import { ANALYTICS_OPT_OUT, INTERNAL_VISIT, sanitizeAnalyticsLocation } from '../../shared/analyticsPrivacy';
 
 const production = 'https://winget.zktww.cn';
 const measurementId = 'G-TESTGA';
 
-function browser({ origin = production, webdriver = false, disabled = false, blocked = false } = {}) {
+function browser({ origin = production, webdriver = false, disabled = false, blocked = false, userAgent = 'Mozilla/5.0' } = {}) {
   const appendChild = vi.fn();
   const fetcher = vi.fn(async (_url: string, _options?: RequestInit) =>
     Response.json({ gaMeasurementId: measurementId }));
   const sendBeacon = vi.fn((_url: string, _body: Blob) => true);
-  const navigator = { webdriver, sendBeacon };
+  const navigator = { webdriver, sendBeacon, userAgent };
   const settings = new Map([[ANALYTICS_OPT_OUT, disabled ? '1' : '0']]);
   const storage = {
     getItem(key: string) {
@@ -20,7 +20,12 @@ function browser({ origin = production, webdriver = false, disabled = false, blo
     removeItem(key: string) { settings.delete(key); }
   };
   const location = Object.assign(new URL('/packages?q=private', origin), { reload: vi.fn() });
-  vi.stubGlobal('window', { navigator, location, localStorage: storage });
+  const tab = new Map<string, string>();
+  const sessionStorage = { setItem: tab.set.bind(tab), getItem: tab.get.bind(tab), removeItem: tab.delete.bind(tab) };
+  const history = { state: {}, replaceState: vi.fn((_: unknown, __: string, path: string) => {
+    location.href = new URL(path, origin).href;
+  }) };
+  vi.stubGlobal('window', { navigator, location, localStorage: storage, sessionStorage, history });
   vi.stubGlobal('navigator', navigator);
   vi.stubGlobal('fetch', fetcher);
   vi.stubGlobal('document', {
@@ -33,7 +38,7 @@ function browser({ origin = production, webdriver = false, disabled = false, blo
     .filter(([method, event]) => method === 'event' && event === name)
     .map(([, , payload]) => payload as Record<string, unknown>);
   const beacons = () => Promise.all(sendBeacon.mock.calls.map(async ([, body]) => JSON.parse(await body.text())));
-  return { appendChild, fetcher, sendBeacon, calls, events, settings, location, beacons };
+  return { appendChild, fetcher, sendBeacon, calls, events, settings, location, beacons, tab };
 }
 
 beforeEach(() => {
@@ -177,6 +182,8 @@ describe('browser analytics', () => {
   it.each([
     { origin: 'http://localhost:5173' }, { origin: 'http://127.0.0.1' },
     { origin: 'https://winget-pulse-preview.vercel.app' },
+    { userAgent: 'Mozilla/5.0 (compatible; Reflectionbot/1.0; +https://reflection.ai/bot) Chrome/159.0' },
+    { userAgent: 'Googlebot' }, { userAgent: 'HeadlessChrome' }, { userAgent: 'Slackbot' },
     { webdriver: true }, { disabled: true }, { blocked: true }
   ])('does not load scripts or send any events for %j', async options => {
     const { appendChild, fetcher, sendBeacon } = browser(options);
@@ -190,6 +197,58 @@ describe('browser analytics', () => {
     expect(sendBeacon).not.toHaveBeenCalled();
     expect(fetcher).not.toHaveBeenCalled();
     expect(appendChild).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('excludes an internal tab from the first route to exit without changing device opt-out %s', async disabled => {
+    const { location, tab, fetcher, sendBeacon, settings } = browser({ disabled });
+    const { initInternalVisit, endInternalVisit, isInternalVisit, analyticsEnabled, trackEvent, trackPageView } =
+      await import('./analytics');
+    location.hash = '#internal';
+    initInternalVisit();
+    expect(location.href).toBe(production + '/packages?q=private');
+    expect(tab.get(INTERNAL_VISIT)).toBe('1');
+    await trackPageView(location.pathname + location.search);
+    // Refreshing the tab reuses its own session, not a persistent identifier.
+    initInternalVisit();
+    expect(isInternalVisit()).toBe(true);
+    expect(analyticsEnabled()).toBe(false);
+    await trackPageView('/pr/123?ref=readme');
+    trackEvent('watch_target');
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(sendBeacon).not.toHaveBeenCalled();
+    expect(settings.has('wp-share-visit:v1')).toBe(false);
+    endInternalVisit();
+    expect(location.reload).toHaveBeenCalledOnce();
+    expect(tab.has(INTERNAL_VISIT)).toBe(false);
+    initInternalVisit();
+    expect(analyticsEnabled()).toBe(!disabled);
+    expect(settings.get(ANALYTICS_OPT_OUT)).toBe(disabled ? '1' : '0');
+  });
+
+  it('cleans up attribution counters on opt-out without deleting the actual watch list', async () => {
+    const { settings } = browser();
+    settings.set('wp-first-watch:v1', 'time');
+    settings.set('wp-first-watch:v1:action', '1');
+    settings.set('wp-first-watch:v1:return', '1');
+    settings.set('wp-watched-prs:v1', 'local-list');
+    const { toggleAnalytics } = await import('./analytics');
+    toggleAnalytics();
+    expect([...settings.keys()]).toEqual([ANALYTICS_OPT_OUT, 'wp-watched-prs:v1']);
+  });
+
+  it('stays disabled when tab storage is inaccessible without mislabeling regular visits', async () => {
+    const { sendBeacon, location } = browser();
+    const { initInternalVisit, isInternalVisit, analyticsEnabled, trackEvent } = await import('./analytics');
+    Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('Blocked'); } });
+    initInternalVisit();
+    expect(isInternalVisit()).toBe(false);
+    expect(analyticsEnabled()).toBe(false);
+    location.hash = '#internal';
+    initInternalVisit();
+    location.hash = '';
+    expect(isInternalVisit()).toBe(true);
+    trackEvent('watch_package');
+    expect(sendBeacon).not.toHaveBeenCalled();
   });
 
   it('honors opt-out while configuration is in flight', async () => {
@@ -238,6 +297,70 @@ describe('browser analytics', () => {
 });
 
 describe('search funnel', () => {
+  it('credits just the first successful detail action, without counting palette copies or the watch marker', async () => {
+    const { location, events, beacons } = browser();
+    const { createSearchTracker, trackPageView, trackEvent } = await import('./analytics');
+    await trackPageView('/packages');
+    const search = createSearchTracker('catalog');
+    search.input('private');
+    search.result('private', 5);
+    search.select('private', 'pkg');
+    location.pathname = '/p/Git.Git';
+    await trackPageView(location.pathname);
+    await trackPageView(location.pathname + '?lang=en');
+    trackEvent('copy_install_cmd', { source: 'palette' });
+    trackEvent('copy_install_cmd', { source: 'detail', package_id: 'Stale.App' });
+    trackEvent('watch_first');
+    trackEvent('watch_package');
+    trackEvent('copy_install_cmd', { source: 'detail' });
+    expect((await beacons()).slice(2)).toEqual([
+      { event: 'copy_install_cmd' }, { event: 'copy_install_cmd' }, { event: 'watch_first' },
+      { event: 'watch_package', detail_entry: 'catalog' }, { event: 'copy_install_cmd' }
+    ]);
+    expect(events('watch_package')).toEqual([{ detail_entry: 'catalog' }]);
+    expect(JSON.stringify(await beacons())).not.toMatch(/private|Git.Git/);
+  });
+
+  it('keeps recommendation attribution on the landed page only, even without GA', async () => {
+    const { location, beacons, fetcher } = browser();
+    fetcher.mockResolvedValue(Response.json({ gaMeasurementId: null }));
+    const { trackPageView, trackEvent } = await import('./analytics');
+    const visit = async (path: string) => { location.pathname = path; await trackPageView(path); };
+    await visit('/');
+    trackEvent('discovery_click', { placement: 'home', destination: 'package' });
+    await visit('/p/Git.Git');
+    trackEvent('copy_install_cmd', { source: 'detail', package_id: 'Git.Git' });
+    trackEvent('copy_install_cmd', { source: 'detail' });
+    trackEvent('discovery_click', { placement: 'package', destination: 'package' });
+    await visit('/p/App.One');
+    await visit('/p/App.Two');
+    trackEvent('watch_target');
+    expect(await beacons()).toEqual([
+      { event: 'discovery_click', placement: 'home', destination: 'package' },
+      { event: 'copy_install_cmd', detail_entry: 'home' }, { event: 'copy_install_cmd' },
+      { event: 'discovery_click', placement: 'package', destination: 'package' },
+      { event: 'watch_target' }
+    ]);
+  });
+
+  it('never credits a later page after an author selection or unrelated navigation', async () => {
+    const { location, beacons } = browser();
+    const { trackPageView, trackEvent } = await import('./analytics');
+    for (const kind of ['author', 'pr']) {
+      trackEvent('select_search_result', { source: 'queue', target_kind: kind });
+      await trackPageView('/@author');
+      location.pathname = '/pr/123';
+      await trackPageView('/pr/123');
+      trackEvent('watch_target');
+    }
+    trackEvent('select_search_result', { source: 'queue', target_kind: 'pr' });
+    await trackPageView('/pr/123');
+    trackEvent('watch_target');
+    expect((await beacons()).filter(e => e.event === 'watch_target')).toEqual([
+      { event: 'watch_target' }, { event: 'watch_target' }, { event: 'watch_target', detail_entry: 'queue' }
+    ]);
+  });
+
   it.each(['catalog', 'queue', 'global'] as const)('records the result and selection once per %s search', async source => {
     const { events, beacons, calls } = browser();
     const { createSearchTracker, trackPageView } = await import('./analytics');

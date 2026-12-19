@@ -1,7 +1,8 @@
 name: Daily new-package observations
 on:
   schedule:
-    - cron: '23 2 * * *'
+    # A second chance after a delayed or failed run. collectDaily is idempotent per UTC day.
+    - cron: '23 2,14 * * *'
   workflow_dispatch:
 permissions:
   contents: read

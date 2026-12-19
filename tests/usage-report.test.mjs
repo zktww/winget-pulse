@@ -31,6 +31,22 @@ test('offline mode groups days, keeps separate denominators and omits arbitrary 
   assert.match(report, /00:19:11/);
 });
 
+test('shows the first observed detail action under its entry without adding to totals or inferring a conversion rate', () => {
+  const sample = { ...day, ui: [
+    ...day.ui,
+    { event: 'watch_target', detail_entry: 'global', count: 1 },
+    { event: 'copy_install_cmd', detail_entry: 'home', count: 2 },
+    { event: 'copy_install_cmd', count: 3 }
+  ] };
+  const text = formatUsage({ ...data, days: [sample] });
+  // A result can be selected before midnight and acted on after midnight.
+  assert.match(text, /首页推荐 · 曝光 0 · 点击 0\n  直达详情后的首个动作 · 复制安装命令 2/);
+  assert.match(text, /全局搜索 .*结果点击 1\n  直达详情后的首个动作 .*跟踪 PR 1/);
+  assert.match(text, /安装命令复制 5/);
+  assert.match(text, /新增关注 · PR 2/);
+  assert.doesNotMatch(text, /%/);
+});
+
 test('uses only the fixed production URL, rejects redirects, prefers read-only credentials', async () => {
   for (const days of [undefined, '1', '30']) {
     const env = { SYNC_ADMIN_KEY: 'admin-test', PULSE_USAGE_KEY: days && 'read-test' };

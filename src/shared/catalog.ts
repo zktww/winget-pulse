@@ -15,6 +15,10 @@ export function catalogCategory(id?: string | null) {
   return CATALOG_CATEGORIES.find(category => category.id === id);
 }
 
+export function isCatalogMode(mode: string): boolean {
+  return mode === 'all' || mode === 'inflight' || mode === 'unlisted';
+}
+
 export function catalogHeading(category: string | undefined, locale: Locale): string {
   return catalogCategory(category)?.[locale] ?? (locale === 'zh' ? '软件库' : 'Software Catalog');
 }

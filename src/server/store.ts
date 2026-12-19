@@ -12,6 +12,7 @@ import { CATALOG_PAGE_SIZE } from '../shared/catalog.js';
 import { relatedBranchIds } from './catalog/branches.js';
 import { publicationOf } from '../shared/publication.js';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +20,7 @@ import { cacheGet, cacheSet } from './cache.js';
 import { buildGitHubHeaders, fetchJsonSafe, fetchSearchCountRest, UpstreamUnavailable } from './github/client.js';
 import { metric, waitUntil } from '@vercel/functions';
 import { searchCatalogRows, type DbPackageRow } from './catalog/search.js';
+import { readCatalogRows } from './catalog/pages.js';
 import { buildCatalogDbFromMsixBytes } from './catalog/builder.js';
 export { buildCatalogDbFromMsixBytes } from './catalog/builder.js';
 import type {
@@ -377,14 +379,36 @@ async function enrichPrItemFromFilesIfUnknown(
   }
 }
 
+type RemotePrSearch = { items: InflightPrItem[]; totalCount: number };
+const pendingSearches = new Map<string, Promise<RemotePrSearch>>();
+
 async function searchRemoteOpenPrs(
   searchClause: string,
   cat: CatalogState,
   snap: PrSnapshot,
   limit = 10
-): Promise<{ items: InflightPrItem[]; totalCount: number }> {
-  const cacheKey = `pr-search:v5:${searchClause.toLowerCase()}:${limit}`;
-  const cached = await cacheGet<{ items: InflightPrItem[]; totalCount: number }>(cacheKey);
+): Promise<RemotePrSearch> {
+  // Searches share GitHub's quota. Scope cached ranks to their original snapshot,
+  // and avoid placing user-entered text in runtime cache keys.
+  const digest = createHash('sha256')
+    .update(JSON.stringify([WINGET_REPO, cat.etag, snap.syncedAt, searchClause.toLowerCase(), limit]))
+    .digest('hex');
+  const cacheKey = 'pr-search:v6:' + digest;
+  const pending = pendingSearches.get(cacheKey);
+  if (pending) return pending;
+  const task = readRemoteOpenPrs(cacheKey, searchClause, cat, snap, limit);
+  pendingSearches.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    pendingSearches.delete(cacheKey);
+  }
+}
+
+async function readRemoteOpenPrs(
+  cacheKey: string, searchClause: string, cat: CatalogState, snap: PrSnapshot, limit: number
+): Promise<RemotePrSearch> {
+  const cached = await cacheGet<RemotePrSearch>(cacheKey);
   if (cached) return cached;
 
   const fullQ = `repo:${WINGET_REPO} is:pr is:open ${searchClause}`;
@@ -947,34 +971,10 @@ function readCatalogSlice(
   offset: number,
   prByPkg: Map<string, InflightPrItem> = new Map()
 ) {
-  const whereClauses: string[] = [];
-  const whereArgs: Array<string | number> = [];
-  if (category) {
-    whereClauses.push('category = ?');
-    whereArgs.push(category);
-  }
-  if (publisher) {
-    whereClauses.push('publisher = ? COLLATE NOCASE');
-    whereArgs.push(publisher);
-  }
-  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-
-  const rows = cat.db
-    .prepare(
-      `SELECT * FROM packages
-       ${whereSql}
-       ORDER BY CASE WHEN moniker IS NOT NULL AND moniker != '' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC, id ASC
-       LIMIT ? OFFSET ?`
-    )
-    .all(...whereArgs, limit, offset) as unknown as DbPackageRow[];
-
-  const cntRow = cat.db
-    .prepare(`SELECT COUNT(*) AS cnt FROM packages ${whereSql}`)
-    .get(...whereArgs) as { cnt: number };
-
+  const { rows, total } = readCatalogRows(cat.db, category, publisher, limit, offset);
   return {
     items: rows.map((r) => mapPackageRow(r, prByPkg.get(r.id.toLowerCase()) ?? null)),
-    total: cntRow?.cnt ?? 0
+    total
   };
 }
 
@@ -1232,7 +1232,7 @@ export async function listCatalogPackages(opts: {
   q?: string;
   limit?: number;
   offset?: number;
-}): Promise<{ items: PackageSummary[]; total: number; partial?: boolean; upstreamTotal?: number }> {
+}): Promise<{ items: PackageSummary[]; total: number; partial?: boolean; upstreamTotal?: number; snapshotFresh: boolean }> {
   const limit = Math.min(60, Math.max(1, Math.floor(opts.limit ?? 24)));
   const offset = Math.max(0, Math.floor(opts.offset ?? 0));
   const mode = opts.mode ?? 'all';
@@ -1258,6 +1258,9 @@ export async function listCatalogPackages(opts: {
   const snap = needsBlockingSnap
     ? await ensurePrSnapshot(cat)
     : await peekPrSnapshotNonBlocking(cat);
+  // Empty lists and missing PR overlays carry no item-level freshness signal.
+  // Check the snapshots used for this response, even if a refresh finished meanwhile.
+  const snapshotFresh = () => cat === catalogState && !!snap && snap === prSnapshotState && snapshotStatus(snap) === 'fresh';
 
   const prByPkg = new Map<string, InflightPrItem>();
   for (const pr of snap?.inflightPrs ?? []) {
@@ -1292,13 +1295,14 @@ export async function listCatalogPackages(opts: {
       a.name.localeCompare(b.name, 'en') || a.id.localeCompare(b.id, 'en'));
     return {
       items: matched.slice(offset, offset + limit), total: matched.length, partial: true,
+      snapshotFresh: snapshotFresh(),
       upstreamTotal: mode === 'unlisted' ? snap.globalCounts.moderatorNewPkg : snap.globalCounts.totalOpen
     };
   }
 
   if (command) {
     const safeCmdToken = command.replace(/["%_\\]/g, '');
-    if (!safeCmdToken) return { items: [], total: 0 };
+    if (!safeCmdToken) return { items: [], total: 0, snapshotFresh: snapshotFresh() };
     const clauses = ['(commands_json LIKE ? COLLATE NOCASE OR moniker = ? COLLATE NOCASE)'];
     const sqlArgs: string[] = [`%"${safeCmdToken}"%`, safeCmdToken];
     if (category) {
@@ -1337,6 +1341,7 @@ export async function listCatalogPackages(opts: {
 
     return {
       items: matched.slice(offset, offset + limit),
+      snapshotFresh: snapshotFresh(),
       total: matched.length
     };
   }
@@ -1374,10 +1379,10 @@ export async function listCatalogPackages(opts: {
       }
     }
 
-    return { items: items.slice(0, limit), total };
+    return { items: items.slice(0, limit), total, snapshotFresh: snapshotFresh() };
   }
 
-  return readCatalogSlice(cat, category, publisher, limit, offset, prByPkg);
+  return { ...readCatalogSlice(cat, category, publisher, limit, offset, prByPkg), snapshotFresh: snapshotFresh() };
 }
 
 function findRelatedPackages(

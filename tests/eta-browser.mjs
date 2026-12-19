@@ -8,8 +8,8 @@ export async function etaChecks(page) {
   const priorSize = page.viewportSize();
   let mode = 'history';
   let retries = 0;
-  // The unconditional median is below the elapsed wait. Only the longer waits
-  // should contribute, even during the first render before the archive arrives.
+  // The unconditional median is below the elapsed wait. The two conditional
+  // ranges intentionally differ so a flash of the fallback is detectable.
   const week = [...Array(59).fill(25), ...Array.from({ length: 41 }, (_, i) => 41 + i)].map(n => n * 86400);
   const month = [...Array(80).fill(25 * 86400), ...Array.from({ length: 121 }, (_, i) => 42 * 86400 + i * 28800)];
   // Run the real API first and substitute deterministic observations only.
@@ -33,10 +33,11 @@ export async function etaChecks(page) {
     if (mode === 'perfect') Object.assign(archive.accuracy, { hits: 80, medianErrorDays: 0 });
     const retry = r.request().url().includes('eta=refresh');
     if (retry) retries++;
+    if (retry && mode === 'retry-failed') return r.fulfill({ status: 503 });
     const history = retry || ['trend', 'missed', 'perfect'].includes(mode) ? archive : null;
     const eta = newPackageEta(pr, sample, history, now);
     return r.fulfill({ json: { ...data, pr, aheadInLane: 2199, passedInLane: 2593, newPackageEta: eta,
-      etaPending: mode === 'pending' && !retry } });
+      etaPending: ['pending', 'retry-failed'].includes(mode) && !retry } });
   });
   try {
     const open = lang => page.goto('http://localhost/pr/482214?lang=' + lang);
@@ -110,10 +111,22 @@ export async function etaChecks(page) {
     assert.equal(await card.locator('time').count(), 0);
     mode = 'pending';
     await open('zh');
-    await card.getByText('约 25～45 天').waitFor();
+    await card.getByRole('status').filter({ hasText: '正在核对历史样本…' }).waitFor();
+    assert.equal(await page.getByText(/约 25～45 天/).count(), 0);
+    assert.equal(await card.locator('time').count(), 0);
+    assert.equal(await page.getByRole('button', { name: /保存 PNG/ }).isDisabled(), true);
     await trend.getByText('净前进 300 位').waitFor();
     await blended.getByText('约 30～50 天').waitFor();
     assert.equal(retries, 1);
+    mode = 'retry-failed';
+    await open('en');
+    const fallback = page.getByRole('region', { name: 'Historical reference' });
+    await fallback.getByText('Checking past merges…').waitFor();
+    assert.equal(await page.getByText(/About 25–45 days/).count(), 0);
+    await fallback.getByText('About 25–45 days').waitFor();
+    await fallback.getByText(/sample of 100 new packages merged in the last 7 days/).waitFor();
+    assert.equal(await page.getByRole('button', { name: /Save PNG/ }).isEnabled(), true);
+    assert.equal(retries, 2);
   } finally {
     await page.unroute(endpoint);
     await page.setViewportSize(priorSize);

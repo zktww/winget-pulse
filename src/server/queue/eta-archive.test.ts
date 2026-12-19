@@ -109,6 +109,21 @@ describe('daily queue history', () => {
     expect(await getEtaArchive()).toEqual(data);
   });
 
+  it('lets a rate-limited health retry recover before the normal negative cache expires', async () => {
+    const { getEtaArchive } = await import('./eta-archive');
+    const probe = () => getEtaArchive({ recheckAgeMs: 36 * 3600_000 });
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('offline'));
+    expect(await probe()).toBeNull();
+    vi.setSystemTime(now + 30_000);
+    expect(await probe()).toBeNull();
+    vi.setSystemTime(now + 60_000);
+    expect(await getEtaArchive()).toBeNull();
+    expect(fetch).toHaveBeenCalledOnce();
+    respond();
+    expect(await Promise.all([probe(), probe()])).toEqual([data, data]);
+    expect(fetch).toHaveBeenCalledTimes(5);
+  });
+
   it.each([
     { head_repository: { full_name: 'another/winget-pulse' } }, { head_branch: 'other' },
     { path: '.github/workflows/unrelated.yml' }, { event: 'pull_request_target' },

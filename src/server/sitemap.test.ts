@@ -58,9 +58,10 @@ it('shares fingerprints across all runtime files and honors conditional requests
   expect((await app.request('/sitemaps/packages-5.xml')).status).toBe(404);
 });
 
-it('keeps search and on-demand agents allowed while excluding the training crawler', async () => {
+it('keeps search and on-demand agents allowed while excluding bulk crawlers', async () => {
   const robots = await (await app.request('/robots.txt')).text();
   expect(robots).toContain('User-agent: GPTBot\nDisallow: /');
+  expect(robots).toContain('User-agent: Reflectionbot\nDisallow: /');
   for (const name of ['OAI-SearchBot', 'ChatGPT-User', 'Googlebot', 'Bingbot']) {
     expect(robots).toContain(`User-agent: ${name}\nAllow: /`);
   }

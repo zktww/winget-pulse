@@ -1,4 +1,5 @@
 import { findPresetPackByKey } from './presetPacks.js';
+import { REFLECTION_BOT_RE } from './crawler.js';
 
 const DEFAULT_ORIGIN = 'https://winget.zktww.cn';
 const SAFE_PKG_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
@@ -212,7 +213,21 @@ export function sanitizeAnalyticsEventParams(
 }
 
 export const ANALYTICS_OPT_OUT = 'wp-analytics-disabled';
+export const FIRST_WATCH = 'wp-first-watch:v1';
+export const INTERNAL_VISIT = 'wp-internal-visit';
+export const INTERNAL_HASH = '#internal';
 
-export function allowAnalytics(host: string, automated: boolean, disabled: boolean) {
-  return host === 'winget.zktww.cn' && !automated && !disabled;
+// One set of signals for the cached inline GA bootstrap, React and /api/event.
+// Keep image unfurlers in the separate badge counters, never in human actions.
+export const CRAWLER_UA = new RegExp([
+  REFLECTION_BOT_RE.source,
+  'GPTBot|OAI-SearchBot|ChatGPT-User|Google-InspectionTool|ClaudeBot|PerplexityBot|Googlebot|bingbot',
+  'Baiduspider|YandexBot|DuckDuckBot|Applebot|Bytespider|PetalBot|SemrushBot|AhrefsBot|MJ12bot',
+  'vitest|node-fetch|undici|HeadlessChrome|Chrome-Lighthouse|PageSpeed Insights|Playwright|Puppeteer'
+].join('|'), 'i');
+export const EXCLUDED_VISITOR_UA = new RegExp(
+  CRAWLER_UA.source + '|Discordbot|Slackbot|TelegramBot|Twitterbot|facebookexternalhit|LinkedInBot|github-camo', 'i');
+
+export function allowAnalytics(host: string, automated: boolean, disabled: boolean, agent = '') {
+  return host === 'winget.zktww.cn' && !automated && !disabled && !EXCLUDED_VISITOR_UA.test(agent);
 }

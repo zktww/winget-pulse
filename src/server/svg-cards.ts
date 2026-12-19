@@ -240,7 +240,7 @@ export function renderPrOgSvg(diag: PrEstimatorResponse | null, prNumber: number
   const pkgTitle = pr ? pr.packageId : `PR #${prNumber}`;
   const ver = pr?.targetVersion ?? '';
   const author = pr ? `@${pr.author}` : 'microsoft/winget-pkgs';
-  const reference = diag?.newPackageEta && referenceText(diag.newPackageEta, 'zh');
+  const reference = diag?.newPackageEta && referenceText(diag.newPackageEta, 'zh', diag.etaPending);
   const etaText = reference?.value ?? formatEtaRangeZh(pr);
   const rankText =
     pr?.queueRank && pr.laneTotal

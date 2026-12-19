@@ -1,8 +1,12 @@
 import { indexNowRoutes } from './indexnow.js';
+import { jobHealthRoutes } from './job-health.js';
 import { renderUpdatesFeed } from './updates.js';
 import { upstreamRoutes } from './upstream.js';
 import { releaseFocus } from '../shared/release.js';
+import { catalogCategory, isCatalogMode } from '../shared/catalog.js';
+import { isReflectionBot } from '../shared/crawler.js';
 import { normalizeUiEvent } from '../shared/events.js';
+import { EXCLUDED_VISITOR_UA } from '../shared/analyticsPrivacy.js';
 import { cacheGet, cacheSet } from './cache.js';
 import { recordUsage, usageReport } from './usage.js';
 import { UpstreamUnavailable } from './github/client.js';
@@ -52,6 +56,18 @@ import {
 import { resolvePackageIcon } from './icon-service.js';
 
 export const app = new Hono();
+
+// robots.txt remains readable. Stop declared bulk crawls before the catalog,
+// live GitHub lookups, SSR and metrics. Never share a denial via public caches.
+app.use('*', async (c, next) => {
+  if (isReflectionBot(c.req.header('user-agent')) &&
+      c.req.path !== '/robots.txt' && c.req.path !== '/api/robots.txt') {
+    c.header('Cache-Control', 'private, no-store');
+    c.header('CDN-Cache-Control', 'no-store');
+    return c.body(null, c.req.path === '/api/event' ? 204 : 403);
+  }
+  await next();
+});
 
 const DISCOVERY_LINK_HEADER =
   '</llms.txt>; rel="describedby"; type="text/markdown", </openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json"';
@@ -162,11 +178,13 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'winget-pulse',
-    version: '3.4.0',
+    version: '3.4.1',
     runtime: `node-${process.versions.node}`,
     timestamp: new Date().toISOString()
   });
 });
+
+app.route('/api/health', jobHealthRoutes);
 
 app.get('/api/config', (c) => {
   c.header('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
@@ -217,8 +235,11 @@ app.post('/api/event', async c => {
   const site = c.req.header('sec-fetch-site');
   const length = Number(c.req.header('content-length') ?? 0);
   const origin = c.req.header('origin');
-  const crossSite = site ? site !== 'same-origin' : origin && origin !== new URL(c.req.url).origin;
-  if (crossSite || length > 1024 ||
+  const sameOrigin = (site || origin) && (!site || site === 'same-origin') &&
+    (!origin || origin === new URL(c.req.url).origin);
+  if (!sameOrigin ||
+    (process.env.VERCEL_ENV && process.env.VERCEL_ENV !== 'production') ||
+    EXCLUDED_VISITOR_UA.test(c.req.header('user-agent') ?? '') || length > 1024 ||
     !/^application\/json\b/i.test(c.req.header('content-type') ?? '')) return c.body(null, 204);
   try {
     const event = normalizeUiEvent(await c.req.json());
@@ -295,25 +316,37 @@ app.get('/api/packages/batch', async (c) => {
 });
 
 app.get('/api/packages', async (c) => {
-  const category = c.req.query('category') ?? 'all';
-  const mode = c.req.query('mode') ?? 'all';
+  const category = c.req.query('category') || 'all';
+  const mode = c.req.query('mode') || 'all';
   const publisher = c.req.query('publisher') ?? '';
   const command = c.req.query('command') ?? '';
   const q = c.req.query('q') ?? '';
-  const limit = Number(c.req.query('limit') ?? '24');
-  const offset = Number(c.req.query('offset') ?? '0');
+  const limit = Number(c.req.query('limit') || '24');
+  const offset = Number(c.req.query('offset') || '0');
 
-  const result = await listCatalogPackages({
+  if ((category !== 'all' && !catalogCategory(category)) || !isCatalogMode(mode) ||
+      !Number.isSafeInteger(limit) || limit <= 0 || !Number.isSafeInteger(offset) || offset < 0) {
+    c.header('Cache-Control', 'no-store');
+    c.header('CDN-Cache-Control', 'no-store');
+    return c.json({ error: 'Invalid catalog filter or pagination' }, 400);
+  }
+
+  const { snapshotFresh, ...result } = await listCatalogPackages({
     locale: c.req.query('lang') === 'zh' ? 'zh' : 'en',
     category,
     mode,
     publisher,
     command,
     q,
-    limit: Number.isFinite(limit) ? limit : 24,
-    offset: Number.isFinite(offset) ? offset : 0
+    limit,
+    offset
   });
-  const isRealtimeMode = mode === 'inflight' || mode === 'unlisted';
+  if (!snapshotFresh || isCatalogRefreshPending() || result.items.some(item => item.inflight?.stale)) {
+    c.header('Cache-Control', 'no-store');
+    c.header('CDN-Cache-Control', 'no-store');
+    return c.json(result);
+  }
+  const isRealtimeMode = mode !== 'all' || result.items.some(item => item.inflight);
   c.header('CDN-Cache-Control', isRealtimeMode ? REALTIME_CDN_CACHE : CATALOG_CDN_CACHE);
   c.header('Cache-Control', isRealtimeMode ? REALTIME_BROWSER_CACHE : CATALOG_BROWSER_CACHE);
   return c.json(result);
@@ -534,8 +567,8 @@ async function handlePrOg(rawParam: string): Promise<Response> {
       status: 200,
       headers: {
         'Content-Type': 'image/svg+xml; charset=utf-8',
-        'CDN-Cache-Control': BADGE_CDN_CACHE,
-        'Cache-Control': BADGE_BROWSER_CACHE
+        'CDN-Cache-Control': diag?.etaPending ? 'no-store' : BADGE_CDN_CACHE,
+        'Cache-Control': diag?.etaPending ? 'no-store' : BADGE_BROWSER_CACHE
       }
     });
   }
@@ -546,8 +579,8 @@ async function handlePrOg(rawParam: string): Promise<Response> {
     status: 200,
     headers: {
       'Content-Type': 'image/png',
-      'CDN-Cache-Control': 'public, s-maxage=120, stale-while-revalidate=600',
-      'Cache-Control': 'public, max-age=120, stale-while-revalidate=600'
+      'CDN-Cache-Control': diag?.etaPending ? 'no-store' : 'public, s-maxage=120, stale-while-revalidate=600',
+      'Cache-Control': diag?.etaPending ? 'no-store' : 'public, max-age=120, stale-while-revalidate=600'
     }
   });
 }
@@ -807,21 +840,21 @@ app.get('/api/seo', async (c) => {
   const wantsMarkdown = /\.md$/i.test(route) || accept.includes('text/markdown');
 
   if (wantsMarkdown) {
-    const md = await renderRouteMarkdown(route, reqUrl.searchParams);
+    const { markdown, noStore } = await renderRouteMarkdown(route, reqUrl.searchParams);
     safeMetric('pulse.geo_markdown', 1, { route_prefix: route.split('/')[1] || 'home' });
-    return new Response(md, {
+    return new Response(markdown, {
       status: 200,
       headers: {
         'Content-Type': 'text/markdown; charset=utf-8',
-        'CDN-Cache-Control': cdnCache,
-        'Cache-Control': 'public, max-age=0, must-revalidate',
+        'CDN-Cache-Control': noStore ? 'no-store' : cdnCache,
+        'Cache-Control': noStore ? 'no-store' : 'public, max-age=0, must-revalidate',
         Vary: 'Accept',
         Link: DISCOVERY_LINK_HEADER
       }
     });
   }
 
-  const { html, status } = await renderSeoHtml(route, reqUrl.searchParams);
+  const { html, status, noStore } = await renderSeoHtml(route, reqUrl.searchParams);
   safeMetric('pulse.seo_render', 1, {
     route_prefix: route.split('/')[1] || 'home',
     status: String(status)
@@ -830,9 +863,9 @@ app.get('/api/seo', async (c) => {
     status,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'CDN-Cache-Control':
-        status === 404 ? 'public, s-maxage=120, stale-while-revalidate=600' : cdnCache,
-      'Cache-Control': 'public, max-age=0, must-revalidate',
+      'CDN-Cache-Control': noStore ? 'no-store'
+        : status === 404 ? 'public, s-maxage=120, stale-while-revalidate=600' : cdnCache,
+      'Cache-Control': noStore ? 'no-store' : 'public, max-age=0, must-revalidate',
       Vary: 'Accept',
       Link: DISCOVERY_LINK_HEADER
     }

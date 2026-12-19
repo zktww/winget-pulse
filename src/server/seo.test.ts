@@ -85,6 +85,29 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     expect(zhSignals.canonicals).toEqual(['https://winget.zktww.cn/p/Git.Git']);
   });
 
+  it.each(['zh', 'en'])('serves a private, noindex Following shell in %s without affecting Home', async lang => {
+    const en = lang === 'en';
+    const params = '&lang=' + lang + '&q=secret-query&ids=Sensitive.Example';
+    for (const route of ['/&view=following', '/following']) {
+      const res = await app.request('/api/seo?__route=' + route + params);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.get('cdn-cache-control')).toBe('no-store');
+      const html = await res.text();
+      const signals = parseSeoSignals(html);
+      expect(signals.h1s).toEqual([en ? 'Following' : '我的跟踪']);
+      expect(signals.canonicals).toEqual(['https://winget.zktww.cn/?view=following' + (en ? '&amp;lang=en' : '')]);
+      expect(html).toContain('content="noindex, follow"');
+      expect(html).toContain(en ? 'only in this browser' : '仅保存在此浏览器');
+      expect(html).not.toMatch(/secret-query|Sensitive\.Example|hero-glow|FAQPage/);
+    }
+    const home = await app.request('/api/seo?__route=/&lang=' + lang);
+    expect(home.headers.get('cdn-cache-control')).toContain('s-maxage');
+    const html = await home.text();
+    expect(html).toContain('hero-glow');
+    expect(html).not.toContain('noindex');
+  });
+
   it('emits a single detail canonical and matching hreflang set on /pr/482214', async () => {
     const { html, status } = await renderSeoHtml('/pr/482214', new URLSearchParams());
     expect(status).toBe(200);

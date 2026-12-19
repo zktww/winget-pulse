@@ -9,4 +9,5 @@ it('round-trips all discovery pages and keeps Following separate in analytics', 
     expect(getRoutePattern(route).path).toBe(path);
   }
   expect(getRoutePattern(parseCurrentRoute('/', '?view=following')).path).toBe('/following');
+  expect(buildHref(parseCurrentRoute('/following', '?lang=en'))).toBe('/?view=following');
 });

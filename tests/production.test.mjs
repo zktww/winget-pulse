@@ -33,7 +33,8 @@ const xml = (root, paths, headers) => new Response(
 function fixture({ status = 'fresh', sampleAge = 3, sourceAge = 150, catalogAge = 150, ids = packages } = {}) {
   const metadata = headersFor(ids.length, catalogHash(ids));
   const endpoints = {
-    '/api/health': () => Response.json({ ok: true, service: 'winget-pulse', version: '3.4.0' }),
+    '/api/health': () => Response.json({ ok: true, service: 'winget-pulse', version: '3.4.1' }),
+    '/api/health/eta': () => Response.json({ ok: true, status: 'fresh', sampledAt: ago(120), samples: 1000 }),
     '/api/v2/overview': () => Response.json({
       status, syncedAt: ago(sampleAge),
       cdnMeta: { totalPackages: ids.length, lastModified: ago(catalogAge), sourceVersion: 'test' }
@@ -84,6 +85,21 @@ test('a stable Microsoft index does not age out and PR lag is reported independe
   assert.equal(monitor.reports.find(item => item.name === 'prSample').ageSeconds, 180);
   assert.equal(monitor.reports.find(item => item.name === 'prSample').status, 'partial');
   assert.deepEqual(monitor.pauses, []);
+});
+
+test('checks archive age independently of live PRs and retries only the failing archive', async () => {
+  const m = fixture();
+  const eta = (minutes, samples = 100) => Response.json({ ok: true, status: 'fresh', sampledAt: ago(minutes), samples });
+  m.endpoints['/api/health/eta'] = n => n === 1 ? new Response(null, { status: 503 }) : eta(36 * 60);
+  assert.deepEqual(await m.run(true), []);
+  assert.equal(m.reports.at(-1).warning, true);
+  assert.equal(m.calls['/api/health/eta'], 2);
+  assert.equal(m.calls['/api/v2/overview'], 1);
+  for (const [age, count] of [[48 * 60, 20], [-10, 10], [1, 0]]) {
+    const monitor = fixture();
+    monitor.endpoints['/api/health/eta'] = () => eta(age, count);
+    assert.deepEqual(await monitor.run(), ['etaArchive']);
+  }
 });
 
 test('a stale PR snapshot cannot be hidden by an up-to-date catalog and vice versa', async () => {

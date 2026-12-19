@@ -1,13 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { PACK_LIMIT, packParams } from '../../shared/packIds';
 import type { PackageSummary } from '../../shared/types';
 import { getLibrary, LIBRARY_KEY, mergeCatalogVersion, saveLibrary, type LibraryEntry } from './packageLibrary';
 import { fetchBatches } from './tracking';
 import { trackEvent } from './analytics';
 
+function isCatalogBehind(snapshot?: string, expected?: string) {
+  if (!expected) return false;
+  return !snapshot || !Number.isFinite(Date.parse(snapshot)) || Date.parse(snapshot) < Date.parse(expected);
+}
+
 export function useLibrary(refreshKey: number, catalogUpdatedAt?: string) {
   const [entries, setEntries] = useState(getLibrary);
-  const [outdated, setOutdated] = useState(new Set<string>());
+  const [failedChecks, setFailedChecks] = useState<Set<string> | null>(null);
   const [storageError, setStorageError] = useState(false);
 
   useEffect(() => {
@@ -26,6 +31,9 @@ export function useLibrary(refreshKey: number, catalogUpdatedAt?: string) {
   };
 
   const ids = JSON.stringify(entries.filter(entry => entry.favorite).map(entry => entry.id));
+  // Overview and batches load in parallel. Check the latest timestamp at
+  // response time so an incoming overview does not restart the same batch.
+  const currentCatalog = useEffectEvent(() => catalogUpdatedAt);
   useEffect(() => {
     const ctrl = new AbortController();
     const unavailable = new Set<string>();
@@ -36,7 +44,7 @@ export function useLibrary(refreshKey: number, catalogUpdatedAt?: string) {
       if (ctrl.signal.aborted) return;
       const latest = new Map(data.items.map(item => [item.id.toLowerCase(), item.latestVersion]));
       const snapshot = data.catalogUpdatedAt;
-      if (catalogUpdatedAt && (!snapshot || Date.parse(snapshot) < Date.parse(catalogUpdatedAt))) {
+      if (isCatalogBehind(snapshot, currentCatalog())) {
         page.forEach(id => unavailable.add(id));
         return;
       }
@@ -52,10 +60,10 @@ export function useLibrary(refreshKey: number, catalogUpdatedAt?: string) {
       save(next);
     };
     void fetchBatches<string>(JSON.parse(ids), PACK_LIMIT, ctrl.signal, getPage).then(failed => {
-      if (!ctrl.signal.aborted) setOutdated(new Set([...failed, ...unavailable]));
+      if (!ctrl.signal.aborted) setFailedChecks(new Set([...failed, ...unavailable]));
     });
     return () => ctrl.abort();
-  }, [refreshKey, ids, catalogUpdatedAt]);
+  }, [refreshKey, ids]);
 
   const update = (entry: LibraryEntry, favorite: boolean) => {
     const next = getLibrary().map(item => item.id === entry.id
@@ -63,8 +71,16 @@ export function useLibrary(refreshKey: number, catalogUpdatedAt?: string) {
     if (save(next)) trackEvent(favorite ? 'watch_read' : 'unwatch_package');
   };
 
+  // If overview arrives last, stale results still need a warning and retry.
+  const favorites = entries.filter(item => item.favorite);
+  const outdated = new Set(failedChecks);
+  if (failedChecks) {
+    for (const entry of favorites) {
+      if (isCatalogBehind(entry.catalogUpdatedAt, catalogUpdatedAt)) outdated.add(entry.id);
+    }
+  }
   return {
-    favorites: entries.filter(item => item.favorite),
+    favorites,
     recent: entries.filter(item => !item.favorite),
     outdated, storageError, update,
     clearRecent: () => save(getLibrary().filter(entry => entry.favorite))

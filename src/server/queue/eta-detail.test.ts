@@ -63,10 +63,14 @@ it('uses a conditional 7-day sample on cold start, retaining seconds and the leg
   const en = await (await app.request('/api/seo?__route=/pr/482214&lang=en')).text();
   expect(en).toContain('Historical reference');
   expect(en).toContain(referenceText(eta, 'en').value);
-  const md = await (await app.request('/api/seo?__route=/pr/482214.md')).text();
+  const markdown = await app.request('/api/seo?__route=/pr/482214.md');
+  expect(markdown.headers.get('cdn-cache-control')).toContain('s-maxage');
+  const md = await markdown.text();
   expect(md).toContain(referenceText(eta, 'en').value);
   expect(md).toContain('24 of 25 comparable merges');
-  expect(await (await app.request('/og/pr/482214.svg')).text()).toContain('历史耗时参考');
+  const svg = await app.request('/og/pr/482214.svg');
+  expect(svg.headers.get('cdn-cache-control')).toContain('s-maxage');
+  expect(await svg.text()).toContain(referenceText(eta, 'zh').value);
 });
 
 it('uses the full 30-day distribution without waiting for a stalled live sample or exposing raw durations', async () => {
@@ -87,6 +91,11 @@ it('uses the full 30-day distribution without waiting for a stalled live sample 
       sampledAt: at(1), medianDays: 40, accuracy, referenceAt: '2026-12-27T12:01:38.000Z'
     });
     expect(JSON.stringify(d)).not.toMatch(/durationsSeconds/i);
+    const page = await app.request('/api/seo?__route=/pr/482214&lang=en');
+    expect(page.headers.get('cdn-cache-control')).toContain('s-maxage');
+    const html = await page.text();
+    expect(html).toContain(referenceText(d.newPackageEta!, 'en').value);
+    expect(html).toContain('5/8 comparable merges');
   } finally {
     archive.mockRestore();
     hold.mockRestore();
@@ -119,6 +128,44 @@ it('does not delay a PR page indefinitely for the optional rank archive', async 
     await vi.advanceTimersByTimeAsync(900);
     const res = await response;
     expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(await res.json()).toMatchObject({ etaPending: true, newPackageEta: { method: 'historical' } });
+    const data = await res.json() as PrEstimatorResponse;
+    expect(data).toMatchObject({ etaPending: true, newPackageEta: { method: 'historical', sampleWindowDays: 7 } });
+    for (const lang of ['zh', 'en'] as const) {
+      const request = app.request('/api/seo?__route=/pr/482214&lang=' + lang);
+      await vi.advanceTimersByTimeAsync(350);
+      const page = await request;
+      expect(page.status).toBe(200);
+      expect(page.headers.get('cache-control')).toBe('no-store');
+      expect(page.headers.get('cdn-cache-control')).toBe('no-store');
+      const html = await page.text();
+      expect(html).toContain('#2,200/4,793');
+      expect(html).toContain(lang === 'zh' ? '正在核对历史样本' : 'Checking past merges');
+      expect(html).not.toContain(referenceText(data.newPackageEta!, lang).value);
+      expect(html).not.toContain('24/25');
+    }
+    const markdown = app.request('/api/seo?__route=/pr/482214.md');
+    const svg = app.request('/og/pr/482214.svg');
+    await vi.advanceTimersByTimeAsync(550);
+    const mdText = await (await markdown).text();
+    expect(mdText).toContain('Checking past merges');
+    expect(mdText).not.toContain(referenceText(data.newPackageEta!, 'en').value);
+    expect(mdText).not.toContain('comparable merges');
+    const svgText = await (await svg).text();
+    expect(svgText).toContain('正在核对历史样本');
+    expect(svgText).not.toContain(referenceText(data.newPackageEta!, 'zh').value);
+
+    // PNG encodes text as pixels. Verify the reference passed to the renderer.
+    const format = vi.spyOn(await import('../../shared/newPackageEta.js'), 'referenceText');
+    try {
+      const png = app.request('/og/pr/482214.png');
+      await vi.advanceTimersByTimeAsync(550);
+      for (const response of await Promise.all([markdown, svg, png])) {
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.get('cdn-cache-control')).toBe('no-store');
+      }
+      expect(format).toHaveBeenCalledWith(expect.objectContaining({ sampleWindowDays: 7 }), 'en', true);
+      expect((await png).headers.get('content-type')).toBe('image/png');
+    } finally { format.mockRestore(); }
   } finally { hold.mockRestore(); }
 });

@@ -49,6 +49,7 @@ export function formatUsage(data) {
       const group = event.source ?? event.placement ?? event.action ?? 'legacy';
       add(events, event.event, row.count);
       add(events, event.event + '/' + group, row.count);
+      if (event.detail_entry) add(events, 'detail/' + event.detail_entry + '/' + event.event, row.count);
       if (event.destination) add(events, group + '/' + event.destination, row.count);
     }
     for (const row of day.badges) {
@@ -69,16 +70,30 @@ export function formatUsage(data) {
     data.scope === 'instance' ? `仅当前实例，${started} 启动。进程重启会清零，全站数据不完整。` : '跨实例汇总',
     '仅统计动作次数，无法据此计算独立访客或用户转化率。'];
   if (!events.size) out.push('暂无网页动作记录。');
+  if ([...events.keys()].some(key => key.startsWith('detail/'))) {
+    out.push('每次直达详情只标记首次成功复制命令或新增跟踪。标记已计入下方动作总数。');
+  }
+  const detailActions = key => {
+    const at = action => count('detail/' + key + '/' + action);
+    const installs = at('copy_install_cmd'), queries = at('copy_query_cmd');
+    const pr = at('watch_target'), pkg = at('watch_package');
+    if (!installs && !queries && !pr && !pkg) return [];
+    return [`  直达详情后的首个动作 · 复制安装命令 ${installs} · 复制查询命令 ${queries} · 跟踪 PR ${pr} · 跟踪软件 ${pkg}`];
+  };
   for (const [key, label] of Object.entries(placements)) {
     const views = count('discovery_view/' + key), clicks = count('discovery_click/' + key);
     const targets = Object.entries(destinations).filter(([id]) => count(key + '/' + id))
       .map(([id, title]) => title + ' ' + count(key + '/' + id));
-    if (views || clicks) out.push(`${label} · 曝光 ${views} · 点击 ${clicks}`, ...targets.map(t => '  ' + t));
+    const actions = detailActions(key);
+    if (views || clicks || actions.length) out.push(`${label} · 曝光 ${views} · 点击 ${clicks}`,
+      ...targets.map(t => '  ' + t), ...actions);
   }
   for (const [key, label] of Object.entries(sources)) {
     const hits = count('search_query/' + key), misses = count('search_zero_result/' + key);
     const clicks = count('select_search_result/' + key);
-    if (hits || misses || clicks) out.push(`${label}搜索 · 有结果 ${hits} · 零结果 ${misses} · 结果点击 ${clicks}`);
+    const actions = detailActions(key);
+    if (hits || misses || clicks || actions.length) out.push(
+      `${label}搜索 · 有结果 ${hits} · 零结果 ${misses} · 结果点击 ${clicks}`, ...actions);
   }
   if (events.size) out.push(
     `PR 直达 ${count('queue_pr_jump')} · 安装命令复制 ${count('copy_install_cmd')} · 查询命令复制（含待收录） ${count('copy_query_cmd')}`,

@@ -13,7 +13,9 @@ import {
   formatRelativeAgo,
   type Locale
 } from './i18n';
-import { analyticsDisabled, analyticsEnabled, toggleAnalytics, trackEvent, trackPageView } from './lib/analytics';
+import {
+  analyticsDisabled, analyticsEnabled, endInternalVisit, isInternalVisit, toggleAnalytics, trackEvent, trackPageView
+} from './lib/analytics';
 import { sanitizeAnalyticsLocation } from '../shared/analyticsPrivacy';
 import { buildHref, getRoutePattern, useRouter, withLocaleParam } from './lib/router';
 import GuidesView from './views/GuidesView';
@@ -590,10 +592,14 @@ export function App() {
           <SpaLink to={{ name: 'guides' }} locale={locale} onNavigate={navigate} className="hover:underline">
             {locale === 'zh' ? '选包指南' : 'Guides'}
           </SpaLink>
-          {window.location.hostname === 'winget.zktww.cn' && <button type="button" onClick={toggleAnalytics}
-            className="cursor-pointer hover:underline">{analyticsDisabled()
+          {window.location.hostname === 'winget.zktww.cn' && (isInternalVisit()
+            ? <button type="button" className="cursor-pointer font-medium text-[var(--brand)] hover:underline"
+                onClick={endInternalVisit}>
+                {locale === 'zh' ? '内部访问，统计已暂停 · 退出' : 'Internal visit · Analytics paused · Exit'}
+              </button>
+            : <button type="button" onClick={toggleAnalytics} className="cursor-pointer hover:underline">{analyticsDisabled()
               ? (locale === 'zh' ? '允许本机访问统计' : 'Enable analytics on this device')
-              : (locale === 'zh' ? '关闭本机访问统计' : 'Disable analytics on this device')}</button>}
+              : (locale === 'zh' ? '关闭本机访问统计' : 'Disable analytics on this device')}</button>)}
           <a
             href="https://github.com/zktww/winget-pulse"
             target="_blank"
@@ -737,6 +743,7 @@ export function App() {
         route={analyticsRoute.route}
         path={analyticsRoute.path}
         beforeSend={(event) => {
+          if (!analyticsEnabled()) return null;
           const safe = sanitizeAnalyticsLocation(event.url);
           return { ...event, url: safe.pageLocation };
         }}

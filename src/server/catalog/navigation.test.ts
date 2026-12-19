@@ -91,7 +91,7 @@ describe('catalog navigation and discovery', () => {
       expect(html).not.toContain('private-query');
       expect(packageIds(html)).toEqual([]);
     }
-    for (const query of ['category=unknown', 'page=1.5', 'page=-1', 'page=0', 'page=9007199254740992']) {
+    for (const query of ['category=unknown', 'mode=unknown', 'page=1.5', 'page=-1', 'page=0', 'page=9007199254740992']) {
       const { status, html } = await catalog(query);
       expect(status).toBe(404);
       expect(html).toContain('noindex');

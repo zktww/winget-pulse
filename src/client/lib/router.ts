@@ -39,7 +39,7 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
   if (clean === '/guides') return { name: 'guides' };
   if (clean.startsWith('/guides/')) return { name: 'guides', slug: clean.slice(8) };
 
-  if (clean === '/' && params.get('view') === 'following') return { name: 'following' };
+  if (clean === '/following' || (clean === '/' && params.get('view') === 'following')) return { name: 'following' };
 
   if (clean.startsWith('/p/') || clean.startsWith('/pkg/')) {
     const prefixLen = clean.startsWith('/pkg/') ? 5 : 3;

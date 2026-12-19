@@ -30,7 +30,7 @@ describe('badge embed telemetry', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each(['Googlebot github-camo', 'bingbot camo', 'HeadlessChrome/130', 'undici', ''])(
+  it.each(['Googlebot github-camo', 'bingbot camo', 'Reflectionbot/1.0', 'HeadlessChrome/130', 'undici', ''])(
     'ignores crawler or test user agent %s even with an external referrer', userAgent => {
       const referer = 'https://gitlab.com/owner/repo';
       expect(classifyBadgeEmbedRequest({ userAgent, referer })).toEqual({ shouldTrack: false, source: 'crawler-or-test' });

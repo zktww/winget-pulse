@@ -128,6 +128,14 @@ function probes(fetchImpl, now, attempt = 1) {
       check(data.ok && data.service === 'winget-pulse' && data.version, 'Unexpected health payload');
       return { version: data.version };
     },
+    async etaArchive() {
+      const { ok, status, sampledAt, samples } = await json('/api/health/eta');
+      const age = now - timestamp(sampledAt, 'ETA sampledAt', now);
+      check(ok === true && Number.isSafeInteger(samples) && samples > 0 &&
+        ['fresh', 'warning'].includes(status) && age < 48 * 60 * minute, 'Missing or overdue ETA archive');
+      const warning = age >= 36 * 60 * minute || status === 'warning';
+      return { samples, sampledAt, ageSeconds: Math.max(0, Math.round(age / 1000)), warning };
+    },
     async catalog() {
       const [{ cdnMeta }, upstream] = await Promise.all([overview(), request(source)]);
       check(Number.isInteger(cdnMeta?.totalPackages) && cdnMeta.totalPackages > 0, 'Empty catalog');
@@ -197,6 +205,18 @@ export async function checkProduction({
 }
 
 if (import.meta.main) {
-  const failed = await checkProduction({ retry: process.argv.includes('--retry') });
+  const failed = await checkProduction({
+    retry: process.argv.includes('--retry'),
+    report(line) {
+      console.log(line);
+      const result = JSON.parse(line);
+      if (result.name === 'etaArchive' && result.warning) {
+        console.warn('::warning::ETA archive is at least 36 hours old. Check the daily observation workflow.');
+      }
+    }
+  });
+  if (failed.includes('etaArchive')) {
+    console.error('::error::ETA archive is missing, invalid or overdue. Check eta-daily.yml and the last successful artifact.');
+  }
   if (failed.length) process.exitCode = 1;
 }

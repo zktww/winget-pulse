@@ -23,11 +23,16 @@ function Accuracy({ stats, locale }: { stats: NewPackageEta['accuracy']; locale:
   </div>;
 }
 
-export function NewPackageReference({ eta, locale, onRetry }: {
-  eta: NewPackageEta; locale: Locale; onRetry: () => void;
+export function NewPackageReference({ eta, locale, onRetry, pending }: {
+  eta: NewPackageEta; locale: Locale; onRetry: () => void; pending?: boolean;
 }) {
   const zh = locale === 'zh';
-  const { label, value, date, confidence } = referenceText(eta, locale);
+  const { label, value, date, confidence } = referenceText(eta, locale, pending);
+  if (pending) return <section aria-label={label} className="rounded-3xl p-6 min-w-0 bg-[var(--s1)]">
+    <h2 className="text-xs text-[var(--muted)]">{label}</h2>
+    <p role="status" className="mt-1 font-bold text-xl">{value}</p>
+    <div aria-hidden="true" className="mt-3 h-16 skeleton rounded-xl" />
+  </section>;
   const { samples, totalSamples, sampleWindowDays, medianDays, elapsedDays, calibration, pacePerDay } = eta;
   const hybrid = eta.method === 'blended';
   const rankDays = eta.rankHistory.length;

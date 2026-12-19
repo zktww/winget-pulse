@@ -1,4 +1,5 @@
 import { metric } from '@vercel/functions';
+import { CRAWLER_UA } from '../shared/analyticsPrivacy.js';
 import { recordUsage } from './usage.js';
 
 export type BadgeKind = 'pr' | 'pkg' | 'compare';
@@ -10,9 +11,6 @@ export interface ClassifiedBadgeSource {
 
 const OWN_HOST_RE =
   /(?:^|\.)(?:winget\.zktww\.cn|winget-pulse[^\s/]*\.vercel\.app|localhost|127\.0\.0\.1)$/i;
-
-const SEARCH_CRAWLER_RE =
-  /GPTBot|OAI-SearchBot|ChatGPT-User|Google-InspectionTool|ClaudeBot|PerplexityBot|Googlebot|bingbot|Baiduspider|YandexBot|DuckDuckBot|Applebot|Bytespider|PetalBot|SemrushBot|AhrefsBot|MJ12bot/i;
 
 /**
  * Classifies an incoming `/badge/*` HTTP request so we ONLY record genuine external
@@ -28,7 +26,7 @@ export function classifyBadgeEmbedRequest(headers: {
   const referer = (headers.referer ?? '').trim();
   const secFetchSite = (headers.secFetchSite ?? '').trim().toLowerCase();
 
-  if (!ua || SEARCH_CRAWLER_RE.test(ua) || /vitest|node-fetch|undici|headlesschrome/i.test(ua)) {
+  if (!ua || CRAWLER_UA.test(ua)) {
     return { shouldTrack: false, source: 'crawler-or-test' };
   }
   if (secFetchSite === 'same-origin' || secFetchSite === 'same-site') {
