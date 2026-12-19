@@ -21,7 +21,7 @@ const queueQuery = `query NewPackageQueue($after: String) {
   }
 }`;
 
-export async function query({ token, request = fetch }, operation, variables = {}, root = 'repository') {
+async function graphql({ token, request = fetch }, operation, variables) {
   if (typeof token !== 'string' || !token.trim()) throw new Error('Missing GitHub token');
   const options = {
     method: 'POST', redirect: 'error',
@@ -45,8 +45,13 @@ export async function query({ token, request = fetch }, operation, variables = {
     }
   }
   if (!response.ok) throw new Error(`GitHub GraphQL HTTP ${response.status}`);
-  const payload = await response.json().catch(() => null);
-  if (payload?.errors?.length || !payload?.data?.[root]) {
+  return response.json().catch(() => null);
+}
+
+export async function query(options, operation, variables = {}, root = 'repository') {
+  const payload = await graphql(options, operation, variables);
+  if (!payload?.data?.[root] || (payload.errors !== undefined &&
+      (!Array.isArray(payload.errors) || payload.errors.length))) {
     throw new Error('Incomplete GitHub GraphQL response');
   }
   return payload.data[root];
@@ -143,10 +148,29 @@ export async function fetchOutcomes(numbers, options) {
   for (let i = 0; i < unique.length; i += batchSize) {
     const batch = unique.slice(i, i + batchSize);
     const fields = batch.map(pr => `pr${pr}: pullRequest(number: ${pr}) { number state mergedAt }`);
-    const repo = await query(options, `query Outcomes {
+    const payload = await graphql(options, `query Outcomes {
       repository(owner: "microsoft", name: "winget-pkgs") { ${fields.join('\n')} }
-    }`);
+    }`, {});
+    const repo = payload?.data?.repository;
+    const errors = payload?.errors === undefined ? [] : payload.errors;
+    if (!repo || !Array.isArray(errors)) throw new Error('Incomplete GitHub GraphQL response');
+    // Only an explicit NOT_FOUND for a requested null alias is recoverable.
+    // A null on its own, a repository error or a partial scan still aborts.
+    const aliases = new Set(batch.map(pr => 'pr' + pr));
+    const unavailable = new Set();
+    for (const error of errors) {
+      const path = error?.path;
+      if (error?.type !== 'NOT_FOUND' || !Array.isArray(path) || path.length !== 2 ||
+          path[0] !== 'repository' || !aliases.has(path[1]) || repo[path[1]] !== null) {
+        throw new Error('Incomplete GitHub GraphQL response');
+      }
+      unavailable.add(path[1]);
+    }
     for (const pr of batch) {
+      if (unavailable.has('pr' + pr)) {
+        results.push({ pr, state: 'unavailable', mergedAt: null });
+        continue;
+      }
       const item = repo['pr' + pr];
       if (item?.number !== pr || !['OPEN', 'CLOSED', 'MERGED'].includes(item.state) ||
           (item.state === 'MERGED' ? !validTime(item.mergedAt) : item.mergedAt !== null)) {

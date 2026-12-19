@@ -166,3 +166,27 @@ it('does not reset a long-running open PR on day 91', async () => {
   expect(expired.history.accuracy.open).toBe(0);
   expect(expired.state.records).toEqual(initial.state.records);
 });
+
+it('quarantines unreadable outcomes, preserves history and recovers both reappearing and merged PRs', async () => {
+  const prior = await week();
+  const getOutcomes = vi.fn(async ids => ids.map(pr => ({
+    pr, state: pr === 7 || pr === 8 ? 'unavailable' : 'open', mergedAt: null
+  })));
+  const delayed = await collectDaily(options(20, prior, { getOutcomes }));
+  expect(delayed.history.days.map(d => d.at)).toEqual([...prior.days.map(d => d.at), stamp(20)]);
+  expect(delayed.history.accuracy).toMatchObject({ open: 38, closed: 0, merged: 0 });
+  expect(delayed.history.calibration).toMatchObject({ open: 32, closed: 0, merged: 0 });
+  expect(delayed.state.records[6]).toEqual({ ...prior.records[6], state: 'unavailable' });
+  expect(await collectDaily(options(20, delayed.state))).toEqual(delayed);
+  const recover = vi.fn(async ids => ids.map(pr => pr === 7
+    ? { pr, state: 'merged', mergedAt: stamp(19) } : { pr, state: 'open', mergedAt: null }));
+  const result = await collectDaily(options(21, delayed.state, {
+    getQueue: async () => [{ pr: 8, createdAt: stamp(-5) }], getOutcomes: recover
+  }));
+  expect(recover.mock.calls[0][0]).toContain(7);
+  expect(recover.mock.calls[0][0]).not.toContain(8);
+  expect(result.state.records[7]).toEqual(prior.records[7]);
+  expect(result.state.records[6]).toEqual({ ...prior.records[6], state: 'merged', mergedAt: stamp(19) });
+  expect(result.history.accuracy).toMatchObject({ open: 39, merged: 1, closed: 0 });
+  expect(result.history.calibration).toMatchObject({ open: 33, merged: 1, closed: 0 });
+});

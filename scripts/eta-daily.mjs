@@ -18,7 +18,7 @@ const actualDays = r => (Date.parse(r.mergedAt) - Date.parse(r.at)) / DAY_MS;
 function cohort(records, now) {
   const mature = records.filter(r => {
     const age = now - Date.parse(r.at);
-    return age >= 14 * DAY_MS && age <= 90 * DAY_MS;
+    return r.state !== 'unavailable' && age >= 14 * DAY_MS && age <= 90 * DAY_MS;
   });
   const merged = mature.filter(r => r.state === 'merged');
   return { merged, counts: {
@@ -52,7 +52,7 @@ function validRecord(r, last) {
   if (r.pair !== undefined && (!r.pair || !(pairAt >= at && pairAt <= last) ||
       ![r.pair.historical, r.pair.blended].every(n => Number.isFinite(n) && n > 0))) return false;
   return r.state === 'merged' ? Date.parse(r.mergedAt) > pairAt && Date.parse(r.mergedAt) <= last
-    : (r.state === 'open' || r.state === 'closed') && r.mergedAt === null;
+    : ['open', 'closed', 'unavailable'].includes(r.state) && r.mergedAt === null;
 }
 
 export function loadPrevious(raw, now) {
@@ -78,7 +78,10 @@ async function resolveRecords(previous, present, getOutcomes, token, start) {
   // scoring. Otherwise day 91 would silently replace it with an easier forecast.
   const active = previous.filter(r => r.state === 'open' || present.has(r.pr) ||
     start - Date.parse(r.pair?.at ?? r.at) <= 90 * DAY_MS);
-  const pending = active.filter(r => r.state === 'open' && !present.has(r.pr)).map(r => r.pr);
+  // Keep the frozen prediction and recheck an inaccessible PR on subsequent
+  // days within its scoring window. Never infer that it merged or closed.
+  const pending = active.filter(r => (r.state === 'open' || r.state === 'unavailable') &&
+    !present.has(r.pr)).map(r => r.pr);
   const outcomes = new Map((await getOutcomes(pending, { token })).map(o => [o.pr, o]));
   if (pending.some(pr => !outcomes.has(pr))) throw new Error('Missing PR outcome');
   const records = new Map();
@@ -88,7 +91,7 @@ async function resolveRecords(previous, present, getOutcomes, token, start) {
     if (outcome) {
       r.state = outcome.state;
       r.mergedAt = outcome.mergedAt;
-    } else if (present.has(r.pr) && r.state === 'closed') {
+    } else if (present.has(r.pr) && (r.state === 'closed' || r.state === 'unavailable')) {
       r.state = 'open';
     }
     // A merge during the queue scan can precede either observation. Discard
@@ -172,7 +175,12 @@ if (import.meta.main) {
   fs.writeFileSync(path.join(dir, 'history.json'), JSON.stringify(history));
   fs.writeFileSync(file + '.tmp', JSON.stringify(state));
   fs.renameSync(file + '.tmp', file);
-  console.log({ days: history.days.length, queue: history.days.at(-1).prs.length,
+  const unavailable = state.records.filter(r => r.state === 'unavailable');
+  if (unavailable.length) {
+    const ids = unavailable.slice(0, 10).map(r => '#' + r.pr).join(', ');
+    console.warn(`::warning::${unavailable.length} PR outcomes unavailable (NOT_FOUND), excluded from scoring: ${ids}`);
+  }
+  console.log({ sampledAt: history.merges.at, days: history.days.length, queue: history.days.at(-1).prs.length,
     merges: history.merges.durationsSeconds.length, observations: state.records.length,
     accuracy: history.accuracy, calibration: history.calibration });
 }

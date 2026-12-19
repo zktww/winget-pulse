@@ -131,6 +131,43 @@ it('rejects bad inputs before fetching and refuses missing or inconsistent outco
   }
 });
 
+it('isolates only explicitly missing aliases and keeps successful outcomes across batches', async () => {
+  const ids = Array.from({ length: 52 }, (_, i) => i + 1);
+  const request = vi.fn(async (_url, { body }) => {
+    const codes = [...JSON.parse(body).query.matchAll(/pr(\d+):/g)].map(m => Number(m[1]));
+    const missing = codes.filter(n => [1, 7, 51].includes(n));
+    const repository = Object.fromEntries(codes.map(n => ['pr' + n,
+      missing.includes(n) ? null : { number: n, state: 'MERGED', mergedAt: createdAt(90) }]));
+    return Response.json({ data: { repository },
+      errors: missing.map(n => ({ type: 'NOT_FOUND', path: ['repository', 'pr' + n] })) });
+  });
+  const result = await fetchOutcomes(ids, { token, request });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(result).toEqual(ids.map(pr => [1, 7, 51].includes(pr)
+    ? { pr, state: 'unavailable', mergedAt: null }
+    : { pr, state: 'merged', mergedAt: createdAt(90) }));
+});
+
+it('does not allow NOT_FOUND to conceal missing fields, permission failures or queue errors', async () => {
+  const missing = { type: 'NOT_FOUND', path: ['repository', 'pr1'] };
+  const item = { number: 1, state: 'OPEN', mergedAt: null };
+  for (const [repository, errors] of [
+    [{ pr1: null }, [missing, { type: 'RATE_LIMITED' }]],
+    [{ pr1: null }, [{ ...missing, type: 'FORBIDDEN' }]],
+    [{ pr1: null }, [{ ...missing, path: ['repository', 'pr1', 'mergedAt'] }]],
+    [{ pr1: null }, [{ ...missing, path: ['repository', 'pr2'] }]],
+    [{ pr1: null }, [{ ...missing, path: ['other', 'pr1'] }]],
+    [{ pr1: item }, [missing]], [{}, [missing]], [{ pr1: null }, null]
+  ]) {
+    const request = async () => Response.json({ data: { repository }, errors });
+    await expect(fetchOutcomes([1], { token, request })).rejects.toThrow('Incomplete GitHub GraphQL response');
+  }
+  const request = async () => Response.json({
+    data: { repository: { pullRequests: page(rows(1)) } }, errors: [missing]
+  });
+  await expect(fetchQueue({ token, request })).rejects.toThrow('Incomplete GitHub GraphQL response');
+});
+
 it('restarts from the first cursor after a changing total, aborts early on mid-scan drift and never mixes scans', async () => {
   const pause = vi.fn();
   const pages = [
