@@ -1342,7 +1342,7 @@ export function renderOpenApiJson(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'WinGet Pulse Public API',
-      version: '3.4.2',
+      version: '3.4.3',
       description:
         'Public read-only API for searching 16,600+ official Windows Package Manager (winget) packages and querying live microsoft/winget-pkgs Pull Request FIFO queue ranks & merge ETAs.'
     },
@@ -1354,9 +1354,15 @@ export function renderOpenApiJson(): Record<string, unknown> {
             '503': { description: 'Unavailable, empty or at least 48 hours old' } } }
       },
       '/api/health/jobs': {
-        get: { operationId: 'getJobHealth', summary: 'Daily sample and scheduled production check freshness',
-          responses: { '200': { description: 'Both jobs are within their time budgets' },
+        get: { operationId: 'getJobHealth', summary: 'ETA sample, GitHub schedule and production monitor health',
+          responses: { '200': { description: 'All configured jobs are within their time budgets' },
             '503': { description: 'A job is overdue or its last success could not be verified' } } }
+      },
+      '/api/health/monitor': {
+        get: { operationId: 'getProductionMonitor', summary: 'Latest full checks, hourly coverage and 24-hour probe usage',
+          description: 'Passive heartbeat. Coverage uses actual UTC completions, including verified manual runs. Missing history remains unknown.',
+          responses: { '200': { description: 'Full pass less than an hour ago. Warning at 45 minutes or after a failed run.' },
+            '503': { description: 'Disabled, missing, overdue, or at least two consecutive failures' } } }
       },
       '/api/updates': {
         get: { operationId: 'getRecentUpdates', summary: 'Recent sampled merges, catalog status and reviews',

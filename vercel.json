@@ -4,12 +4,17 @@
   "installCommand": "pnpm install --frozen-lockfile",
   "buildCommand": "pnpm run build",
   "outputDirectory": "dist",
-  "crons": [
-    { "path": "/api/health/jobs", "schedule": "0 12 * * *" }
-  ],
+  "schedules": {
+    "production-checks": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/health/jobs",
+      "requestMethod": "GET"
+    }
+  },
   "functions": {
     "api/index.ts": {
-      "includeFiles": "data/**"
+      "includeFiles": "data/**",
+      "maxDuration": 300
     }
   },
   "headers": [

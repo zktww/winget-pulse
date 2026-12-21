@@ -178,7 +178,7 @@ app.get('/api/health', (c) => {
   return c.json({
     ok: true,
     service: 'winget-pulse',
-    version: '3.4.2',
+    version: '3.4.3',
     runtime: `node-${process.versions.node}`,
     timestamp: new Date().toISOString()
   });

@@ -1,0 +1,29 @@
+name: Vercel monitor heartbeat
+on:
+  schedule:
+    - cron: '47 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: monitor-heartbeat
+  cancel-in-progress: false
+jobs:
+  heartbeat:
+    if: github.repository == 'zktww/winget-pulse' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Check for missing or failed Vercel runs
+        id: heartbeat
+        run: node scripts/check-monitor.mjs
+      # A successful independent probe must not mask a missing heartbeat.
+      - name: Run full checks from GitHub if the monitor is unhealthy
+        if: failure() && steps.heartbeat.outcome == 'failure'
+        run: node scripts/check-production.mjs --retry

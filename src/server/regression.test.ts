@@ -25,7 +25,26 @@ it('reports the package release version in health and OpenAPI', async () => {
   const { app } = await import('./app');
   const { version } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
   expect(await (await app.request('/api/health')).json()).toMatchObject({ version });
-  expect(await (await app.request('/openapi.json')).json()).toMatchObject({ info: { version } });
+  expect(await (await app.request('/openapi.json')).json()).toMatchObject({ info: { version },
+    paths: { '/api/health/monitor': { get: { operationId: 'getProductionMonitor' } } } });
+});
+
+it('retains HEAD across the production API rewrite without initiating a signed run', async () => {
+  vi.stubEnv('CRON_SECRET', 'fixture-only');
+  vi.stubEnv('PULSE_USAGE_REST_TOKEN', undefined);
+  vi.stubEnv('PULSE_USAGE_REST_URL', undefined);
+  const fetchMock = vi.fn(async () => Response.json({ workflow_runs: [] }));
+  vi.stubGlobal('fetch', fetchMock);
+  const { HEAD, GET } = await import('../../api/index');
+  const request = new Request('https://example.org/api/index?__path=health/jobs', {
+    method: 'HEAD', headers: { authorization: 'Bearer fixture-only', 'user-agent': 'vercel-cron/1.0' }
+  });
+  const result = await HEAD(request);
+  expect(result.status).toBe(503);
+  expect(await result.text()).toBe('');
+  const monitor = await GET(new Request('https://example.org/api/index?__path=health/monitor'));
+  expect(await monitor.json()).toMatchObject({ status: 'unavailable', lastCheckedAt: null, history: [] });
+  expect(fetchMock).toHaveBeenCalledOnce();
 });
 
 // Advancing the PR clock also triggers the background catalog HEAD probe.

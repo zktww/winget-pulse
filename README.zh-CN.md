@@ -146,8 +146,8 @@ flowchart LR
 ### 运行监测与统计
 
 - v3.4.2 为常用软件筛选和单软件装机单提供中英文静态入口。地址栏保留原参数，浏览器按需加载数据。精选页面、多软件清单与支持的分享预览仍由服务器渲染。详见[参数页面和边缘限速](docs/verification.md#参数页面和边缘限速)。
-- 预测健康接口能区分真实采样和同日复用，列出缺失的 UTC 日期。生产巡检距离上一次成功的定时运行满 2 小时预警、满 12 小时返回 503。
-- `/api/health/eta` 在预测样本满 36 小时预警，满 48 小时或不可用时返回 503。Vercel 每天独立访问 `/api/health/jobs` 检查 GitHub 定时巡检是否漏跑。每日两次采集机会，同一 UTC 日只保留一份预测。
+- v3.4.3 用 Vercel Schedules 每 15 分钟检查当前半小时是否已有完整成功记录。正常每半小时执行一次 10 项巡检，未完成或失败时补查。通过 `/api/health/monitor` 查看最近 24 小时和 7 天的每小时巡检覆盖率、异常和资源用量。距上次全检通过满 45 分钟预警，满 60 分钟返回 503。详见[巡检验收](docs/verification.md#每小时巡检)。
+- GitHub 独立执行全检并另行检查 Vercel 心跳。`/api/health/jobs` 单列两边的结果和预测归档状态。`/api/health/eta` 区分真实采样和同日复用，列出缺失 UTC 日期。样本满 36 小时预警，满 48 小时或不可用时返回 503。每日两次采集机会，同一 UTC 日只保留一份预测。
 - 自测时在新标签页打开[内部访问入口](https://winget.zktww.cn/#internal)，从页脚退出。`pnpm usage:report 7` 可按搜索和推荐入口查看直达详情后的首次复制或新增跟踪。
 
 - `pnpm check:production` 只读检查线上服务。`pnpm check:production --retry` 在一分钟后复查失败项。`pnpm seo:indexnow` 预览已部署站点相对本地基线的差异，构建不会通知搜索引擎。自动巡检与增量提交的触发条件见[验证说明](docs/verification.md)。
@@ -184,9 +184,9 @@ pnpm run build     # 更新软件索引 -> TypeScript 类型检查 -> Vite 生�
 | :--- | :---: | :--- |
 | `GITHUB_TOKEN` | 强烈推荐 | 普通只读 GitHub Personal Access Token（无需额外权限勾选项），将 API 限额从 60 次/小时提升至 5,000 次/小时，并开启精确 7 日 GraphQL 趋势统计。 |
 | `ETA_HISTORY_TOKEN` | 可选 | 仅用于读取 `zktww/winget-pulse` 的 Actions 产物，需 Actions 只读权限。未设置时尝试 `GITHUB_TOKEN`。详见[预测评估](docs/verification.md#预测评估)。 |
-| `CRON_SECRET` | 可选 | 用于验证 Vercel 每日巡检。验证通过后记录最近一次回执，调度延误时补查健康接口和根站点地图。 |
+| `CRON_SECRET` | 生产巡检必需 | 仅放在 Vercel Production，验证通过的 GET 才能执行全检和写入回执。 |
 | `PULSE_USAGE_KEY` | 可选 | `pnpm usage:report 7` 的只读密钥。未配置时尝试已有同步密钥。 |
-| `PULSE_USAGE_REST_URL`、`PULSE_USAGE_REST_TOKEN` | 可选 | 通过 Redis REST 跨实例汇总每日计数。留空仅统计当前进程，详见[统计说明](docs/verification.md#读取汇总)。 |
+| `PULSE_USAGE_REST_URL`、`PULSE_USAGE_REST_TOKEN` | 可选 | 通过 Redis REST 跨实例汇总每日计数并保存巡检回执、原子去重。留空时每日计数仅限当前进程，巡检使用区域运行时缓存，详见[统计说明](docs/verification.md#读取汇总)。 |
 | `SYNC_ADMIN_KEY` | 可选 | 保护 `POST /api/sync` 手动强制同步端点的密钥。 |
 | `WINGET_REPO` | 可选 | 默认 `microsoft/winget-pkgs`。 |
 

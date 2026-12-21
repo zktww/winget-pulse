@@ -165,8 +165,8 @@ flowchart LR
 ### Monitoring and analytics
 
 - In v3.4.2, Vercel serves static, bilingual entry points for simple catalog filters and single-app pack links. The browser reads the URL. Curated pages, multi-app links and supported link previews keep server rendering. See [edge routing and the optional rate limit](docs/verification.md#参数页面和边缘限速).
-- The ETA health endpoint reports the source run, sample reuse and missing UTC days. Production checks warn after two hours without a successful scheduled run and return 503 after twelve hours.
-- `/api/health/eta` warns when the last review sample is 36 hours old and returns 503 at 48 hours or when unavailable. A daily Vercel job checks `/api/health/jobs` for missed GitHub schedules. The second daily observation run reuses a successful sample from the same UTC day.
+- In v3.4.3, Vercel Schedules checks every 15 minutes for a successful full run in the current half hour. A healthy deployment runs all ten probes twice an hour. Missing or failed checks get another opportunity. `/api/health/monitor` reports 24-hour and 7-day coverage, resource use and the latest results. It warns after 45 minutes without a full pass and returns 503 at 60 minutes. See [verification](docs/verification.md#每小时巡检).
+- GitHub checks the site independently and watches the Vercel heartbeat in a separate workflow. `/api/health/jobs` reports each scheduler and the ETA archive separately. `/api/health/eta` reports the source run, same-day reuse and missing UTC days. It warns at 36 hours and returns 503 at 48 hours or when the sample is unavailable.
 - Use [internal mode](https://winget.zktww.cn/#internal) in a new tab for checks without analytics. Exit from the footer. Entry-level action counts in `pnpm usage:report 7` include only the first eligible copy or follow per directly opened detail page.
 
 - `pnpm check:production` probes the live service. Append `--retry` to repeat failed checks after one minute. `pnpm seo:indexnow` previews changed URLs on the deployed site against a local baseline. Builds do not notify search engines. See [verification notes](docs/verification.md).
@@ -198,9 +198,9 @@ pnpm run build     # Refresh catalog -> TypeScript check -> Vite production bund
 | :--- | :---: | :--- |
 | `GITHUB_TOKEN` | Recommended | Standard read-only GitHub PAT (no special scopes needed). Raises API quota from 60 to 5,000 req/hr and unlocks single-query GraphQL 7-day telemetry. |
 | `ETA_HISTORY_TOKEN` | Optional | Read-only access to the GitHub Actions artifacts for `zktww/winget-pulse`. Falls back to `GITHUB_TOKEN`. [Daily observations and backtesting](docs/verification.md#预测评估). |
-| `CRON_SECRET` | Optional | Verifies Vercel's daily request before recording a receipt and running fallback checks when the GitHub schedule is delayed. |
+| `CRON_SECRET` | Required for scheduled production checks | Set in Vercel Production only. Only authenticated scheduled GET requests can start the checks and record results. |
 | `PULSE_USAGE_KEY` | Optional | Read-only bearer key for `pnpm usage:report 7`. Defaults to the sync key if configured. |
-| `PULSE_USAGE_REST_URL` and `PULSE_USAGE_REST_TOKEN` | Optional | Shared daily counters via Redis REST. Without these, counts cover one running instance only. See [verification](docs/verification.md). |
+| `PULSE_USAGE_REST_URL` and `PULSE_USAGE_REST_TOKEN` | Optional | Shared daily counters, check history and atomic deduplication via Redis REST. Without Redis, counters cover one instance and monitor history uses the regional runtime cache. See [verification](docs/verification.md). |
 | `SYNC_ADMIN_KEY` | Optional | Shared secret protecting `POST /api/sync` (`x-sync-key` or `Bearer` token). |
 | `WINGET_REPO` | Optional | Defaults to `microsoft/winget-pkgs`. |
 

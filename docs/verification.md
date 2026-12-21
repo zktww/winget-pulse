@@ -99,10 +99,36 @@
 
 - `GET /api/health/eta` 按最后真实采样时间 `sampledAt` 判断新鲜度。满 36 小时标记 `warning`，Actions 输出预警。满 48 小时、归档缺失或样本为空返回 503，复查失败则巡检报错。预警与线上 72 小时降级阈值分开。异常时健康探针可提前复核，每个实例至少间隔 45 秒。
 - `lastRun` 来自当前归档对应的成功 Actions 运行，含运行号、触发类型和启动时间。若采样早于该次启动且在同一 UTC 日，`collection` 为 `reused`。本次启动后采样为 `sampled`，缺少可信时间或发生跨日异常时为 `unknown`。同日复用不会重置样本年龄。`sampleDays` 是归档保留的真实观测日数，`missingUtcDates` 只列近 30 个 UTC 日内自最早观测起至昨天的缺口。首日之前和尚未结束的今天不算漏采。
-- [Vercel 定时任务](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing) 独立于 Actions，每天 UTC 12 时段（北京时间 20 时段）请求 `GET /api/health/jobs`。归档检查规则相同。主分支最近一次成功的定时生产巡检距启动满 2 小时时，`production.status` 为 `warning`，不单独导致失败。满 12 小时或无法核实时返回 503。手工运行不能掩盖计划任务缺失。此接口不派发任务，不发送外部消息。生产巡检自身只检查 `/api/health/eta`，可以从调度中断中自行恢复。
-- 可在 Vercel 生产环境配置 [`CRON_SECRET`](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs#securing-cron-jobs)，重新部署后生效。只有同时匹配定时任务标识和该密钥的 GET 才会在运行时缓存保留最近一次检查记录 `lastCron`（48 小时）。未配置时维持普通检查和日志。回执仅供参考，实例本地缓存和跨区域差异可能导致回执延迟更新或缺失，需要结合 `checkedAt` 和运行日志核实。延迟或无法核实生产巡检时，已验证的请求并发补查正式站点的 `/api/health` 和 `/sitemap.xml`，限时 4 秒，不重试、不转发密钥。结果写入 `lastCron.fallback`，补查失败会让本次定时请求返回 503 并记录错误日志。公开查询仅按实时归档及生产调度判断，旧回执不影响状态。
 - 排查时先核对最近一次成功的 `eta-daily.yml` 日志和两个产物。如果当天尚未采集，修复故障后在 main 手动运行该工作流。确认 `pulse-eta-state-v1` 和 `pulse-eta-v1` 都生成，并比较健康接口的 `sampledAt` 与工作流日志。已存在的正常归档按实例最多缓存 30 分钟。不要用当前排名回填失败日。
 
+### 每小时巡检
+
+v3.4.3 的目标是每个 UTC 自然小时至少完成一次全检，同时跟踪两次成功之间的最长间隔。平台有延迟、跳过和重复投递的可能，按实际回执验收。
+
+| 调度 | 行为 |
+| --- | --- |
+| Vercel `production-checks` | 每 15 分钟调用一次 `GET /api/health/jobs`。当前 UTC 半小时内已有一次全检通过，且最新回执通过，就沿用该回执。否则立即全检。正常每天 48 次全检、96 次调度 |
+| GitHub `production.yml` | 计划每小时第 17 分钟从外部独立全检，实际时间以 Actions 为准。手工触发不刷新自动调度状态 |
+| GitHub `monitor-heartbeat.yml` | 计划每小时第 47 分钟访问只读心跳。异常时工作流报错并从外部补查全部 10 项。即使补查成功，也保留本次心跳失败记录。检查最近 24 小时的已知缺口，恢复后仍会给出预警 |
+
+两个平台共用检查代码，检查失败时只等一分钟重试失败项一次。单次请求最多 15 秒。Vercel 探测预算 240 秒，函数上限 300 秒。只向固定公开地址发请求，不转发调用者凭据、不跟随重定向。全检不会调用自身或心跳接口。使用 `pnpm check:production` 复查生产，附加 `--basic` 仅查健康、预测、目录、PR 快照和搜索，附加 `--retry` 启用失败重试。本地执行不会写入生产回执。
+
+#### 部署与验收
+
+1. 只在 Vercel Production 设置 `CRON_SECRET`。保留 `vercel.json` 的 `requestMethod: GET`，同一部署移除旧 `crons`。查看[迁移说明](https://vercel.com/docs/schedules/migrate-from-cron-jobs)和[团队限额](https://vercel.com/docs/schedules/limits)。Hobby 目前有 15 分钟调度窗口。31 天计划执行 2,976 次，手动运行和同团队其他计划共用每账期 5,000 次额度，函数和流量另计。
+2. 部署后在 Schedules 确认 `production-checks` 已启用且旧任务移除。用 Run Schedule 验证鉴权。如果本半小时已成功，返回 `covered` 并保留原时间。只有验证通过的 GET 可以发起检查，缺少配置返回 503，带定时任务标识但密钥错误返回 401。执行 ID 与当前半小时均有短租约防止重叠。重复投递并未完成时返回 202，禁止用此状态推断检查成功。
+3. 用 `GET /api/health/monitor` 或 `node scripts/check-monitor.mjs` 检查真实完成时间。成功回执需满足 `checked=10`、`statusCode=200`、无跳过、失败或中止。接口显示最近 48 条回执。手动 Run Schedule 与自动投递都能留下已验证的回执。区分来源请看 [Schedules 执行历史](https://vercel.com/docs/schedules/manage#check-execution-history)。普通 GET、HEAD、GitHub 巡检或外部补查不会生成 Vercel 回执。
+4. 在两个完整的自然小时后，逐小时核对 Vercel 自动执行记录与 `coverage24h`。7 天后核对 `coverage7d` 的 `checkedHours` 和 `passedHours` 是否均为 168。仅统计已结束的小时，以完成时刻归属，跨小时补查不回填。完整执行但失败计入执行覆盖，超时或跳过不计。历史起点前计入 `unknownHours`，未满窗口时百分比保持 `null`。`missingHours` 列出已有历史期间没有完整执行的小时。
+5. 看 `maxSuccessGapSeconds24h` 判断实际间隔是否超过一小时。`usage24h` 累计最近 24 小时全检的次数、探测请求数、完整读取的解压后正文大小、重试项数和耗时（含等待）。不含调度、回执存储或查询 GitHub 工作流的额外开销，不代表计费流量或 CPU 时间。
+
+#### 告警与恢复
+
+- 心跳满 45 分钟未通过全检、最近一次失败或预测预警时返回 `warning`。满 60 分钟、连续两次失败、缺少成功回执或未启用时返回 503。Vercel 在执行时输出 `pulse.monitor.*` 日志，恢复时记录 `recovered`。GitHub 独立任务显示告警与摘要。两平台都可能延迟，可让独立站点监控直接轮询 `/api/health/monitor`，无需传密钥。
+- 公开 `/api/health/jobs` 分别呈现 `eta`、`production`（GitHub 主分支定时全检）、`lastCron` 和 `monitor`。GitHub 自动全检距上次成功运行的启动时间满 2 小时预警，满 12 小时或无法核实返回 503。未配置密钥时仅汇总 GitHub 与预测状态，专用心跳显示 `disabled`。Vercel 执行结果单独按本次全检判断，GitHub 延迟不会阻止其运行。
+- 默认使用 [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache) 压缩保留最近 8 天、最多 800 条记录。区域缓存可被提前清理，跨实例去重尽力而为。需要更可靠的共享历史时，可用已有 Redis REST 配置，需支持 `SET NX EX`、有序集合及 `/multi-exec`。共享存储失败时继续巡检，可能只保留本实例回执。通过 `storage` 识别读取来源，历史中断应对照平台记录。
+- 回滚时同一次部署恢复原来的 `crons` 并移除 `schedules`，确认只有一个入口在执行。旧版本无 `/api/health/monitor`，需要同时回滚独立心跳工作流。
+
+### GitHub 全检和增量提交
 
 - 主仓库的 `production.yml` 计划每小时第 17 分钟运行，实际间隔取决于调度。检查健康、目录相对微软源的延迟、PR 样本时间、搜索命中、SSR 软件详情、徽章、静态分流、Googlebot 抓取权限、站点地图和兼容分片。目录差值超过 60 分钟或 PR 快照超过 20 分钟时失败。`partial` 和未超过阈值的 `stale` 保留为状态提示。过期时概览和订阅至多等待进行中的刷新 900 毫秒，仍未取得新数据时返回原快照。使用队列总览的页面在 12 秒后为相同的过期时间戳追加一次重试。巡检仅对失败项在 60 秒后复查，仍失败才标记工作流失败。
 - `indexnow.yml` 每日 03:27 UTC 或手动在主仓库 main 运行。先读取已上线的 `/api/indexnow/manifest`。用 Actions 缓存恢复 `tmp/indexnow-baseline.json`，对比包 ID、目录版本、指南内容和预设内容。动态入口仅跟踪路径增删。清单缺失、不完整或时间回退会阻止提交。

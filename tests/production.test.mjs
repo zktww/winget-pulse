@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { checkProduction } from '../scripts/check-production.mjs';
+import { checkProduction, runProductionChecks as runCliChecks } from '../scripts/check-production.mjs';
 import { CATALOG_CATEGORIES } from '../src/shared/catalog.ts';
 import { guides } from '../src/shared/guides.ts';
 import { PRESET_PACKS } from '../src/shared/presetPacks.ts';
 
 // Run with either the dependency-free Node runner or the project's Vitest suite.
 const { test } = process.env.VITEST ? await import('vitest') : await import('node:test');
+// Exercise both the bundled server entry and the standalone CLI without installing a loader on Actions.
+const runProductionChecks = process.env.VITEST ?
+  (await import('../src/server/production-checks.ts')).runProductionChecks : runCliChecks;
 const now = Date.parse('2026-12-13T12:00:00Z');
 const origin = 'https://winget.zktww.cn';
 const ago = minutes => new Date(now - minutes * 60_000).toISOString();
@@ -74,18 +77,21 @@ function fixture({ status = 'fresh', sampleAge = 3, sourceAge = 150, catalogAge 
     assert.equal(url.origin, upstream ? 'https://cdn.winget.microsoft.com' : origin);
     assert.equal(init.method, upstream ? 'HEAD' : 'GET');
     assert.equal(init.redirect, 'error');
+    assert.deepEqual(Object.keys(init.headers), ['User-Agent']);
     assert.ok(init.signal instanceof AbortSignal);
     if (path === '/api/search') assert.equal(url.searchParams.get('local'), '1');
     if (path.startsWith('/sitemap')) sitemapRequests.push(url.pathname + url.search);
     calls[path] = (calls[path] ?? 0) + 1;
     return endpoints[path](calls[path], url);
   }
-  const run = (retry = false) => checkProduction({
-    fetchImpl, retry, clock: () => now,
+  const options = {
+    fetchImpl, clock: () => now,
     pause: async ms => { pauses.push(ms); },
     report: line => reports.push(JSON.parse(line))
-  });
-  return { run, calls, sitemapRequests, reports, pauses, endpoints };
+  };
+  const run = (retry = false) => checkProduction({ ...options, retry });
+  const inspect = (overrides = {}) => runProductionChecks({ ...options, ...overrides });
+  return { run, inspect, fetchImpl, calls, sitemapRequests, reports, pauses, endpoints };
 }
 
 test('a stable Microsoft index does not age out and PR lag is reported independently', async () => {
@@ -363,4 +369,90 @@ test('passes ?refresh=1 on overview retry so stale CDN snapshots do not mask a c
   assert.deepEqual(failed, []);
   assert.deepEqual(overviewQueries, ['', '?refresh=1']);
   assert.deepEqual(monitor.pauses, [60_000]);
+});
+
+test('full and basic sweeps account for real probes, including shared requests and decoded body bytes', async () => {
+  const full = fixture();
+  const result = await full.inspect({ scope: 'full', retry: true });
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(result.skipped, []);
+  assert.equal(result.checked, 10);
+  assert.equal(result.requests, 19);
+  assert.equal(result.retries, 0);
+  assert.equal(result.warning, false);
+  assert.ok(Number.isInteger(result.durationMs) && result.durationMs >= 0);
+
+  const basic = fixture();
+  basic.endpoints['/cache/source2.msix'] = () => new Response(null, {
+    headers: { 'last-modified': ago(150), 'content-length': '7500000' }
+  });
+  basic.endpoints['/api/health'] = () => Response.json({ ok: true, service: 'winget-pulse', version: '3.4.3', title: '目录' });
+  const quick = await basic.inspect({ scope: 'basic' });
+  assert.equal(quick.checked, 5);
+  assert.deepEqual(quick.failed, []);
+  assert.deepEqual(quick.skipped, []);
+  assert.equal(quick.requests, 5);
+  assert.deepEqual(basic.sitemapRequests, []);
+  let bytes = 0;
+  for (const path of ['/api/health', '/api/health/eta', '/api/v2/overview', '/api/search']) {
+    bytes += (await basic.endpoints[path]().arrayBuffer()).byteLength;
+  }
+  assert.equal(quick.bytes, bytes);
+  assert.ok(result.bytes > quick.bytes);
+});
+
+test('distinguishes a skipped deployment check from a completed ten-check sweep', async () => {
+  const m = fixture();
+  m.endpoints['/api/health'] = () => Response.json({ ok: true, service: 'winget-pulse', version: '3.4.1' });
+  const result = await m.inspect({ retry: true });
+  assert.equal(result.checked, 9);
+  assert.deepEqual(result.skipped, ['staticRoutes']);
+  assert.deepEqual(result.failed, []);
+  assert.equal(result.retries, 0);
+});
+
+test('retry totals include only retried probes, retaining unresolved failures and archive warnings', async () => {
+  const m = fixture({ sampleAge: 21 });
+  m.endpoints['/api/health/eta'] = n => n === 1 ? new Response(null, { status: 503 })
+    : Response.json({ ok: true, status: 'warning', sampledAt: ago(37 * 60), samples: 1100 });
+  const result = await m.inspect({ retry: true });
+  assert.deepEqual(result.failed, ['prSample']);
+  assert.equal(result.checked, 10);
+  assert.equal(result.retries, 2);
+  assert.equal(result.requests, 21);
+  assert.equal(result.warning, true);
+  assert.deepEqual(m.pauses, [60_000]);
+  assert.equal(m.calls['/sitemap.xml'], 1);
+});
+
+test('a deadline cancels in-flight network work and suppresses retry', async () => {
+  const m = fixture();
+  const controller = new AbortController();
+  const result = await m.inspect({
+    scope: 'basic', retry: true, signal: controller.signal,
+    fetchImpl: (input, init) => {
+      if (new URL(input).pathname !== '/api/search') return m.fetchImpl(input, init);
+      return new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+        setImmediate(() => controller.abort());
+      });
+    }
+  });
+  assert.deepEqual(result.failed, ['search']);
+  assert.equal(result.requests, 5);
+  assert.equal(result.retries, 0);
+  assert.deepEqual(m.pauses, []);
+  const cancelled = await m.inspect({ retry: true, signal: controller.signal });
+  assert.equal(cancelled.requests, 0);
+  assert.equal(cancelled.failed.length, 10);
+});
+
+test('a deadline also interrupts the minute-long retry backoff without losing failures', async () => {
+  const m = fixture({ sampleAge: 21 });
+  const controller = new AbortController();
+  setImmediate(() => controller.abort());
+  const result = await m.inspect({ scope: 'basic', retry: true, signal: controller.signal, pause: undefined });
+  assert.deepEqual(result.failed, ['prSample']);
+  assert.equal(result.requests, 5);
+  assert.equal(result.retries, 0);
 });

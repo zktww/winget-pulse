@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getEtaArchive } from './queue/eta-archive';
-import { cacheGet, cacheSet } from './cache';
+import { runProductionChecks } from './production-checks';
+import { readHistory, saveReceipt, claimRun } from './monitor-store';
+import type { MonitorReceipt } from './monitor';
 import { jobHealthRoutes } from './job-health';
 
 vi.mock('./queue/eta-archive', () => ({ getEtaArchive: vi.fn() }));
 vi.mock('./cache', () => ({ cacheGet: vi.fn(), cacheSet: vi.fn() }));
+vi.mock('./production-checks', () => ({ runProductionChecks: vi.fn() }));
+vi.mock('./monitor-store', () => ({ readHistory: vi.fn(), saveReceipt: vi.fn(), claimRun: vi.fn() }));
+const summary = { failed: [], skipped: [], requests: 19, bytes: 2000, checked: 10, retries: 0,
+  durationMs: 1000, warning: false };
+let rows: MonitorReceipt[];
 const now = Date.parse('2026-12-19T12:00:00Z');
 const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
 function archive(hours: number, durationsSeconds = [1, 2]) {
@@ -20,6 +27,14 @@ beforeEach(() => {
   vi.stubEnv('CRON_SECRET', undefined);
   vi.stubGlobal('fetch', vi.fn());
   archive(12);
+  rows = [];
+  vi.mocked(readHistory).mockImplementation(async () => ({ records: rows, storage: 'runtime' }));
+  vi.mocked(saveReceipt).mockImplementation(async row => { rows = [row, ...rows]; });
+  vi.mocked(claimRun).mockResolvedValue(true);
+  vi.mocked(runProductionChecks).mockResolvedValue(summary);
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -91,91 +106,156 @@ it.each([{ run_started_at: ago(12) }, { event: 'workflow_dispatch' }, { head_bra
   expect((await jobHealthRoutes.request('/jobs')).status).toBe(503);
 });
 
-it('flags an unreachable scheduler on the independent check without blocking the main probe', async () => {
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  vi.mocked(fetch).mockRejectedValueOnce(new Error('connection failed'));
-  const response = await jobHealthRoutes.request('/jobs', { headers: { 'user-agent': 'vercel-cron/1.0' } });
-  expect(response.status).toBe(503);
-  expect(log).toHaveBeenCalledTimes(1);
+const cronHeaders = { 'user-agent': 'vercel-cron/1.0', authorization: 'Bearer monitor-test-key',
+  'ce-id': 'execution-001', 'ce-vssscheduledat': ago(0) };
+
+function configure() {
+  vi.stubEnv('CRON_SECRET', 'monitor-test-key');
+  vi.mocked(fetch).mockImplementation(async () =>
+    Response.json({ workflow_runs: [{ ...run, run_started_at: ago(1) }] }));
+}
+
+it.each([
+  [undefined, cronHeaders, 503],
+  ['monitor-test-key', { 'user-agent': 'vercel-cron/1.0' }, 401],
+  ['monitor-test-key', { ...cronHeaders, authorization: 'Bearer monitor-test-bad' }, 401]
+] as const)('rejects misconfigured or forged cron requests without running probes', async (secret, headers, code) => {
+  vi.stubEnv('CRON_SECRET', secret);
+  const response = await jobHealthRoutes.request('/jobs', { headers });
+  expect(response.status).toBe(code);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(claimRun).not.toHaveBeenCalled();
+  expect(saveReceipt).not.toHaveBeenCalled();
+  expect(runProductionChecks).not.toHaveBeenCalled();
+});
+
+it('keeps ordinary reads, HEAD and the passive heartbeat unable to launch a check', async () => {
+  configure();
+  const publicRead = await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, 'user-agent': 'browser' } });
+  expect(await publicRead.json()).toMatchObject({ ok: false, monitor: { status: 'unavailable' } });
+  const head = await jobHealthRoutes.request('/jobs', { method: 'HEAD', headers: cronHeaders });
+  expect(await head.text()).toBe('');
+  expect((await jobHealthRoutes.request('/jobs', { method: 'POST', headers: cronHeaders })).status).toBe(404);
+  const monitor = await jobHealthRoutes.request('/monitor', { headers: cronHeaders });
+  expect(monitor.status).toBe(503);
+  expect(monitor.headers.get('cdn-cache-control')).toBe('no-store');
+  expect(runProductionChecks).not.toHaveBeenCalled();
+  expect(saveReceipt).not.toHaveBeenCalled();
+  expect(claimRun).not.toHaveBeenCalled();
+});
+
+it('runs a verified full check, coalesces repeat deliveries, and never advances a heartbeat on a skip', async () => {
+  configure();
+  const first = await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, host: 'other.example' } });
+  expect(first.status).toBe(200);
+  expect(await first.json()).toMatchObject({ ok: true, lastCron: { ...summary,
+    checkedAt: ago(0), scheduledAt: ago(0), eta: 'fresh', production: 'fresh', statusCode: 200 } });
+  expect(runProductionChecks).toHaveBeenCalledWith({ scope: 'full', retry: true, signal: expect.any(AbortSignal) });
+  expect(new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).has('authorization')).toBe(false);
+  expect(rows[0].id).toMatch(/^[a-f0-9]{24}$/);
+  vi.setSystemTime(now + 15 * 60_000);
+  const duplicate = await jobHealthRoutes.request('/jobs', { headers: cronHeaders });
+  expect(await duplicate.json()).toMatchObject({ duplicate: true, lastCron: { checkedAt: ago(0) } });
+  const guard = await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, 'ce-id': 'guard' } });
+  expect(await guard.json()).toMatchObject({ covered: true, lastCron: { checkedAt: ago(0) } });
+  expect(runProductionChecks).toHaveBeenCalledOnce();
+  expect(saveReceipt).toHaveBeenCalledOnce();
+  const monitor = await jobHealthRoutes.request('/monitor');
+  expect(monitor.status).toBe(200);
+  const out = await monitor.text();
+  expect(out).not.toContain('execution-001');
+  expect(out).not.toContain('monitor-test-key');
+  expect(out).not.toContain(rows[0].id);
+  expect(JSON.parse(out)).toMatchObject({ ok: true, lastSuccess: ago(0), storage: 'runtime',
+    usage24h: { runs: 1, requests: 19 }, history: [{ checked: 10 }] });
+  vi.setSystemTime(now + 30 * 60_000);
+  await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, 'ce-id': 'next' } });
+  expect(runProductionChecks).toHaveBeenCalledTimes(2);
+  expect(saveReceipt).toHaveBeenCalledTimes(2);
+  expect(rows[0].checkedAt).toBe(ago(-0.5));
+});
+
+it('never treats an unfinished duplicate as a successful receipt', async () => {
+  configure();
+  vi.mocked(claimRun).mockResolvedValueOnce(false);
+  const concurrent = await jobHealthRoutes.request('/jobs', { headers: cronHeaders });
+  expect(concurrent.status).toBe(202);
+  expect(runProductionChecks).not.toHaveBeenCalled();
+  expect(saveReceipt).not.toHaveBeenCalled();
+});
+
+it('keeps GitHub failure distinct and still performs all probes', async () => {
+  configure();
+  vi.mocked(fetch).mockRejectedValue(new Error('temporarily unavailable'));
+  const cron = await jobHealthRoutes.request('/jobs', { headers: cronHeaders });
+  expect(await cron.json()).toMatchObject({ ok: true, lastCron: { production: 'unavailable', checked: 10 } });
+  expect((await jobHealthRoutes.request('/jobs')).status).toBe(503);
+  expect((await jobHealthRoutes.request('/monitor')).status).toBe(200);
   expect((await jobHealthRoutes.request('/eta')).status).toBe(200);
 });
 
-const cronHeaders = { 'user-agent': 'vercel-cron/1.0', authorization: 'Bearer monitor-test-key' };
-it.each([
-  [undefined, cronHeaders], ['monitor-test-key', { 'user-agent': 'vercel-cron/1.0' }],
-  ['monitor-test-key', { ...cronHeaders, authorization: 'Bearer monitor-test-bad' }],
-  ['monitor-test-key', { ...cronHeaders, 'user-agent': 'browser' }]
-] as const)('does not let unverified requests trigger backup checks or record a receipt', async (secret, headers) => {
-  vi.stubEnv('CRON_SECRET', secret);
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ workflow_runs: [run] }));
-  const response = await jobHealthRoutes.request('/jobs', { headers });
-  expect(response.status).toBe(200);
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect(cacheSet).toHaveBeenCalledTimes(1);
-  expect(cacheSet).toHaveBeenCalledWith('jobs:production:last-success:v1', { lastSuccess: ago(2) }, 300);
-});
-
-it('records a verified fresh cron without making additional probes', async () => {
-  vi.stubEnv('CRON_SECRET', 'monitor-test-key');
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ workflow_runs: [{ ...run, run_started_at: ago(1) }] }));
-  const response = await jobHealthRoutes.request('/jobs', { headers: cronHeaders });
-  const receipt = { checkedAt: ago(0), statusCode: 200, eta: 'fresh', production: 'fresh', fallback: null };
-  expect(await response.json()).toMatchObject({ ok: true, lastCron: receipt });
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect(cacheSet).toHaveBeenCalledWith('jobs:vercel:last-check:v1', receipt, 48 * 3600);
-  vi.mocked(cacheGet).mockImplementation(async key =>
-    key === 'jobs:vercel:last-check:v1' ? receipt : { lastSuccess: ago(3) });
-  const later = await jobHealthRoutes.request('/jobs');
-  expect(await later.json()).toMatchObject({ production: { status: 'warning' }, lastCron: receipt });
-  expect(fetch).toHaveBeenCalledTimes(1);
-  vi.mocked(cacheGet).mockReset();
-});
-
-it.each([[2, 'warning', 200], [12, 'overdue', 503]] as const)(
-  'checks a fixed origin without masking the %sh delay or sending credentials', async (age, status, code) => {
-    vi.stubEnv('CRON_SECRET', 'monitor-test-key');
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.mocked(fetch)
-      .mockResolvedValueOnce(Response.json({ workflow_runs: [{ ...run, run_started_at: ago(age) }] }))
-      .mockResolvedValueOnce(Response.json({ ok: true, service: 'winget-pulse' }))
-      .mockResolvedValueOnce(new Response('<sitemapindex><sitemap><loc>https://winget.zktww.cn/sitemaps/core.xml</loc></sitemap>' +
-        '<sitemap><loc>https://winget.zktww.cn/sitemaps/packages.xml</loc></sitemap></sitemapindex>'));
-    const response = await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, host: 'other.example' } });
-    expect(response.status).toBe(code);
-    expect(await response.json()).toMatchObject({ production: { status, lastSuccess: ago(age) },
-      lastCron: { checkedAt: ago(0), statusCode: code, production: status, fallback: { health: true, sitemap: true } } });
-    const calls = vi.mocked(fetch).mock.calls;
-    expect(calls.slice(1).map(([url]) => url)).toEqual([
-      'https://winget.zktww.cn/api/health', 'https://winget.zktww.cn/sitemap.xml'
-    ]);
-    for (const [, init] of calls) {
-      expect(init?.redirect).toBe('error');
-      expect(init?.signal).toBeInstanceOf(AbortSignal);
-      expect(new Headers(init?.headers).has('authorization')).toBe(false);
-    }
-    expect(code === 503 ? error : warn).toHaveBeenCalledTimes(1);
+it('records failures, retries on the next delivery, alerts on repeat and logs recovery', async () => {
+  configure();
+  vi.mocked(runProductionChecks)
+    .mockResolvedValueOnce({ ...summary, failed: ['sitemap'], retries: 1 })
+    .mockResolvedValueOnce({ ...summary, skipped: ['staticRoutes'], checked: 9 });
+  const check = (id: string) => jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, 'ce-id': id } });
+  expect((await check('one')).status).toBe(503);
+  expect((await check('one')).status).toBe(503);
+  expect(runProductionChecks).toHaveBeenCalledOnce();
+  vi.setSystemTime(now + 15 * 60_000);
+  expect((await check('two')).status).toBe(503);
+  const bad = await jobHealthRoutes.request('/monitor');
+  expect(bad.status).toBe(503);
+  expect(await bad.json()).toMatchObject({ status: 'failed', lastSuccess: null, consecutiveFailures: 2 });
+  expect(console.error).toHaveBeenCalledWith('pulse.monitor.repeated_failure', expect.anything());
+  vi.setSystemTime(now + 30 * 60_000);
+  expect((await check('three')).status).toBe(200);
+  expect(console.info).toHaveBeenCalledWith('pulse.monitor.recovered', expect.anything());
+  expect(await (await jobHealthRoutes.request('/monitor')).json()).toMatchObject({
+    status: 'fresh', consecutiveFailures: 0, lastSuccess: ago(-0.5), usage24h: { runs: 3, retries: 1 }
   });
+});
 
-it('fails the current cron on a fallback error without failing a subsequent public request', async () => {
-  vi.stubEnv('CRON_SECRET', 'monitor-test-key');
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-  vi.mocked(fetch)
-    .mockResolvedValueOnce(Response.json({ workflow_runs: [run] }))
-    .mockRejectedValueOnce(new Error('timeout'))
-    .mockResolvedValueOnce(new Response('<html>SPA fallback</html>'));
-  const response = await jobHealthRoutes.request('/jobs', { headers: cronHeaders });
-  const receipt = { checkedAt: ago(0), statusCode: 503, eta: 'fresh', production: 'warning',
-    fallback: { health: false, sitemap: false } };
-  expect(response.status).toBe(503);
-  expect(await response.json()).toMatchObject({ ok: false, production: { ok: true, status: 'warning' }, lastCron: receipt });
-  expect(cacheSet).toHaveBeenCalledWith('jobs:vercel:last-check:v1', receipt, 48 * 3600);
-  expect(error).toHaveBeenCalledOnce();
-  vi.mocked(cacheGet).mockResolvedValueOnce({ lastSuccess: ago(2) }).mockResolvedValueOnce(receipt);
-  const later = await jobHealthRoutes.request('/jobs');
-  expect(later.status).toBe(200);
-  expect(await later.json()).toMatchObject({ ok: true, lastCron: receipt });
-  expect(fetch).toHaveBeenCalledTimes(3);
+it('records a safe failure on an unexpected runner exception without disclosing its message', async () => {
+  configure();
+  vi.mocked(runProductionChecks).mockRejectedValueOnce(new Error('private failure details'));
+  const cron = await jobHealthRoutes.request('/jobs', { headers: cronHeaders });
+  expect(cron.status).toBe(503);
+  expect(rows[0]).toMatchObject({ aborted: true, statusCode: 503, checked: 0 });
+  expect(await cron.text()).not.toContain('private failure details');
+  expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private failure details');
+});
+
+function simulateLeases() {
+  const leases = new Set<string>();
+  vi.mocked(claimRun).mockImplementation(async id => {
+    if (leases.has(id)) return false;
+    leases.add(id);
+    return true;
+  });
+}
+
+it('prevents a delayed delivery and its recovery from running simultaneously in one half hour', async () => {
+  configure();
+  simulateLeases();
+  const responses = await Promise.all(['a', 'b'].map(id =>
+    jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, 'ce-id': id } })));
+  expect(responses.map(r => r.status).sort()).toEqual([200, 202]);
+  expect(runProductionChecks).toHaveBeenCalledOnce();
+  expect(saveReceipt).toHaveBeenCalledOnce();
+});
+
+it('allows a recovery immediately after a failed primary despite a live slot lease', async () => {
+  configure();
+  simulateLeases();
+  vi.mocked(runProductionChecks).mockResolvedValueOnce({ ...summary, failed: ['sitemap'], retries: 1 });
+  vi.setSystemTime(now + 14 * 60_000);
+  const primary = await jobHealthRoutes.request('/jobs', { headers: cronHeaders });
+  expect(primary.status).toBe(503);
+  vi.setSystemTime(now + 15 * 60_000);
+  const guard = await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, 'ce-id': 'guard' } });
+  expect(guard.status).toBe(200);
+  expect(runProductionChecks).toHaveBeenCalledTimes(2);
+  expect(rows[0]).toMatchObject({ statusCode: 200, checked: 10, checkedAt: ago(-0.25) });
 });

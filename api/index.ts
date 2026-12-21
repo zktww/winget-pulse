@@ -25,9 +25,8 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function HEAD(request: Request): Promise<Response> {
-  const normalized = normalizeRewrittenRequest(request);
-  const getReq = new Request(normalized.url, { headers: normalized.headers, method: 'GET' });
-  const res = await GET(getReq);
+  // Hono routes HEAD through GET while preserving the real method for auth.
+  const res = await GET(request);
   return new Response(null, { status: res.status, headers: res.headers });
 }
 
