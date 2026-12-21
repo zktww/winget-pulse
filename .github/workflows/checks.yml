@@ -18,6 +18,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Check the Vercel function entry point
+        run: pnpm exec tsc --project api/tsconfig.json --noEmit
       - run: pnpm test:fixture
       - name: Run browser checks
         timeout-minutes: 4
