@@ -166,6 +166,20 @@ function buildOutput(state, now) {
   return { history, state };
 }
 
+// Compare PR numbers with the last successful archive. A different PR can
+// disappear even when the number of unreadable outcomes stays the same.
+export function reportUnavailable(previous, state, logger = console) {
+  const unreadable = records => records.filter(r => r.state === 'unavailable').map(r => r.pr);
+  const known = new Set(previous?.schema === 2 ? unreadable(previous.records) : []);
+  const current = unreadable(state.records);
+  if (!current.length && !known.size) return;
+  const added = current.filter(pr => !known.has(pr));
+  const ids = numbers => numbers.slice(0, 10).map(pr => '#' + pr).join(', ');
+  const summary = `${current.length} PR outcomes unavailable (NOT_FOUND), excluded from scoring`;
+  if (added.length) logger.warn(`::warning::${summary}. Newly unavailable (${added.length}): ${ids(added)}`);
+  else logger.log(current.length ? `${summary}. Previously reported: ${ids(current)}` : summary);
+}
+
 if (import.meta.main) {
   const dir = path.resolve('tmp/eta-daily');
   const file = path.join(dir, 'state.json');
@@ -175,11 +189,7 @@ if (import.meta.main) {
   fs.writeFileSync(path.join(dir, 'history.json'), JSON.stringify(history));
   fs.writeFileSync(file + '.tmp', JSON.stringify(state));
   fs.renameSync(file + '.tmp', file);
-  const unavailable = state.records.filter(r => r.state === 'unavailable');
-  if (unavailable.length) {
-    const ids = unavailable.slice(0, 10).map(r => '#' + r.pr).join(', ');
-    console.warn(`::warning::${unavailable.length} PR outcomes unavailable (NOT_FOUND), excluded from scoring: ${ids}`);
-  }
+  reportUnavailable(previous, state);
   const collection = previous?.merges?.at === history.merges.at ? 'reused' : 'sampled';
   console.log({ collection, sampledAt: history.merges.at, ...etaCoverage(history.days), queue: history.days.at(-1).prs.length,
     merges: history.merges.durationsSeconds.length, observations: state.records.length,

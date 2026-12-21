@@ -1360,7 +1360,7 @@ export function renderOpenApiJson(): Record<string, unknown> {
       },
       '/api/health/monitor': {
         get: { operationId: 'getProductionMonitor', summary: 'Latest full checks, hourly coverage and 24-hour probe usage',
-          description: 'Passive heartbeat. Coverage uses actual UTC completions, including verified manual runs. Missing history remains unknown.',
+          description: 'Passive heartbeat with currentHour, nextPassDueAt and needsRecovery. Coverage uses actual UTC completions, including verified manual runs. Missing history remains unknown.',
           responses: { '200': { description: 'Full pass less than an hour ago. Warning at 45 minutes or after a failed run.' },
             '503': { description: 'Disabled, missing, overdue, or at least two consecutive failures' } } }
       },

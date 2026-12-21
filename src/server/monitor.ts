@@ -1,4 +1,5 @@
 import { fullCheckCount, fullChecks, type ProductionCheckSummary } from './production-probes.js';
+import { monitorTiming } from './monitor-timing.js';
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -45,11 +46,15 @@ export function parseReceipt(raw: unknown): MonitorReceipt | null {
   return statusCode === 200 && !passed(receipt) ? null : receipt;
 }
 
-// Vercel may deliver late. Check the live half hour, not the old trigger slot.
-// Only suppress a full run when a signed check has passed in this exact window.
+// Skip only when we can afford to lose the next delivery. From this
+// quarter's start, allow two more quarters, 15 min of jitter and a
+// 5 min function budget before the next pass.
 export function coveredSlot(latest: MonitorReceipt | undefined, now: number) {
-  return !!latest && passed(latest) && Date.parse(latest.checkedAt) <= now &&
-    Math.floor(Date.parse(latest.checkedAt) / (hour / 2)) === Math.floor(now / (hour / 2));
+  if (!latest || !passed(latest)) return false;
+  const last = Date.parse(latest.checkedAt);
+  const quarter = 15 * minute;
+  const start = Math.floor(now / quarter) * quarter;
+  return last <= now && start + 3 * quarter + 5 * minute < last + hour;
 }
 
 export function publicReceipt({ id: _id, ...receipt }: MonitorReceipt) {
@@ -94,6 +99,7 @@ export function summarizeMonitor(records: MonitorReceipt[], now = Date.now(), en
   }
 
   const age = lastSuccess ? now - Date.parse(lastSuccess) : Infinity;
+  const timing = monitorTiming(lastSuccess, consecutiveFailures, now);
   const status = !enabled ? 'disabled' : !latest ? 'unavailable'
     : consecutiveFailures >= 2 || !lastSuccess ? 'failed' : age >= hour ? 'overdue'
     : age >= 45 * minute || consecutiveFailures || latest.warning ? 'warning' : 'fresh';
@@ -117,6 +123,8 @@ export function summarizeMonitor(records: MonitorReceipt[], now = Date.now(), en
   return {
     ok: status === 'fresh' || status === 'warning', status, lastCheckedAt: latest?.checkedAt ?? null,
     lastSuccess, consecutiveFailures, previousHour: hourStatus(until - hour),
+    currentHour: timing.passedThisHour ? 'passed' : checked.has(until) ? 'failed' : 'pending',
+    needsRecovery: timing.needsRecovery, nextPassDueAt: timing.nextPassDueAt,
     maxSuccessGapSeconds24h: first ? Math.round(longest / 1000) : null,
     coverage24h: coverage(24), coverage7d: coverage(168), usage24h
   };

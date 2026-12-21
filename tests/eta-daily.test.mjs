@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { accuracyOf, collectDaily, loadPrevious, score } from '../scripts/eta-daily.mjs';
+import { accuracyOf, collectDaily, loadPrevious, reportUnavailable, score } from '../scripts/eta-daily.mjs';
 import { DAY_MS, calibratedConfidence, etaCoverage, newPackageEta } from '../src/shared/newPackageEta.ts';
 
 const start = Date.parse('2026-12-01T03:00:00Z');
@@ -198,4 +198,43 @@ it('quarantines unreadable outcomes, preserves history and recovers both reappea
   expect(result.state.records[6]).toEqual({ ...prior.records[6], state: 'merged', mergedAt: stamp(19) });
   expect(result.history.accuracy).toMatchObject({ open: 39, merged: 1, closed: 0 });
   expect(result.history.calibration).toMatchObject({ open: 33, merged: 1, closed: 0 });
+});
+
+it('alerts on new unreadable PRs by number, retries known ones and reports repeats without annotations', async () => {
+  const logger = { warn: vi.fn(), log: vi.fn() };
+  const run = async (day, previous, missing) => {
+    const getOutcomes = vi.fn(async ids => ids.map(pr => ({
+      pr, state: pr === missing ? 'unavailable' : 'open', mergedAt: null
+    })));
+    const { state } = await collectDaily(options(day, previous, { getOutcomes }));
+    reportUnavailable(previous, state, logger);
+    return { state, getOutcomes };
+  };
+  const initial = await run(0);
+  const first = await run(1, initial.state, 1);
+  expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/^::warning::.*NOT_FOUND.*#1$/));
+  const reused = await run(1, first.state, 1);
+  expect(reused.getOutcomes).not.toHaveBeenCalled();
+  const repeated = await run(2, reused.state, 1);
+  expect(repeated.getOutcomes.mock.calls[0][0]).toContain(1);
+  expect(logger.warn).toHaveBeenCalledTimes(1);
+  expect(logger.log).toHaveBeenCalledTimes(2);
+  expect(logger.log).toHaveBeenLastCalledWith(expect.stringMatching(/^1 PR outcomes unavailable.*#1$/));
+
+  const replaced = await run(3, repeated.state, 2);
+  expect(logger.warn).toHaveBeenLastCalledWith(expect.stringMatching(/^::warning::.*#2$/));
+  const cleared = await run(4, replaced.state);
+  expect(logger.log).toHaveBeenLastCalledWith(expect.stringMatching(/^0 PR outcomes unavailable/));
+  await run(5, cleared.state, 2);
+  expect(logger.warn).toHaveBeenCalledTimes(3);
+});
+
+it('limits the annotation to ten new PR numbers even when old exclusions come first', () => {
+  const logger = { warn: vi.fn(), log: vi.fn() };
+  const records = Array.from({ length: 13 }, (_, i) => ({ pr: i + 1, state: 'unavailable' }));
+  reportUnavailable({ schema: 2, records: records.slice(0, 2) }, { records }, logger);
+  const message = logger.warn.mock.calls[0][0];
+  expect(message).toContain('13 PR outcomes unavailable');
+  expect(message).toContain('Newly unavailable (11)');
+  expect(message.match(/#\d+/g)).toEqual(records.slice(2, 12).map(r => '#' + r.pr));
 });

@@ -146,18 +146,20 @@ it('keeps ordinary reads, HEAD and the passive heartbeat unable to launch a chec
 
 it('runs a verified full check, coalesces repeat deliveries, and never advances a heartbeat on a skip', async () => {
   configure();
+  vi.setSystemTime(now + 6 * 60_000);
+  const firstPass = ago(-0.1);
   const first = await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, host: 'other.example' } });
   expect(first.status).toBe(200);
   expect(await first.json()).toMatchObject({ ok: true, lastCron: { ...summary,
-    checkedAt: ago(0), scheduledAt: ago(0), eta: 'fresh', production: 'fresh', statusCode: 200 } });
+    checkedAt: firstPass, scheduledAt: ago(0), eta: 'fresh', production: 'fresh', statusCode: 200 } });
   expect(runProductionChecks).toHaveBeenCalledWith({ scope: 'full', retry: true, signal: expect.any(AbortSignal) });
   expect(new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).has('authorization')).toBe(false);
   expect(rows[0].id).toMatch(/^[a-f0-9]{24}$/);
   vi.setSystemTime(now + 15 * 60_000);
   const duplicate = await jobHealthRoutes.request('/jobs', { headers: cronHeaders });
-  expect(await duplicate.json()).toMatchObject({ duplicate: true, lastCron: { checkedAt: ago(0) } });
+  expect(await duplicate.json()).toMatchObject({ duplicate: true, lastCron: { checkedAt: firstPass } });
   const guard = await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, 'ce-id': 'guard' } });
-  expect(await guard.json()).toMatchObject({ covered: true, lastCron: { checkedAt: ago(0) } });
+  expect(await guard.json()).toMatchObject({ covered: true, lastCron: { checkedAt: firstPass } });
   expect(runProductionChecks).toHaveBeenCalledOnce();
   expect(saveReceipt).toHaveBeenCalledOnce();
   const monitor = await jobHealthRoutes.request('/monitor');
@@ -166,13 +168,35 @@ it('runs a verified full check, coalesces repeat deliveries, and never advances 
   expect(out).not.toContain('execution-001');
   expect(out).not.toContain('monitor-test-key');
   expect(out).not.toContain(rows[0].id);
-  expect(JSON.parse(out)).toMatchObject({ ok: true, lastSuccess: ago(0), storage: 'runtime',
+  expect(JSON.parse(out)).toMatchObject({ ok: true, lastSuccess: firstPass, storage: 'runtime',
+    currentHour: 'passed', nextPassDueAt: ago(-1.1), needsRecovery: false,
     usage24h: { runs: 1, requests: 19 }, history: [{ checked: 10 }] });
   vi.setSystemTime(now + 30 * 60_000);
   await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, 'ce-id': 'next' } });
   expect(runProductionChecks).toHaveBeenCalledTimes(2);
   expect(saveReceipt).toHaveBeenCalledTimes(2);
   expect(rows[0].checkedAt).toBe(ago(-0.5));
+});
+
+it('takes an early spare and alerts once per GitHub delay, escalation and recovery', async () => {
+  configure();
+  const check = async (minutes: number, lag: number) => {
+    vi.setSystemTime(now + minutes * 60_000);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ workflow_runs: [{ ...run,
+      run_started_at: ago(lag - minutes / 60) }] }));
+    const response = await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, 'ce-id': 'run-' + minutes } });
+    expect(response.status).toBe(200);
+  };
+  await check(0, 3);
+  await check(15, 3);
+  expect(runProductionChecks).toHaveBeenCalledTimes(2);
+  expect(rows[0]).toMatchObject({ production: 'warning', checkedAt: ago(-0.25) });
+  expect(console.warn).toHaveBeenCalledExactlyOnceWith('pulse.monitor.github', 'warning');
+  await check(30, 12);
+  expect(console.warn).toHaveBeenCalledWith('pulse.monitor.github', 'overdue');
+  await check(45, 1);
+  expect(console.info).toHaveBeenCalledWith('pulse.monitor.github_recovered');
+  expect(console.warn).toHaveBeenCalledTimes(2);
 });
 
 it('never treats an unfinished duplicate as a successful receipt', async () => {
@@ -236,7 +260,7 @@ function simulateLeases() {
   });
 }
 
-it('prevents a delayed delivery and its recovery from running simultaneously in one half hour', async () => {
+it('coalesces simultaneous deliveries in one quarter hour', async () => {
   configure();
   simulateLeases();
   const responses = await Promise.all(['a', 'b'].map(id =>
@@ -244,6 +268,23 @@ it('prevents a delayed delivery and its recovery from running simultaneously in 
   expect(responses.map(r => r.status).sort()).toEqual([200, 202]);
   expect(runProductionChecks).toHaveBeenCalledOnce();
   expect(saveReceipt).toHaveBeenCalledOnce();
+});
+
+it('keeps the next delivery available when a late primary is still in flight and fails', async () => {
+  configure();
+  simulateLeases();
+  let failPrimary!: (reason: Error) => void;
+  vi.mocked(runProductionChecks).mockReturnValueOnce(new Promise((_, reject) => { failPrimary = reject; }));
+  vi.setSystemTime(now + 14 * 60_000);
+  const delayed = jobHealthRoutes.request('/jobs', { headers: cronHeaders });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(runProductionChecks).toHaveBeenCalledOnce();
+  const spare = await jobHealthRoutes.request('/jobs', { headers: { ...cronHeaders, 'ce-id': 'spare' } });
+  expect(spare.status).toBe(200);
+  failPrimary(new Error('failed late'));
+  expect((await delayed).status).toBe(503);
+  expect(runProductionChecks).toHaveBeenCalledTimes(2);
+  expect(rows.some(r => r.statusCode === 200)).toBe(true);
 });
 
 it('allows a recovery immediately after a failed primary despite a live slot lease', async () => {

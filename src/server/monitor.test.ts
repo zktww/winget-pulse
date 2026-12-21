@@ -42,6 +42,49 @@ it('reports consecutive failures and recovery independently of the last good che
   expect(summarizeMonitor([], now, false)).toMatchObject({ ok: false, status: 'disabled' });
 });
 
+it('distinguishes the active UTC hour from a recent pass in the previous one', () => {
+  const last = row(1);
+  expect(summarizeMonitor([last], now + 24 * minute)).toMatchObject({
+    currentHour: 'pending', needsRecovery: false, nextPassDueAt: ago(-59)
+  });
+  expect(summarizeMonitor([last], now + 25 * minute)).toMatchObject({
+    status: 'fresh', currentHour: 'pending', needsRecovery: true
+  });
+  expect(summarizeMonitor([last, fail(-5)], now + 10 * minute)).toMatchObject({
+    currentHour: 'failed', needsRecovery: true
+  });
+  expect(summarizeMonitor([last, row(-5)], now + 45 * minute)).toMatchObject({
+    currentHour: 'passed', needsRecovery: true, nextPassDueAt: ago(-65)
+  });
+  expect(summarizeMonitor([], now)).toMatchObject({
+    currentHour: 'pending', needsRecovery: true, nextPassDueAt: null
+  });
+});
+
+it('only skips a spare check with enough time to absorb one missed delivery', () => {
+  const guard = now + 15 * minute;
+  expect(coveredSlot(row(0), guard)).toBe(false);
+  expect(coveredSlot(row(-5), guard)).toBe(false);
+  expect(coveredSlot(row(-6), guard)).toBe(true);
+  expect(coveredSlot(row(-6), now + 29 * minute)).toBe(true);
+  expect(coveredSlot(row(-29), now + 30 * minute)).toBe(true);
+  expect(coveredSlot(row(1), now)).toBe(true);
+  expect(coveredSlot(fail(-6), guard)).toBe(false);
+  expect(coveredSlot(row(-16), guard)).toBe(false);
+});
+
+it('keeps a rolling pass within 60 minutes after a missed delivery with jitter and slow probes', () => {
+  // The :00 check passes early. :30 goes missing and :45 only completes in
+  // the next hour. Suppressing the :15 delivery here would leave a 63 min gap.
+  const rows = [row(0)];
+  for (const start of [15, 59]) {
+    if (!coveredSlot(rows[0], now + start * minute)) rows.unshift(row(-start - 4));
+  }
+  expect(summarizeMonitor(rows, now + 63 * minute)).toMatchObject({
+    maxSuccessGapSeconds24h: 44 * 60, previousHour: 'passed', currentHour: 'passed'
+  });
+});
+
 it('does not count missing history as success, or backfill gaps from late deliveries', () => {
   const records = [row(121), row(120), row(115), fail(78),
     row(35, { checked: 9, skipped: ['staticRoutes'], statusCode: 503 }),
@@ -63,11 +106,50 @@ it('counts distinct completed hours across seven days even with jitter and a los
       const age = 168 * 60 - i * 15 - ((i * 7) % 15);
       if (!coveredSlot(history[0], now - age * minute)) history.unshift(row(age));
     }
-    expect(history).toHaveLength(336);
+    if (dropFirst) expect(history).toHaveLength(336);
+    else expect(history.length).toBeGreaterThan(336);
     const report = summarizeMonitor(history, now);
     expect(report.coverage7d).toMatchObject({ totalHours: 168, checkedHours: 168, passedHours: 168,
       unknownHours: 0, checkedPercent: 100, passedPercent: 100, missingHours: [] });
     expect(report.maxSuccessGapSeconds24h).toBeLessThan(3600);
+  }
+});
+
+it('keeps the usual two checks per hour with steady nine-minute jitter', () => {
+  const history: MonitorReceipt[] = [];
+  for (let i = 0; i < 96; i++) {
+    const age = 24 * 60 - i * 15 - 9;
+    if (!coveredSlot(history[0], now - age * minute)) history.unshift(row(age));
+  }
+  expect(history).toHaveLength(48);
+  expect(summarizeMonitor(history, now).coverage24h.passedHours).toBe(24);
+});
+
+it('covers seven days under bounded jitter, four-minute probes and nonconsecutive lost deliveries', () => {
+  let seed = 33;
+  const draw = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+  for (const duration of [2000, 4 * minute]) {
+    const history: MonitorReceipt[] = [];
+    let missed = false;
+    // Start an hour before the measured week. A probe crossing a delivery
+    // boundary is invisible until completion.
+    for (let slot = -4; slot < 168 * 4; slot++) {
+      missed = !missed && draw() < 0.2;
+      if (missed) continue;
+      const at = now + (slot + draw()) * 15 * minute;
+      const latest = history.find(r => Date.parse(r.checkedAt) <= at);
+      if (!coveredSlot(latest, at)) {
+        history.unshift({ ...row(slot), checkedAt: new Date(at + duration).toISOString() });
+      }
+    }
+    const report = summarizeMonitor(history, now + 168 * 60 * minute);
+    expect(report.coverage7d.passedHours).toBe(168);
+    for (let i = 1; i < history.length; i++) {
+      expect(Date.parse(history[i - 1].checkedAt) - Date.parse(history[i].checkedAt)).toBeLessThan(60 * minute);
+    }
   }
 });
 

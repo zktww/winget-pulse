@@ -143,7 +143,13 @@ function logCheck(receipt: MonitorReceipt, prior: MonitorReceipt[]) {
     const recovered = prior.length > 0 && (!before.ok || before.consecutiveFailures > 0);
     console.info(recovered ? 'pulse.monitor.recovered' : 'pulse.monitor.passed', row);
   }
-  if (receipt.production !== 'fresh') console.warn('pulse.monitor.github', receipt.production);
+  // Keep the independent scheduler state in every receipt. Alert on a change,
+  // rather than once per Vercel check throughout the same GitHub delay.
+  const previous = prior[0]?.production;
+  if (receipt.production !== previous) {
+    if (receipt.production !== 'fresh') console.warn('pulse.monitor.github', receipt.production);
+    else if (previous) console.info('pulse.monitor.github_recovered');
+  }
   if (receipt.warning) console.warn('pulse.monitor.eta_warning');
 }
 
@@ -173,9 +179,9 @@ jobHealthRoutes.get('/jobs', async c => {
     if (coveredSlot(records[0], now)) {
       return c.json({ ok: true, covered: true, lastCron: publicReceipt(records[0]) });
     }
-    // Concurrent deliveries for the same window share a lease. Once a failure
-    // is recorded, the next delivery can retry even if the old lease is active.
-    const window = Math.floor(now / (hour / 2));
+    // A late, still-running primary must not lock out the next quarter. Only
+    // duplicates within the same quarter share a lease until success/failure.
+    const window = Math.floor(now / (hour / 4));
     const lastFailure = records[0]?.statusCode === 503 ? records[0].id : 'initial';
     if (!await claimRun(event.id) || !await claimRun('slot-' + window + '-' + lastFailure)) {
       return c.json({ duplicate: true }, 202);

@@ -1,7 +1,7 @@
 name: Vercel monitor heartbeat
 on:
   schedule:
-    - cron: '47 * * * *'
+    - cron: '37 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,6 +24,6 @@ jobs:
         id: heartbeat
         run: node scripts/check-monitor.mjs
       # A successful independent probe must not mask a missing heartbeat.
-      - name: Run full checks from GitHub if the monitor is unhealthy
-        if: failure() && steps.heartbeat.outcome == 'failure'
+      - name: Run independent full checks before an hourly gap or after a failed heartbeat
+        if: ${{ !cancelled() && (steps.heartbeat.outcome == 'failure' || steps.heartbeat.outputs.recover == 'true') }}
         run: node scripts/check-production.mjs --retry
