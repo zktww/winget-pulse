@@ -128,7 +128,9 @@ Vercel 以实际到达时刻所属的 15 分钟窗口起点计算。假设下次
 - `needsRecovery` 在没有成功记录、最新一次失败、距上次成功满 40 分钟、或本小时已过 25 分钟但仍未成功时为真。GitHub 心跳任务按自身时钟复核并触发补查。上一小时缺失或失败仍会提示，更早的缺口保留在 24 小时摘要。
 - 心跳满 45 分钟未通过全检、最近一次失败或预测预警时返回 `warning`。满 60 分钟、连续两次失败、缺少成功回执或未启用时返回 503。Vercel 在执行时输出 `pulse.monitor.*` 日志，恢复时记录 `recovered`。GitHub 独立任务显示告警与摘要。两平台都可能延迟，可让独立站点监控直接轮询 `/api/health/monitor`，无需传密钥。
 - 公开 `/api/health/jobs` 分别呈现 `eta`、`production`（GitHub 主分支定时全检）、`lastCron` 和 `monitor`。GitHub 自动全检距上次成功运行的启动时间满 2 小时预警，满 12 小时或无法核实返回 503。每次回执保留 GitHub 状态，Vercel 只在首次发现异常、状态改变和恢复时记录对应调度日志。未配置密钥时仅汇总 GitHub 与预测状态，专用心跳显示 `disabled`。Vercel 执行结果单独按本次全检判断，GitHub 延迟不会阻止其运行。
-- 默认使用 [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache) 压缩保留最近 8 天、最多 800 条记录。区域缓存可被提前清理，跨实例去重尽力而为。需要更可靠的共享历史时，可用已有 Redis REST 配置，需支持 `SET NX EX`、有序集合及 `/multi-exec`。共享存储失败时继续巡检，可能只保留本实例回执。通过 `storage` 识别读取来源，历史中断应对照平台记录。
+- 默认使用 [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache) 压缩保留最近 8 天、最多 800 条记录。区域缓存可被提前清理，跨实例去重尽力而为。通过 `storage` 识别读取来源，历史中断应对照平台记录。
+- 统计服务只需支持日计数，巡检不会借用 `PULSE_USAGE_REST_*`。需要 Redis 共享历史与原子去重时，在生产服务端同时设置 `PULSE_MONITOR_REST_URL` 和 `PULSE_MONITOR_REST_TOKEN`，确保允许 `/multi-exec`、`SET NX EX`、`ZADD`、`ZREVRANGE`、`ZREMRANGEBYSCORE`、`ZREMRANGEBYRANK` 和 `EXPIRE`。缺一项配置或存储故障时记录警告并回退到区域缓存或本实例。
+- 升级前查看 `GET /api/health/monitor`。若原先为 `redis`，请将兼容的原存储地址和凭据显式配置到巡检变量，以沿用原键和历史。若原先为 `runtime`，两个巡检变量可同时留空。两种存储之间不会自动迁移历史。
 - 回滚时同一次部署恢复原来的 `crons` 并移除 `schedules`，确认只有一个入口在执行。旧版本无 `/api/health/monitor`，需要同时回滚独立心跳工作流。
 
 ### GitHub 全检和增量提交

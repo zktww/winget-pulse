@@ -21,6 +21,8 @@ beforeEach(() => {
   vi.stubEnv('PULSE_USAGE_KEY', 'reader');
   vi.stubEnv('PULSE_USAGE_REST_URL', undefined);
   vi.stubEnv('PULSE_USAGE_REST_TOKEN', undefined);
+  vi.stubEnv('PULSE_MONITOR_REST_URL', 'https://monitor.example.org');
+  vi.stubEnv('PULSE_MONITOR_REST_TOKEN', 'monitor-only');
   vi.stubEnv('SYNC_ADMIN_KEY', undefined);
   vi.stubGlobal('fetch', async (url: string) => github(url));
 });
@@ -148,6 +150,14 @@ function configureStorage() {
   vi.stubEnv('PULSE_USAGE_REST_TOKEN', 'private-token');
 }
 
+it('keeps counters local when only monitoring has Redis credentials', async () => {
+  const { usageReport } = await import('./usage');
+  const request = vi.fn();
+  vi.stubGlobal('fetch', request);
+  expect((await usageReport(1)).scope).toBe('instance');
+  expect(request).not.toHaveBeenCalled();
+});
+
 it('uses atomic daily counters with expiry and never sends arbitrary fields to the shared store', async () => {
   configureStorage();
   const { app } = await import('./app');
@@ -159,6 +169,7 @@ it('uses atomic daily counters with expiry and never sends arbitrary fields to t
   await Promise.all(pending);
   expect(request.mock.calls[0][0]).toBe('https://usage.example.org/multi-exec');
   const options = request.mock.calls[0][1];
+  expect(new Headers(options.headers).get('authorization')).toBe('Bearer private-token');
   expect(options.redirect).toBe('error');
   const bucket = 'winget-pulse:usage:v1:2026-12-15';
   expect(JSON.parse(options.body)).toEqual([['HINCRBY', bucket, field, 1], ['EXPIRE', bucket, 30 * 86400]]);

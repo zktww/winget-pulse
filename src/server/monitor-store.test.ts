@@ -16,8 +16,8 @@ function receipt(index: number, ageMinutes = 0): MonitorReceipt {
   };
 }
 function redis() {
-  vi.stubEnv('PULSE_USAGE_REST_URL', 'https://monitor.example.org');
-  vi.stubEnv('PULSE_USAGE_REST_TOKEN', 'testing-token');
+  vi.stubEnv('PULSE_MONITOR_REST_URL', 'https://monitor.example.org');
+  vi.stubEnv('PULSE_MONITOR_REST_TOKEN', 'testing-token');
 }
 
 beforeEach(() => {
@@ -25,8 +25,10 @@ beforeEach(() => {
   vi.setSystemTime(now);
   vi.resetModules();
   vi.stubEnv('VERCEL_ENV', 'production');
-  vi.stubEnv('PULSE_USAGE_REST_URL', undefined);
-  vi.stubEnv('PULSE_USAGE_REST_TOKEN', undefined);
+  vi.stubEnv('PULSE_MONITOR_REST_URL', undefined);
+  vi.stubEnv('PULSE_MONITOR_REST_TOKEN', undefined);
+  vi.stubEnv('PULSE_USAGE_REST_URL', 'https://counters.example.org');
+  vi.stubEnv('PULSE_USAGE_REST_TOKEN', 'usage-only');
   vi.stubGlobal('fetch', rest);
 });
 afterEach(() => {
@@ -36,6 +38,30 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.resetAllMocks();
 });
+
+it('uses runtime history and leases without contacting a usage-only endpoint', async () => {
+  const { claimRun, saveReceipt, readHistory } = await import('./monitor-store.js');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const row = receipt(1);
+  expect((await readHistory()).storage).toBe('runtime');
+  expect(await claimRun(row.id)).toBe(true);
+  expect(await claimRun('slot-1-initial')).toBe(true);
+  await saveReceipt(row);
+  expect(await readHistory()).toEqual({ storage: 'runtime', records: [row] });
+  expect(rest).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it.each(['PULSE_MONITOR_REST_URL', 'PULSE_MONITOR_REST_TOKEN'])(
+  'reports missing %s without taking the usage credential', async key => {
+    redis();
+    vi.stubEnv(key, undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { readHistory } = await import('./monitor-store.js');
+    expect((await readHistory()).storage).toBe('runtime');
+    expect(rest).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('pulse.monitor.redis_read_failed');
+  });
 
 it('takes one Redis lease before probing and remembers completions across recent deployments', async () => {
   redis();
@@ -49,6 +75,7 @@ it('takes one Redis lease before probing and remembers completions across recent
   expect(rest).toHaveBeenCalledTimes(1);
   const [url, request] = rest.mock.calls[0];
   expect(url).toBe('https://monitor.example.org/multi-exec');
+  expect(new Headers(request.headers).get('authorization')).toBe('Bearer testing-token');
   expect(request.redirect).toBe('error');
   expect(request.signal).toBeInstanceOf(AbortSignal);
   expect(JSON.parse(request.body)).toEqual([['SET', prefix + ':' + row.id, 'running', 'NX', 'EX', 300]]);
@@ -114,7 +141,7 @@ it('keeps checking during Redis or runtime failures without sending credentials 
   expect(await claimRun(row.id)).toBe(true);
   await saveReceipt(row);
   expect(rest).toHaveBeenCalledTimes(2);
-  vi.stubEnv('PULSE_USAGE_REST_URL', 'http://invalid.example.org');
+  vi.stubEnv('PULSE_MONITOR_REST_URL', 'http://invalid.example.org');
   expect(await readHistory()).toEqual({ storage: 'local', records: [row] });
   expect(rest).toHaveBeenCalledTimes(2);
   expect(JSON.stringify(warn.mock.calls)).not.toContain('testing-token');

@@ -33,6 +33,8 @@ it('retains HEAD across the production API rewrite without initiating a signed r
   vi.stubEnv('CRON_SECRET', 'fixture-only');
   vi.stubEnv('PULSE_USAGE_REST_TOKEN', undefined);
   vi.stubEnv('PULSE_USAGE_REST_URL', undefined);
+  vi.stubEnv('PULSE_MONITOR_REST_TOKEN', undefined);
+  vi.stubEnv('PULSE_MONITOR_REST_URL', undefined);
   const fetchMock = vi.fn(async () => Response.json({ workflow_runs: [] }));
   vi.stubGlobal('fetch', fetchMock);
   const { HEAD, GET } = await import('../../api/index');

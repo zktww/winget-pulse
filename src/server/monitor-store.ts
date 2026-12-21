@@ -74,7 +74,7 @@ async function readRuntime(b: Bucket): Promise<History> {
 
 async function load(b: Bucket): Promise<History> {
   try {
-    const store = sharedStore();
+    const store = sharedStore('monitor');
     if (store) {
       const [rows] = await transaction(store, [['ZREVRANGE', b.key, 0, limit - 1]]);
       if (!Array.isArray(rows)) throw new Error('Invalid history');
@@ -107,7 +107,7 @@ export async function claimRun(id: string): Promise<boolean> {
   b.leases.set(id, now + lease * 1000);
   const key = b.key + ':' + id;
   try {
-    const store = sharedStore();
+    const store = sharedStore('monitor');
     if (store) {
       const [result] = await transaction(store, [['SET', key, 'running', 'NX', 'EX', lease]]);
       if (result === null) return false;
@@ -135,7 +135,7 @@ export async function claimRun(id: string): Promise<boolean> {
 
 async function persist(b: Bucket, receipt: MonitorReceipt) {
   try {
-    const store = sharedStore();
+    const store = sharedStore('monitor');
     if (store) {
       await transaction(store, [
         ['ZADD', b.key, Date.parse(receipt.checkedAt), JSON.stringify(receipt)],

@@ -200,7 +200,8 @@ pnpm run build     # Refresh catalog -> TypeScript check -> Vite production bund
 | `ETA_HISTORY_TOKEN` | Optional | Read-only access to the GitHub Actions artifacts for `zktww/winget-pulse`. Falls back to `GITHUB_TOKEN`. [Daily observations and backtesting](docs/verification.md#预测评估). |
 | `CRON_SECRET` | Required for scheduled production checks | Set in Vercel Production only. Only authenticated scheduled GET requests can start the checks and record results. |
 | `PULSE_USAGE_KEY` | Optional | Read-only bearer key for `pnpm usage:report 7`. Defaults to the sync key if configured. |
-| `PULSE_USAGE_REST_URL` and `PULSE_USAGE_REST_TOKEN` | Optional | Shared daily counters, check history and atomic deduplication via Redis REST. Without Redis, counters cover one instance and monitor history uses the regional runtime cache. See [verification](docs/verification.md). |
+| `PULSE_USAGE_REST_URL` and `PULSE_USAGE_REST_TOKEN` | Optional | Shared daily counters via Redis REST. Without these settings, counters cover one instance. |
+| `PULSE_MONITOR_REST_URL` and `PULSE_MONITOR_REST_TOKEN` | Optional | Shared monitor history and atomic leases. The default is Vercel Runtime Cache. To keep using an existing Redis history, explicitly set this pair to the compatible store before upgrading. See [verification](docs/verification.md). |
 | `SYNC_ADMIN_KEY` | Optional | Shared secret protecting `POST /api/sync` (`x-sync-key` or `Bearer` token). |
 | `WINGET_REPO` | Optional | Defaults to `microsoft/winget-pkgs`. |
 

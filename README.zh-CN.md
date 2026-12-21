@@ -186,7 +186,8 @@ pnpm run build     # 更新软件索引 -> TypeScript 类型检查 -> Vite 生�
 | `ETA_HISTORY_TOKEN` | 可选 | 仅用于读取 `zktww/winget-pulse` 的 Actions 产物，需 Actions 只读权限。未设置时尝试 `GITHUB_TOKEN`。详见[预测评估](docs/verification.md#预测评估)。 |
 | `CRON_SECRET` | 生产巡检必需 | 仅放在 Vercel Production，验证通过的 GET 才能执行全检和写入回执。 |
 | `PULSE_USAGE_KEY` | 可选 | `pnpm usage:report 7` 的只读密钥。未配置时尝试已有同步密钥。 |
-| `PULSE_USAGE_REST_URL`、`PULSE_USAGE_REST_TOKEN` | 可选 | 通过 Redis REST 跨实例汇总每日计数并保存巡检回执、原子去重。留空时每日计数仅限当前进程，巡检使用区域运行时缓存，详见[统计说明](docs/verification.md#读取汇总)。 |
+| `PULSE_USAGE_REST_URL`、`PULSE_USAGE_REST_TOKEN` | 可选 | 通过 Redis REST 跨实例汇总每日计数。留空时仅统计当前进程。 |
+| `PULSE_MONITOR_REST_URL`、`PULSE_MONITOR_REST_TOKEN` | 可选 | 巡检回执和原子去重使用独立配置，默认使用 Vercel 区域运行时缓存。已有 Redis 巡检历史的部署需在升级前配置这两个变量，详见[迁移说明](docs/verification.md#每小时巡检)。 |
 | `SYNC_ADMIN_KEY` | 可选 | 保护 `POST /api/sync` 手动强制同步端点的密钥。 |
 | `WINGET_REPO` | 可选 | 默认 `microsoft/winget-pkgs`。 |
 

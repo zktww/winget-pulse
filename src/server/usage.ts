@@ -16,7 +16,7 @@ const key = (date: string) => 'winget-pulse:usage:v1:' + date;
 function count(row: Counter) {
   const now = Date.now();
   const day = dayOf(now);
-  const store = sharedStore();
+  const store = sharedStore('usage');
   if (store) {
     // One atomic increment, no read-modify-write race across concurrent instances.
     // A failed reply might already represent a committed write. Never retry it.
@@ -81,7 +81,7 @@ function decodeDay(date: string, fields: unknown) {
 export async function usageReport(length: number) {
   const now = Date.now();
   const dates = Array.from({ length }, (_, i) => dayOf(now - (length - 1 - i) * DAY));
-  const store = sharedStore();
+  const store = sharedStore('usage');
   const data = store
     ? await transaction(store, dates.map(day => ['HGETALL', key(day)]))
     : dates.map(date => [...(local.get(date) ?? [])].flat());
