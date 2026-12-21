@@ -13,6 +13,7 @@ const RETRY_MS = 5 * 60_000;
 
 interface Run {
   id: number;
+  run_started_at?: string;
   path: string;
   event: string;
   status: string;
@@ -22,6 +23,11 @@ interface Run {
   repository: { full_name: string };
   head_repository: { full_name: string };
 }
+
+// Source metadata comes from the checked workflow, never from the JSON file.
+type VerifiedArchive = EtaArchive & {
+  sourceRun?: { id: number; event: string; startedAt: string };
+};
 
 interface Artifact {
   id: number;
@@ -71,7 +77,7 @@ function storageUrl(location: string) {
   return url;
 }
 
-async function download(token: string): Promise<EtaArchive | null> {
+async function download(token: string): Promise<VerifiedArchive | null> {
   const signal = AbortSignal.timeout(5_000);
   const headers = {
     Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
@@ -87,6 +93,15 @@ async function download(token: string): Promise<EtaArchive | null> {
   );
   const run = workflow_runs.filter(trusted).sort((a, b) => b.id - a.id)[0];
   if (!run) return null;
+  const started = Date.parse(run.run_started_at ?? '');
+  const sourceRun = started > 0 && started <= Date.now()
+    ? { id: run.id, event: run.event, startedAt: new Date(started).toISOString() } : undefined;
+  // Most probes see the same artifact. Do not redownload and inflate the
+  // entire queue again. A rerun of a workflow ID has a new start time.
+  if (sourceRun && cached?.sourceRun?.id === run.id && cached.sourceRun.startedAt === sourceRun.startedAt &&
+      cached.merges?.durationsSeconds.length && Date.now() - Date.parse(cached.merges.at) < ARCHIVE_MAX_AGE_MS) {
+    return cached;
+  }
   const { artifacts } = await metadata<{ artifacts: Artifact[] }>(`/runs/${run.id}/artifacts?name=${ARTIFACT}`);
   const archive = artifacts.find(item => item.name === ARTIFACT && item.expired === false);
   if (!archive || !Number.isSafeInteger(archive.id) || archive.id <= 0 ||
@@ -114,16 +129,17 @@ async function download(token: string): Promise<EtaArchive | null> {
   });
   const history = files['history.json'];
   if (!history || history.length !== bytes) return null;
-  return parseEtaArchive(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(history)));
+  const parsed = parseEtaArchive(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(history)));
+  return parsed && { ...parsed, sourceRun };
 }
 
 // This index is shared by all PRs in one process. Never put the entire roster in a per-PR cache.
-let cached: EtaArchive | null = null;
+let cached: VerifiedArchive | null = null;
 let expires = 0;
 let nextProbe = 0;
-let pending: Promise<EtaArchive | null> | undefined;
+let pending: Promise<VerifiedArchive | null> | undefined;
 
-export async function getEtaArchive({ recheckAgeMs }: { recheckAgeMs?: number } = {}): Promise<EtaArchive | null> {
+export async function getEtaArchive({ recheckAgeMs }: { recheckAgeMs?: number } = {}): Promise<VerifiedArchive | null> {
   const token = process.env.ETA_HISTORY_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim();
   if (!token || process.env.VITEST || (process.env.WINGET_REPO && process.env.WINGET_REPO !== 'microsoft/winget-pkgs')) {
     return null;

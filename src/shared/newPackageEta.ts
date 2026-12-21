@@ -34,6 +34,19 @@ export interface EtaArchive {
   accuracy?: EtaAccuracy;
 }
 
+// Count stored UTC days only. Never infer missing days before collection
+// started, or flag an in-progress UTC day as a missed sample.
+export function etaCoverage(days: EtaArchive['days'], now = Date.now()) {
+  const observed = new Set(days.map(d => Math.floor(Date.parse(d.at) / DAY_MS)));
+  const today = Math.floor(now / DAY_MS);
+  const first = Math.max(Math.min(...observed), today - 29);
+  const missingUtcDates: string[] = [];
+  for (let day = first; day < today; day++) {
+    if (!observed.has(day)) missingUtcDates.push(new Date(day * DAY_MS).toISOString().slice(0, 10));
+  }
+  return { sampleDays: observed.size, missingUtcDates };
+}
+
 export interface NewPackageEta {
   method: 'historical' | 'blended' | 'unavailable';
   reason: 'stale' | 'sample' | null;

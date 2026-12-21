@@ -3,6 +3,8 @@ import { github } from '../../tests/github';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { app } from './app.js';
 import { renderCoreSitemapXml, renderSeoHtml, resetHtmlShellCacheForTests } from './seo.js';
+import * as store from './store.js';
+import { picks } from '../shared/discovery.js';
 import { parseWingetImportText } from '../shared/packParser.js';
 import { PRESET_PACKS } from '../shared/presetPacks.js';
 
@@ -37,6 +39,11 @@ function parseSeoSignals(html: string) {
     gtagCount: (html.match(/googletagmanager\.com\/gtag\/js/gi) ?? []).length,
     h1s: extractTagHrefs(html, /<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)
   };
+}
+
+function structuredEntry(html: string, type: string) {
+  const body = html.match(/<script type="application\/ld\+json">(.+?)<\/script>/)?.[1];
+  return JSON.parse(body!)['@graph'].find((entry: { '@type': string }) => entry['@type'] === type);
 }
 
 beforeAll(() => { vi.stubGlobal('fetch', async (url: string) => github(url)); });
@@ -83,6 +90,63 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     const zhSignals = parseSeoSignals(zhRes.html);
     expect(zhSignals.htmlLang).toBe('zh-CN');
     expect(zhSignals.canonicals).toEqual(['https://winget.zktww.cn/p/Git.Git']);
+  });
+
+  it.each(['zh', 'en'])('links the visible guide shelf and package pages in %s', async lang => {
+    const suffix = lang === 'en' ? '?lang=en' : '';
+    const origin = 'https://winget.zktww.cn';
+    const render = async (path: string) => (await renderSeoHtml(path, new URLSearchParams({ lang }))).html;
+    const home = await render('/');
+    const shelf = structuredEntry(home, 'ItemList');
+    expect(shelf.itemListElement).toHaveLength(picks.length);
+    for (const [i, { guide }] of picks.entries()) {
+      const href = '/guides/' + guide[0] + suffix;
+      expect(home).toContain(`<a href="${href}"`);
+      expect(shelf.itemListElement[i]).toEqual({
+        '@type': 'ListItem', position: i + 1, url: origin + href, name: guide[lang === 'en' ? 2 : 1]
+      });
+    }
+    expect(home).not.toContain('"FAQPage"');
+    const guide = await render('/guides/git-for-windows');
+    const article = structuredEntry(guide, 'Article');
+    expect(article.url).toBe(parseSeoSignals(guide).canonicals[0]);
+    expect(article.about).toContainEqual(expect.objectContaining({ url: origin + '/p/Git.Git' + suffix }));
+    const crumbs = structuredEntry(guide, 'BreadcrumbList').itemListElement;
+    expect(crumbs.map((c: { item: string }) => c.item)).toEqual(
+      ['/', '/guides', '/guides/git-for-windows'].map(path => origin + path + suffix)
+    );
+    const git = await render('/p/Git.Git');
+    expect(structuredEntry(git, 'SoftwareApplication').url).toBe(parseSeoSignals(git).canonicals[0]);
+    expect(git).toContain(`href="/guides/git-for-windows${suffix}"`);
+  });
+
+  it.each(['zh', 'en'])('submits package actions with GET instead of exposing arbitrary query URLs in %s', async lang => {
+    const pkg = await store.getPackageSummaryFast('Git.Git');
+    const spy = vi.spyOn(store, 'getPackageBadgeTarget').mockResolvedValueOnce({
+      pkg: { ...pkg!, id: 'Example.A,B', publisher: 'A & B', tags: ['one "tag"'], commands: ['example'] },
+      inflightPr: null
+    });
+    try {
+      const { html } = await renderSeoHtml('/p/Git.Git', new URLSearchParams({ lang }));
+      expect(html).not.toMatch(/<a\b[^>]*href="\/pack(?:ages)?\?[^"]*\b(?:q|publisher|command|ids?)=/);
+      const forms = [...html.matchAll(/<form method="get" action="([^"]+)"[^>]*>([\s\S]*?)<\/form>/g)];
+      expect(forms).toHaveLength(3);
+      for (const [, target, body] of forms) {
+        expect(body.includes('name="lang" value="en"')).toBe(lang === 'en');
+        if (target === '/pack') {
+          // A comma inside one ID must survive submission as a single "id".
+          expect(body).toContain('name="id" value="Example.A,B"');
+        } else {
+          expect(target).toBe('/packages');
+          expect(body).toMatch(/name="(?:publisher|command)"/);
+        }
+      }
+      expect(html).toContain('name="publisher" value="A &amp; B"');
+      expect(html).toContain('name="command" value="example"');
+      expect(html).toContain('name="q" value="one &quot;tag&quot;"');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it.each(['zh', 'en'])('serves a private, noindex Following shell in %s without affecting Home', async lang => {
@@ -292,11 +356,12 @@ describe('renderSeoHtml canonical & hreflang deduplication', () => {
     expect(homeRes.html).toContain('"/p/Git.Git"');
     expect(homeRes.html).toContain('"/p/Microsoft.VisualStudioCode"');
     expect(homeRes.html).toContain('"/pack?preset=ai-local"');
-    expect(homeRes.html).toContain('"@type":"FAQPage"');
+    expect(homeRes.html).toContain('"@type":"ItemList"');
 
     const gitDetail = await renderSeoHtml('/p/Git.Git', new URLSearchParams());
     expect(gitDetail.status).toBe(200);
-    expect(gitDetail.html).toContain('/packages?publisher=Git');
+    expect(gitDetail.html).toContain('name="publisher" value="Git"');
+    expect(gitDetail.html).toContain('name="ids" value="Git.Git"');
     expect(gitDetail.html).toContain('winget upgrade -e --id Git.Git');
     expect(gitDetail.html).not.toContain('noindex');
 

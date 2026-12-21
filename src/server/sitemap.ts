@@ -6,6 +6,7 @@ import { PRESET_PACKS } from '../shared/presetPacks.js';
 const origin = (process.env.SITE_ORIGIN || 'https://winget.zktww.cn').replace(/\/+$/, '');
 const header = '<?xml version="1.0" encoding="UTF-8"?>\n';
 const namespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+const childSitemaps = ['/sitemaps/core.xml', '/sitemaps/packages.xml'];
 export const LEGACY_BUCKETS = 4;
 
 export function coreSitemapPaths() {
@@ -17,18 +18,20 @@ export function coreSitemapPaths() {
 // Editorial changes only. A refresh of the upstream database does not revise
 // every guide, install pack or package. Keep changes to individual pages explicit.
 const revised = new Map<string, string>([
-  ['/', '2026-12-15'],
-  ...guidePaths().map(path => [path, '2026-12-13'] as const),
+  ['/', '2026-12-21'],
+  ...guidePaths().map(path => [path, path === '/guides' ? '2026-12-21' : '2026-12-13'] as const),
   ...PRESET_PACKS.map(pack => [`/pack?preset=${encodeURIComponent(pack.key)}`, '2026-12-10'] as const)
 ]);
 
 function location(path: string) {
-  return '<loc>' + (origin + path).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</loc>';
+  const url = (origin + path).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
+  return '<loc>' + url + '</loc>';
 }
 
 export function renderSitemapIndexXml() {
   return header + `<sitemapindex xmlns="${namespace}">\n` +
-    ['/sitemaps/core.xml', '/sitemaps/packages.xml'].map(p => `  <sitemap>${location(p)}</sitemap>`).join('\n') +
+    childSitemaps.map(p => `  <sitemap>${location(p)}</sitemap>`).join('\n') +
     '\n</sitemapindex>';
 }
 
@@ -117,8 +120,8 @@ export function renderRobotsTxt(): string {
     'User-agent: Applebot-Extended',
     'Allow: /',
     '',
-    `Sitemap: ${origin}/sitemap.xml`,
-    `Sitemap: ${origin}/sitemap.txt`,
+    // Keep the small, static core map reachable even if the index cannot be fetched.
+    ...[...childSitemaps, '/sitemap.xml', '/sitemap.txt'].map(path => `Sitemap: ${origin}${path}`),
     ''
   ].join('\n');
 }

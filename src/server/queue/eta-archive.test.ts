@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const now = Date.parse('2026-12-13T03:00:00Z');
 const main = { full_name: 'zktww/winget-pulse' };
 const run = {
-  id: 765, path: '.github/workflows/eta-daily.yml', event: 'schedule', status: 'completed',
+  id: 765, run_started_at: '', path: '.github/workflows/eta-daily.yml', event: 'schedule', status: 'completed',
   conclusion: 'success', head_branch: 'main', head_sha: 'abc', repository: main, head_repository: main
 };
 const data = { schema: 1, days: [{ at: new Date(now).toISOString(), prs: [101, 102] }], calibration: null };
@@ -43,6 +43,28 @@ function respond(runs = [run], artifacts = [artifact], location = storage, body 
 }
 
 describe('daily queue history', () => {
+  it('trusts GitHub for run timing, skips unchanged ZIPs, and redownloads on a rerun', async () => {
+    const { getEtaArchive } = await import('./eta-archive');
+    const valid = { ...run, run_started_at: '2026-12-13T02:59:00Z' };
+    const body = pack({ ...data, merges: { at: data.days[0].at, durationsSeconds: [100] },
+      sourceRun: { id: 999, startedAt: 'untrusted', token: 'fake' } });
+    const file = { ...artifact, size_in_bytes: body.length,
+      digest: 'sha256:' + createHash('sha256').update(body).digest('hex') };
+    const requests = respond([valid], [file], storage, body);
+    const first = await getEtaArchive();
+    expect(first?.sourceRun).toEqual({ id: run.id, startedAt: '2026-12-13T02:59:00.000Z', event: 'schedule' });
+    vi.setSystemTime(now + 31 * 60_000);
+    requests.mockResolvedValueOnce(Response.json({ workflow_runs: [valid] }));
+    expect(await getEtaArchive()).toBe(first);
+    expect(requests).toHaveBeenCalledTimes(5);
+    vi.setSystemTime(now + 62 * 60_000);
+    respond([{ ...valid, run_started_at: '2026-12-13T03:45:00Z' }], [file], storage, body);
+    const second = await getEtaArchive();
+    expect(second?.sourceRun?.startedAt).toBe('2026-12-13T03:45:00.000Z');
+    expect(second?.merges?.at).toBe(first?.merges?.at);
+    expect(requests).toHaveBeenCalledTimes(9);
+  });
+
   it('shares one read of the latest trusted run and never forwards credentials to storage', async () => {
     const requests = respond([{ ...run, id: 999, event: 'pull_request' },
       { ...run, id: 760 }, { ...run, event: 'workflow_dispatch' }]);

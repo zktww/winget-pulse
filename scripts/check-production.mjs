@@ -32,10 +32,34 @@ function pathsOf(urls, file) {
   return urls.map(url => url.slice(origin.length));
 }
 
+async function utf8(response, file) {
+  const charset = /charset\s*=\s*"?([^";\s]+)/i.exec(response.headers.get('content-type'))?.[1];
+  check(!charset || /^utf-?8$/i.test(charset), file + ': expected UTF-8');
+  const bytes = await response.arrayBuffer();
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(file + ': invalid UTF-8');
+  }
+}
+
 function locations(xml, root, file) {
-  check(xml.includes('<' + root + ' ') && xml.trimEnd().endsWith('</' + root + '>'), `${file}: missing ${root}`);
-  const urls = Array.from(xml.matchAll(/<loc>([^<]+)<\/loc>/g), m =>
-    m[1].replaceAll('&#39;', "'").replaceAll('&apos;', "'").replaceAll('&amp;', '&'));
+  // Check the exact XML dialect we publish. A list of valid-looking loc tags
+  // inside the wrong namespace, a broken wrapper or an HTML fallback is unusable.
+  const open = '<' + root + ' xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
+  const close = '</' + root + '>';
+  const document = xml.replace(/^<\?xml version="1\.0" encoding="UTF-8"\?>\s*/, '').trim();
+  check(document.startsWith(open) && document.endsWith(close), file + ': invalid ' + root + ' or namespace');
+  const body = document.slice(open.length, -close.length);
+  const item = root === 'sitemapindex' ? /<sitemap>\s*<loc>([^<]+)<\/loc>\s*<\/sitemap>/g
+    : /<url>\s*<loc>([^<]+)<\/loc>\s*(?:<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>\s*)?<\/url>/g;
+  const urls = [];
+  const remainder = body.replace(item, (_, loc) => {
+    check(!/&(?!amp;|#39;|apos;)/.test(loc), file + ': invalid entity in loc');
+    urls.push(loc.replaceAll('&#39;', "'").replaceAll('&apos;', "'").replaceAll('&amp;', '&'));
+    return '';
+  });
+  check(!remainder.trim(), file + ': malformed sitemap entry');
   return pathsOf(urls, file);
 }
 
@@ -54,11 +78,11 @@ async function checkSitemaps(request, now) {
   // Always request a fixed list. Never follow links or shard numbers from a response.
   for (const suffix of ['', '?audit=' + now]) {
     const index = await request('/sitemap.xml' + suffix, xmlTypes);
-    comparePaths([corePath, packagePath], locations(await index.text(), 'sitemapindex', '/sitemap.xml'), '/sitemap.xml');
+    comparePaths([corePath, packagePath], locations(await utf8(index, '/sitemap.xml'), 'sitemapindex', '/sitemap.xml'), '/sitemap.xml');
     const readTarget = async path => {
       const isText = path === '/sitemap.txt';
       const response = await request(path + suffix, isText ? ['text/plain'] : xmlTypes);
-      const body = await response.text();
+      const body = await utf8(response, path);
       const paths = isText ? pathsOf(body.trimEnd().split(/\r?\n/), path) : locations(body, 'urlset', path);
       const version = response.headers.get('X-Pulse-Catalog');
       const count = response.headers.get('X-Pulse-Packages');
@@ -119,12 +143,16 @@ function probes(fetchImpl, now, attempt = 1) {
     return response;
   }
   const json = async path => (await request(path, ['application/json'])).json();
+  let release;
+  const health = () => release ??= json('/api/health');
+  // The new workflow can run before Vercel promotes the matching deployment.
+  const currentRelease = async () => (await health()).version !== '3.4.1';
   let snapshot;
   const overview = () => snapshot ??= json(attempt > 1 ? '/api/v2/overview?refresh=1' : '/api/v2/overview');
 
   return {
     async health() {
-      const data = await json('/api/health');
+      const data = await health();
       check(data.ok && data.service === 'winget-pulse' && data.version, 'Unexpected health payload');
       return { version: data.version };
     },
@@ -175,6 +203,35 @@ function probes(fetchImpl, now, attempt = 1) {
       check(/<svg\b/.test(svg) && /<title>winget Git\.Git: v\d/.test(svg) && svg.trimEnd().endsWith('</svg>'),
         'Missing Git version badge');
       return { package: 'Git.Git' };
+    },
+    async staticRoutes() {
+      if (!await currentRelease()) return { skipped: 'pre-3.4.2 deployment' };
+      const paths = [['/packages?publisher=Git', 'zh-CN'], ['/pack?ids=Git.Git&lang=en', 'en']];
+      for (const [path, lang] of paths) {
+        const [page] = path.slice(1).split('?');
+        const html = await (await request(path, ['text/html'])).text();
+        check(html.includes(`<html lang="${lang}"`) && html.includes(`data-pulse-shell="${page}"`) &&
+          html.includes('name="robots" content="noindex, follow"') &&
+          /<script\b[^>]*\bsrc="\/assets\/app\.[\w-]+\.js"/.test(html), path + ': missing static noindex shell');
+      }
+      const curated = '/pack?preset=ai-local';
+      const html = await (await request(curated, ['text/html'])).text();
+      check(html.includes(`rel="canonical" href="${origin + curated}"`) &&
+        !html.includes('data-pulse-shell=') && !/<meta[^>]*\bnoindex\b/i.test(html),
+        curated + ': expected indexable setup pack');
+      return { paths: [...paths.map(([path]) => path), curated] };
+    },
+    async robots() {
+      const file = '/robots.txt';
+      const rules = (await utf8(await request(file, ['text/plain']), file)).replace(/#.*/g, '');
+      const google = rules.split(/^user-agent:[ \t]*/im).filter(group => /^Googlebot[ \t]*$/im.test(group)).join('\n');
+      check(/^allow:[ \t]*\/[ \t]*$/im.test(google) && !/^disallow:[ \t]*\S/im.test(google),
+        file + ': expected unrestricted Googlebot access');
+      const maps = Array.from(rules.matchAll(/^sitemap:[ \t]*(\S+)[ \t]*$/gim), m => m[1]);
+      const expected = ['/sitemap.xml', '/sitemap.txt'];
+      if (await currentRelease()) expected.push(corePath, packagePath);
+      for (const path of expected) check(maps.includes(origin + path), file + ': missing ' + path);
+      return { sitemaps: maps.length };
     },
     sitemap: () => checkSitemaps(request, now)
   };

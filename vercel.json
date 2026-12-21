@@ -156,6 +156,122 @@
       "destination": "/api/index?__path=seo&__route=/queue"
     },
     {
+      "source": "/:docRoute(pack|packages)",
+      "has": [
+        {"type": "header", "key": "accept", "value": ".*text/markdown.*"}
+      ],
+      "destination": "/api/index?__path=seo&__route=/:docRoute"
+    },
+    {
+      "source": "/pack",
+      "has": [
+        {"type": "header", "key": "user-agent", "value": ".*(?:Twitterbot|Slackbot|Discordbot|TelegramBot|facebookexternalhit|Facebot|LinkedInBot|WhatsApp|SkypeUriPreview|TeamsPreview|Applebot|Iframely|Embedly|Pinterest|vkShare|redditbot|Bluesky|MicroMessenger).*"}
+      ],
+      "destination": "/api/index?__path=seo&__route=/pack"
+    },
+    {
+      "source": "/packages",
+      "has": [
+        {"type": "query", "key": "q", "value": ".*\\S.*"},
+        {"type": "query", "key": "lang", "value": "[Ee][Nn]"}
+      ],
+      "missing": [
+        {"type": "query", "key": "category"},
+        {"type": "query", "key": "page"},
+        {"type": "query", "key": "mode"}
+      ],
+      "destination": "/packages-en.html"
+    },
+    {
+      "source": "/packages",
+      "has": [
+        {"type": "query", "key": "q", "value": ".*\\S.*"}
+      ],
+      "missing": [
+        {"type": "query", "key": "category"},
+        {"type": "query", "key": "page"},
+        {"type": "query", "key": "mode"}
+      ],
+      "destination": "/packages-zh.html"
+    },
+    {
+      "source": "/packages",
+      "has": [
+        {"type": "query", "key": "publisher", "value": ".*\\S.*"},
+        {"type": "query", "key": "lang", "value": "[Ee][Nn]"}
+      ],
+      "missing": [
+        {"type": "query", "key": "category"},
+        {"type": "query", "key": "page"},
+        {"type": "query", "key": "mode"}
+      ],
+      "destination": "/packages-en.html"
+    },
+    {
+      "source": "/packages",
+      "has": [
+        {"type": "query", "key": "publisher", "value": ".*\\S.*"}
+      ],
+      "missing": [
+        {"type": "query", "key": "category"},
+        {"type": "query", "key": "page"},
+        {"type": "query", "key": "mode"}
+      ],
+      "destination": "/packages-zh.html"
+    },
+    {
+      "source": "/packages",
+      "has": [
+        {"type": "query", "key": "command", "value": ".*\\S.*"},
+        {"type": "query", "key": "lang", "value": "[Ee][Nn]"}
+      ],
+      "missing": [
+        {"type": "query", "key": "category"},
+        {"type": "query", "key": "page"},
+        {"type": "query", "key": "mode"}
+      ],
+      "destination": "/packages-en.html"
+    },
+    {
+      "source": "/packages",
+      "has": [
+        {"type": "query", "key": "command", "value": ".*\\S.*"}
+      ],
+      "missing": [
+        {"type": "query", "key": "category"},
+        {"type": "query", "key": "page"},
+        {"type": "query", "key": "mode"}
+      ],
+      "destination": "/packages-zh.html"
+    },
+    {
+      "source": "/pack",
+      "has": [
+        {"type": "query", "key": "ids", "value": "^[a-zA-Z0-9_!@+&-]+(?:\\.[a-zA-Z0-9_!@+&-]+)+$"},
+        {"type": "query", "key": "lang", "value": "[Ee][Nn]"}
+      ],
+      "missing": [
+        {"type": "query", "key": "id"},
+        {"type": "query", "key": "title"},
+        {"type": "query", "key": "mode"},
+        {"type": "query", "key": "preset"}
+      ],
+      "destination": "/pack-en.html"
+    },
+    {
+      "source": "/pack",
+      "has": [
+        {"type": "query", "key": "ids", "value": "^[a-zA-Z0-9_!@+&-]+(?:\\.[a-zA-Z0-9_!@+&-]+)+$"}
+      ],
+      "missing": [
+        {"type": "query", "key": "id"},
+        {"type": "query", "key": "title"},
+        {"type": "query", "key": "mode"},
+        {"type": "query", "key": "preset"}
+      ],
+      "destination": "/pack-zh.html"
+    },
+    {
       "source": "/packages",
       "destination": "/api/index?__path=seo&__route=/packages"
     },

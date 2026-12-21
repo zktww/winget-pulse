@@ -87,13 +87,23 @@
 - `robots.txt` 请求 GPTBot 停止训练抓取，继续允许 Googlebot、Bingbot、OAI-SearchBot 和 ChatGPT-User。按 [OpenAI 各爬虫的独立设置](https://developers.openai.com/api/docs/bots/)区分训练与搜索。观察生效后的 CDN 请求和函数用量。爬虫规则不能强制拦截不遵守规范的请求。
 - `/following` 临时重定向到 `/?view=following`，跟踪记录仍在浏览器本地。Google 实时测试通过与索引报告更新是两个独立结果，核对报告时保留数据截止日期。
 
+## 参数页面和边缘限速
+
+- `scripts/build-shells.mjs` 使用当次构建的前端资源生成两种语言的 `/packages` 和 `/pack` 入口。文件内只含公共信息，使用 `noindex, follow`。浏览器仍按网址加载软件结果或清单，不在这两类页面后台轮询队列总览。页面加载后的搜索与清单 API 仍会消耗资源。
+- [Vercel 条件重写](https://vercel.com/docs/project-configuration/vercel-json)匹配带 `q`、`publisher` 或 `command` 的目录查询。带分类、分页或模式的请求仍由服务器校验。装机单仅分流普通单个 `ids`，保留命名、多软件、升级模式、预设、重复 `id` 和常见分享预览客户端的动态渲染。Markdown 请求优先。未列出的预览客户端访问单软件链接时可能显示通用分享卡。
+- 部署后检查 `pnpm check:production` 的 `staticRoutes`，核实中英文入口标志、脚本和索引限制。上线过渡期间若线上仍是 3.4.1，会显示跳过，不能计为新路由验证成功。另在 Vercel 中确认这些 HTML 请求没有调用函数。按相同时段比较函数调用、活跃 CPU 和回源流量，保留普通搜索、分享与软件页的访问测试。
+- `node scripts/edge-rate-limit.mjs` 仅输出一条[项目防火墙规则](https://vercel.com/docs/vercel-firewall/firewall-api)的 JSON。按生产域名、GET、路径和参数名称筛选，每个 IP 每 60 秒 60 次，四种参数共用阈值。默认仅记录超限。它不统计唯一参数数目，不会限制普通分类、预设、软件详情或 API。使用前核对[项目现有限额与价格](https://vercel.com/docs/vercel-firewall/vercel-waf/rate-limiting)，避免占用已有规则或误伤共享网络。
+- 发布代码不会改动线上防火墙。需要启用时，先检查目标项目的既有规则和未发布变动。可通过 [Vercel CLI](https://vercel.com/docs/cli/firewall) 用 `vercel firewall rules add --project winget-pulse --data "$(node scripts/edge-rate-limit.mjs)"` 添加观察规则草稿。核对差异并单独发布。按日志评估搜索引擎、共享出口与正常用户，确认无误后才考虑用 `node scripts/edge-rate-limit.mjs deny` 输出的配置更新同一条规则。发生误拦时将超限动作改回 `log` 或停用该条规则。
+
 ## 生产巡检和增量提交
 
-- `GET /api/health/eta` 直接读取应用使用的归档，只返回时间、合并样本数和状态。满 36 小时标记 warning，Actions 输出预警。满 48 小时、归档缺失或样本为空返回 503，复查失败则巡检报错。预警与线上 72 小时降级阈值分开。异常时健康探针可提前复核，每个实例至少间隔 45 秒。
-- [Vercel 定时任务](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing) 独立于 Actions，每天 UTC 12 时段（北京时间 20 时段）请求 `GET /api/health/jobs`。检查归档及主分支最近一次成功的定时生产巡检，后者距启动满 12 小时或无法核实时返回 503，查看 Vercel 运行日志。手工运行不能掩盖计划任务缺失。此探针只读，不自动发布、触发新任务或发送外部消息。
+- `GET /api/health/eta` 按最后真实采样时间 `sampledAt` 判断新鲜度。满 36 小时标记 `warning`，Actions 输出预警。满 48 小时、归档缺失或样本为空返回 503，复查失败则巡检报错。预警与线上 72 小时降级阈值分开。异常时健康探针可提前复核，每个实例至少间隔 45 秒。
+- `lastRun` 来自当前归档对应的成功 Actions 运行，含运行号、触发类型和启动时间。若采样早于该次启动且在同一 UTC 日，`collection` 为 `reused`。本次启动后采样为 `sampled`，缺少可信时间或发生跨日异常时为 `unknown`。同日复用不会重置样本年龄。`sampleDays` 是归档保留的真实观测日数，`missingUtcDates` 只列近 30 个 UTC 日内自最早观测起至昨天的缺口。首日之前和尚未结束的今天不算漏采。
+- [Vercel 定时任务](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing) 独立于 Actions，每天 UTC 12 时段（北京时间 20 时段）请求 `GET /api/health/jobs`。归档检查规则相同。主分支最近一次成功的定时生产巡检距启动满 2 小时时，`production.status` 为 `warning`，不单独导致失败。满 12 小时或无法核实时返回 503。手工运行不能掩盖计划任务缺失。此接口不派发任务，不发送外部消息。生产巡检自身只检查 `/api/health/eta`，可以从调度中断中自行恢复。
+- 可在 Vercel 生产环境配置 [`CRON_SECRET`](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs#securing-cron-jobs)，重新部署后生效。只有同时匹配定时任务标识和该密钥的 GET 才会在运行时缓存保留最近一次检查记录 `lastCron`（48 小时）。未配置时维持普通检查和日志。回执仅供参考，实例本地缓存和跨区域差异可能导致回执延迟更新或缺失，需要结合 `checkedAt` 和运行日志核实。延迟或无法核实生产巡检时，已验证的请求并发补查正式站点的 `/api/health` 和 `/sitemap.xml`，限时 4 秒，不重试、不转发密钥。结果写入 `lastCron.fallback`，补查失败会让本次定时请求返回 503 并记录错误日志。公开查询仅按实时归档及生产调度判断，旧回执不影响状态。
 - 排查时先核对最近一次成功的 `eta-daily.yml` 日志和两个产物。如果当天尚未采集，修复故障后在 main 手动运行该工作流。确认 `pulse-eta-state-v1` 和 `pulse-eta-v1` 都生成，并比较健康接口的 `sampledAt` 与工作流日志。已存在的正常归档按实例最多缓存 30 分钟。不要用当前排名回填失败日。
 
 
-- 主仓库的 `production.yml` 每小时第 17 分钟运行，另支持手动运行。检查健康、目录相对微软源的延迟、PR 样本时间、搜索命中、SSR 软件详情、徽章、全部站点地图和兼容分片。目录差值超过 60 分钟或 PR 快照超过 20 分钟时失败。`partial` 和未超过阈值的 `stale` 保留为状态提示。过期时概览和订阅至多等待进行中的刷新 900 毫秒，仍未取得新数据时返回原快照。网页在 12 秒后为相同的过期时间戳追加一次重试。巡检仅对失败项在 60 秒后复查，仍失败才标记工作流失败。
+- 主仓库的 `production.yml` 计划每小时第 17 分钟运行，实际间隔取决于调度。检查健康、目录相对微软源的延迟、PR 样本时间、搜索命中、SSR 软件详情、徽章、静态分流、Googlebot 抓取权限、站点地图和兼容分片。目录差值超过 60 分钟或 PR 快照超过 20 分钟时失败。`partial` 和未超过阈值的 `stale` 保留为状态提示。过期时概览和订阅至多等待进行中的刷新 900 毫秒，仍未取得新数据时返回原快照。使用队列总览的页面在 12 秒后为相同的过期时间戳追加一次重试。巡检仅对失败项在 60 秒后复查，仍失败才标记工作流失败。
 - `indexnow.yml` 每日 03:27 UTC 或手动在主仓库 main 运行。先读取已上线的 `/api/indexnow/manifest`。用 Actions 缓存恢复 `tmp/indexnow-baseline.json`，对比包 ID、目录版本、指南内容和预设内容。动态入口仅跟踪路径增删。清单缺失、不完整或时间回退会阻止提交。
 - `pnpm seo:indexnow` 默认只读。显式 `pnpm seo:indexnow --submit` 才会建立或更新本地基线。首次或缓存失效只建立基线。之后先核对公开验证文件，再将变化网址按每批最多 10,000 条提交到一个 IndexNow 端点。所有批次返回 HTTP 200 或 202 后才保存新基线。202 表示等待验证，实际抓取和收录以搜索引擎报告为准。

@@ -169,29 +169,36 @@ export function App() {
     []
   );
 
+  // Catalog and pack views load their own data. Don't start a second request
+  // (and a recurring queue poll) on every filtered catalog or shared-pack URL.
+  const needsOverview = route.name !== 'packages' && route.name !== 'pack';
   useEffect(() => {
-    fetchOverview(false);
-    const id = window.setInterval(() => fetchOverview(false), 90_000);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastFetch.current >= 90_000) {
-        void fetchOverview(false);
-      }
+    if (!needsOverview) return;
+    let timer: number;
+    const poll = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState === 'hidden') return;
+      // A short visit to the catalog should not reset the polling clock.
+      const remaining = lastFetch.current + 90_000 - Date.now();
+      if (remaining <= 0) void fetchOverview(false);
+      timer = window.setTimeout(poll, remaining > 0 ? remaining : 90_000);
     };
-    document.addEventListener('visibilitychange', onVisible);
+    poll();
+    document.addEventListener('visibilitychange', poll);
     return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', onVisible);
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', poll);
     };
-  }, [fetchOverview]);
+  }, [fetchOverview, needsOverview]);
 
   // A stale response may have started an asynchronous refresh. Retry once for this
   // timestamp instead of waiting for the next regular poll or repeatedly hitting GitHub.
   useEffect(() => {
-    if (overview?.status !== 'stale') return;
+    if (!needsOverview || overview?.status !== 'stale') return;
     const stamp = overview.syncedAt;
     const retry = window.setTimeout(() => void fetchOverview(false, stamp), 12_000);
     return () => window.clearTimeout(retry);
-  }, [overview?.status, overview?.syncedAt, fetchOverview]);
+  }, [overview?.status, overview?.syncedAt, fetchOverview, needsOverview]);
 
   // Global ⌘K / Ctrl+K listener
   useEffect(() => {
@@ -380,7 +387,7 @@ export function App() {
           </button>
 
           {/* Freshness Indicator (Click to refresh) */}
-          <button
+          {needsOverview && <button
             type="button"
             onClick={() => {
               fetchOverview(true);
@@ -407,7 +414,7 @@ export function App() {
                     ? '刷新队列'
                     : 'Refresh'}
             </span>
-          </button>
+          </button>}
 
           {/* Locale Toggle */}
           <button
@@ -453,7 +460,7 @@ export function App() {
 
       {/* ============ ROUTE CONTENT ============ */}
       <main className="flex-1">
-        {(syncFailed ||
+        {needsOverview && (syncFailed ||
           overview?.status === 'partial' ||
           (overview?.status === 'stale' &&
             (staleRetriedStamp === overview.syncedAt ||

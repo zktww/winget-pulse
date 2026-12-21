@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { accuracyOf, collectDaily, loadPrevious, score } from '../scripts/eta-daily.mjs';
-import { DAY_MS, calibratedConfidence, newPackageEta } from '../src/shared/newPackageEta.ts';
+import { DAY_MS, calibratedConfidence, etaCoverage, newPackageEta } from '../src/shared/newPackageEta.ts';
 
 const start = Date.parse('2026-12-01T03:00:00Z');
 const stamp = i => new Date(start + DAY_MS * i).toISOString();
@@ -22,6 +22,15 @@ async function week() {
   }
   return state;
 }
+
+it('counts observed UTC dates once and lists only completed missing days in the last 30 days', () => {
+  const coverage = (days, at) => etaCoverage(days.map(i => ({ at: stamp(i), prs: [123] })), Date.parse(stamp(at)));
+  expect(coverage([], 5)).toEqual({ sampleDays: 0, missingUtcDates: [] });
+  expect(coverage([0, 2], 2.8)).toEqual({ sampleDays: 2, missingUtcDates: ['2026-12-02'] });
+  expect(coverage([0, 2], 3)).toEqual({ sampleDays: 2, missingUtcDates: ['2026-12-02'] });
+  expect(coverage([0, 2], 4)).toEqual({ sampleDays: 2, missingUtcDates: ['2026-12-02', '2026-12-04'] });
+  expect(coverage([0, 90], 90).missingUtcDates).toHaveLength(29);
+});
 
 it('freezes the first interval and first same-time rank comparison separately across reruns', async () => {
   const previous = await week();

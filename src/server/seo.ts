@@ -245,68 +245,10 @@ function withTimeout<T, F = T>(promise: Promise<T>, ms: number, fallback: F): Pr
   });
 }
 
-function buildFaqSchema(isEn: boolean) {
-  return {
-    '@type': 'FAQPage',
-    mainEntity: isEn
-      ? [
-          {
-            '@type': 'Question',
-            name: 'How long does a microsoft/winget-pkgs PR take to merge?',
-            acceptedAnswer: {
-              '@type': 'Answer',
-              text: 'Review time depends on the lane. See the recent median merge times on the homepage. New-package pages show a range from comparable reviews that took longer than the current wait. Review order can vary.'
-            }
-          },
-          {
-            '@type': 'Question',
-            name: 'How do I check my exact WinGet PR queue rank and ETA?',
-            acceptedAnswer: {
-              '@type': 'Answer',
-              text: 'Open https://winget.zktww.cn/pr/<PR_NUMBER> (for example https://winget.zktww.cn/pr/482214) to see your queue progress, rank source, and actionable fix commands if blocked.'
-            }
-          },
-          {
-            '@type': 'Question',
-            name: 'How do I batch install multiple Windows apps using WinGet Configuration (.winget)?',
-            acceptedAnswer: {
-              '@type': 'Answer',
-              text: 'Select packages on https://winget.zktww.cn/pack to export a declarative setup.winget DSC configuration file, then run winget configure -f setup.winget --accept-configuration-agreements in PowerShell or Windows Terminal.'
-            }
-          }
-        ]
-      : [
-          {
-            '@type': 'Question',
-            name: '提交到 microsoft/winget-pkgs 的 PR 一般需要多久合并上线？',
-            acceptedAnswer: {
-              '@type': 'Answer',
-              text: '审核耗时随车道和队列变化。首页展示近期已合并样本的中位耗时，新包详情页用合并耗时超过当前等待时长的样本估算剩余时间区间，实际审核顺序可能变化。'
-            }
-          },
-          {
-            '@type': 'Question',
-            name: '如何查询我的 WinGet PR 当前排第几名以及是否需要修改？',
-            acceptedAnswer: {
-              '@type': 'Answer',
-              text: '访问 https://winget.zktww.cn/pr/<PR编号>（如 /pr/482214），即可查看同轨排队名次及数据来源，以及哈希不匹配或 404 异常的一键修复命令。'
-            }
-          },
-          {
-            '@type': 'Question',
-            name: '如何生成批量安装 Windows 软件的 .winget 声明式装机脚本？',
-            acceptedAnswer: {
-              '@type': 'Answer',
-              text: '在 WinGet Pulse（https://winget.zktww.cn/pack）勾选常用软件，即可一键导出微软官方 WinGet DSC（setup.winget）、PowerShell（.ps1）或 CMD（.bat）批量安装脚本，并生成专属分享链接。'
-            }
-          }
-        ]
-  };
-}
-
 export async function renderSeoHtml(
   rawRoute: string,
-  searchParams: URLSearchParams
+  searchParams: URLSearchParams,
+  buildInteractiveShell = false
 ): Promise<{ html: string; status: number; noStore: boolean }> {
   const cleanPath = (rawRoute.startsWith('/') ? rawRoute : `/${rawRoute}`).replace(/\/+$/, '') || '/';
   const isEn = searchParams.get('lang')?.toLowerCase() === 'en';
@@ -343,7 +285,24 @@ export async function renderSeoHtml(
   let activeNav: ShellNav = 'home';
   let noStore = false;
 
-  if (cleanPath === '/following' || (cleanPath === '/' && searchParams.get('view') === 'following')) {
+  if (buildInteractiveShell) {
+    // One file per route and language. Never bake a visitor's query or pack IDs
+    // into shared HTML, GA bootstrap data or structured metadata.
+    if (cleanPath !== '/pack' && cleanPath !== '/packages') throw new Error('Invalid interactive route');
+    const pack = cleanPath === '/pack';
+    activeNav = pack ? 'pack' : 'packages';
+    const heading = pack ? (isEn ? 'Shared setup pack' : '分享的装机清单')
+      : (isEn ? 'Catalog results' : '软件筛选结果');
+    title = heading + ' — WinGet Pulse';
+    description = pack ? (isEn ? 'Open the shared list to review apps before installing.' : '查看分享的软件清单，确认后再安装。')
+      : (isEn ? 'Browse matching Windows packages and installation commands.' : '查看匹配的 Windows 软件与安装命令。');
+    robotsMeta = '<meta name="robots" content="noindex, follow" />';
+    ssrBodyHtml = `<section data-pulse-shell="${activeNav}" class="max-w-6xl mx-auto px-4 sm:px-5 py-8">
+      <h1 class="text-2xl font-bold">${heading}</h1><p class="my-3">${description}</p>
+      <div class="skeleton rounded-xl h-20" role="status" aria-label="${isEn ? 'Loading' : '加载中'}"></div>
+      <noscript>${isEn ? 'Enable JavaScript to open this link.' : '请启用 JavaScript 以打开此链接。'}
+        <a href="${cleanPath}${langSuffix}">${isEn ? 'Browse all' : '浏览全部'}</a></noscript></section>`;
+  } else if (cleanPath === '/following' || (cleanPath === '/' && searchParams.get('view') === 'following')) {
     // No catalog lookup or personal data in this shell. Only the browser can
     // tell whether there are follows, so avoid rendering a false empty state.
     activeNav = 'following';
@@ -368,7 +327,19 @@ export async function renderSeoHtml(
       getPopularPackagesFast(24),
       getSitemapShardMeta()
     ]);
-    graphNodes.push(buildFaqSchema(isEn));
+    // The same four topics exposed by the interactive discovery shelf.
+    // Keep the links visible without JS and describe only content on this page.
+    const featured = picks.map(({ guide }) => ({
+      href: `/guides/${guide[0]}${langSuffix}`,
+      name: guide[isEn ? 2 : 1]
+    }));
+    graphNodes.push({
+      '@type': 'ItemList',
+      name: isEn ? 'Package guides' : '选包指南',
+      itemListElement: featured.map(({ href, name }, i) => ({
+        '@type': 'ListItem', position: i + 1, name, url: SITE_ORIGIN + href
+      }))
+    });
     const popCards = popular
       .map(
         (p) =>
@@ -412,6 +383,15 @@ export async function renderSeoHtml(
             <a href="/pr/482214${langSuffix}" class="px-2.5 py-1 rounded-full mono" style="background:var(--s1)">#482214</a>
           </nav>
         </div>
+      </section>
+      <section class="max-w-6xl mx-auto px-4 sm:px-5 py-6">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-[15px] font-bold">${isEn ? 'Package guides' : '选包指南'}</h2>
+          <a href="/guides${langSuffix}" class="text-[12px]" style="color:var(--brand)">${isEn ? 'All guides →' : '全部指南 →'}</a>
+        </div>
+        <nav class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3" aria-label="${isEn ? 'Package guides' : '选包指南'}">
+          ${featured.map(({ href, name }) => `<a href="${href}" class="rounded-2xl p-3.5 tint-brand font-semibold">${escHtml(name)}</a>`).join('')}
+        </nav>
       </section>
       <section class="max-w-6xl mx-auto px-4 sm:px-5 py-6">
         <div class="flex items-center justify-between mb-3">
@@ -466,26 +446,31 @@ export async function renderSeoHtml(
           applicationCategory: toSchemaAppCategory(pkg.category),
           keywords: pkg.tags.length > 0 ? pkg.tags.join(', ') : undefined,
           author: { '@type': 'Organization', name: pkg.publisher },
-          url: canonical
+          description,
+          url: canonical + langSuffix
         },
         {
           '@type': 'BreadcrumbList',
           itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
+            { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/${langSuffix}` },
             { '@type': 'ListItem', position: 2, name: catText, item: SITE_ORIGIN + categoryUrl },
             { '@type': 'ListItem', position: 3, name: `${pkg.name} (${pkg.id})`, item: canonical + langSuffix }
           ]
         }
       );
 
+      // Native GET forms keep filters usable without JS and avoid publishing
+      // a separate crawlable URL for every tag, command, publisher and pack.
+      const langField = isEn ? '<input type="hidden" name="lang" value="en" />' : '';
+      const [packKey] = packParams([pkg.id]).keys();
       const cmdTagsHtml = [
         ...pkg.commands.map(
           (c) =>
-            `<a href="/packages?command=${encodeURIComponent(c)}${isEn ? '&amp;lang=en' : ''}" class="px-2.5 py-1 rounded-lg text-[11.5px] mono tint-brand">&gt;_ ${escHtml(c)}</a>`
+            `<button type="submit" name="command" value="${escHtml(c)}" class="px-2.5 py-1 rounded-lg text-[11.5px] mono tint-brand cursor-pointer">&gt;_ ${escHtml(c)}</button>`
         ),
         ...pkg.tags.map(
           (t) =>
-            `<a href="/packages?q=${encodeURIComponent(t)}${isEn ? '&amp;lang=en' : ''}" class="px-2.5 py-1 rounded-lg text-[11.5px] mono" style="background:var(--s1);color:var(--muted)">#${escHtml(t)}</a>`
+            `<button type="submit" name="q" value="${escHtml(t)}" class="px-2.5 py-1 rounded-lg text-[11.5px] mono cursor-pointer" style="background:var(--s1);color:var(--muted)">#${escHtml(t)}</button>`
         )
       ].join('');
 
@@ -507,7 +492,7 @@ export async function renderSeoHtml(
         </nav>
         <div>
           <h1 class="text-[26px] sm:text-[32px] font-bold tracking-[-0.02em] leading-tight">${escHtml(pkg.name)} <span class="text-[15px] font-normal mono" style="color:var(--muted)">(${escHtml(pkg.id)})</span></h1>
-          <p class="mt-2 text-[13px]" style="color:var(--muted)"><a href="/packages?publisher=${encodeURIComponent(pkg.publisher)}${isEn ? '&amp;lang=en' : ''}" style="color:var(--brand)">${escHtml(pkg.publisher)}</a> · ${escHtml(ver)}${pkg.moniker ? ` · moniker: ${escHtml(pkg.moniker)}` : ''}</p>
+          <p class="mt-2 text-[13px]" style="color:var(--muted)">${escHtml(pkg.publisher)} · ${escHtml(ver)}${pkg.moniker ? ` · moniker: ${escHtml(pkg.moniker)}` : ''}</p>
           <p class="mt-3 text-[14px] max-w-2xl leading-relaxed">${escHtml(description)}</p>
         </div>
         <div class="rounded-2xl px-4 py-3.5 mono text-[13px]" style="background:#051026;color:#F1F5F9">
@@ -516,7 +501,10 @@ export async function renderSeoHtml(
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div class="rounded-2xl p-4" style="background:var(--s1)">
             <div class="text-[11px]" style="color:var(--muted)">${isEn ? 'Publisher' : '发行商'}</div>
-            <a href="/packages?publisher=${encodeURIComponent(pkg.publisher)}${isEn ? '&amp;lang=en' : ''}" class="mt-1 font-semibold text-[14px] block truncate" style="color:var(--brand)">${escHtml(pkg.publisher)}</a>
+            <form method="get" action="/packages">
+              <button type="submit" name="publisher" value="${escHtml(pkg.publisher)}" class="mt-1 font-semibold text-[14px] block max-w-full truncate cursor-pointer" style="color:var(--brand)">${escHtml(pkg.publisher)}</button>
+              ${langField}
+            </form>
           </div>
           <div class="rounded-2xl p-4" style="background:var(--s1)">
             <div class="text-[11px]" style="color:var(--muted)">${isEn ? 'Catalog version' : '目录版本'}</div>
@@ -536,10 +524,13 @@ export async function renderSeoHtml(
           <div class="space-y-1.5 text-[12.5px] mono">
             <div><code>${escHtml(check)}</code></div>
             ${upgrade ? `<div>${isEn ? 'Upgrade' : '升级已装版本'} · <code>${escHtml(upgrade)}</code></div>` : ''}
-            <div><span style="color:var(--muted)">${isEn ? 'Add to setup pack:' : '加入批量装机单：'}</span> <a href="/pack?${escHtml(packParams([pkg.id]).toString())}${isEn ? '&amp;lang=en' : ''}" style="color:var(--brand)">/pack?ids=${escHtml(pkg.id)}</a></div>
+            <form method="get" action="/pack">
+              <button type="submit" name="${packKey}" value="${escHtml(pkg.id)}" class="cursor-pointer" style="color:var(--brand)">${isEn ? 'Preview a setup pack with this app' : '预览包含此软件的装机单'} →</button>
+              ${langField}
+            </form>
           </div>
         </section>
-        ${cmdTagsHtml ? `<div class="flex flex-wrap items-center gap-1.5">${cmdTagsHtml}</div>` : ''}
+        ${cmdTagsHtml ? `<form method="get" action="/packages" class="flex flex-wrap items-center gap-1.5">${cmdTagsHtml}${langField}</form>` : ''}
         ${guidesForPackage(pkg.id).map(g => `<p><a href="/guides/${g.slug}${langSuffix}" class="text-[var(--brand)]">${escHtml(g.title[isEn ? 'en' : 'zh'])} →</a></p>`).join('')}
         ${relCards ? `<section class="pt-2"><h2 class="text-[15px] font-bold mb-3">${isEn ? `Packages related to ${escHtml(pkg.name)}` : `与 ${escHtml(pkg.name)} 相关的软件包`}</h2><div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">${relCards}</div></section>` : ''}
       </div>`;
@@ -766,16 +757,13 @@ export async function renderSeoHtml(
     description = isEn
       ? 'Real-time breakdown of open PRs in microsoft/winget-pkgs: fast-lane updates vs. New-Package backlog, 7-day throughput chart, and full-repo FIFO search.'
       : '实时透视全部在审 WinGet PR 的快慢车道分布、近 7 日合并 vs 新提交净积压趋势与全仓搜索分页明细。';
-    graphNodes.push(
-      buildFaqSchema(isEn),
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/` },
-          { '@type': 'ListItem', position: 2, name: isEn ? 'Queue Radar' : '队列雷达', item: canonical }
-        ]
-      }
-    );
+    graphNodes.push({
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/${langSuffix}` },
+        { '@type': 'ListItem', position: 2, name: isEn ? 'Queue Radar' : '队列雷达', item: canonical + langSuffix }
+      ]
+    });
     ssrBodyHtml = `<div class="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
       <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
@@ -914,11 +902,27 @@ export async function renderSeoHtml(
           <a href="/p/${encodeURIComponent(id)}${langSuffix}">${escHtml(id)}</a> ${version ? '· v' + escHtml(version) : ''}
           <p><code>${escHtml(command ?? '')}</code></p></article>`;
       }).join('');
-      graphNodes.push({ '@type': 'Article', headline: name, description, url: canonical + langSuffix, inLanguage: locale });
+      graphNodes.push({
+        '@type': 'Article', headline: name, description, url: canonical + langSuffix,
+        inLanguage: isEn ? 'en' : 'zh-CN',
+        about: guide.choices.map(({ id }) => ({
+          '@type': 'SoftwareApplication', name: id, url: `${SITE_ORIGIN}/p/${encodeURIComponent(id)}${langSuffix}`
+        }))
+      }, {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'WinGet Pulse', item: `${SITE_ORIGIN}/${langSuffix}` },
+          { '@type': 'ListItem', position: 2, name: heading, item: `${SITE_ORIGIN}/guides${langSuffix}` },
+          { '@type': 'ListItem', position: 3, name, item: canonical + langSuffix }
+        ]
+      });
     } else if (cleanPath === '/guides') {
       description = isEn ? 'Compare Windows app editions, package IDs, catalog versions and install commands by task.'
         : '按实际用途对比 Windows 软件发行版、软件 ID、目录版本和安装命令。';
-      body = guides.map(g => `<a class="block rounded-2xl p-4 bg-[var(--s1)]" href="/guides/${g.slug}${langSuffix}">${escHtml(g.title[locale])}</a>`).join('');
+      body = guides.map(g => `<a class="block rounded-2xl p-4 bg-[var(--s1)]" href="/guides/${g.slug}${langSuffix}">
+        <h2 class="font-semibold">${escHtml(g.title[locale])}</h2>
+        <p class="mono text-xs mt-3 text-[var(--muted)] [overflow-wrap:anywhere]">${escHtml(g.choices.map(c => c.id).join(' · '))}</p>
+      </a>`).join('');
     } else {
       status = 404;
       robotsMeta = '<meta name="robots" content="noindex, follow" />';
@@ -1338,7 +1342,7 @@ export function renderOpenApiJson(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'WinGet Pulse Public API',
-      version: '3.4.1',
+      version: '3.4.2',
       description:
         'Public read-only API for searching 16,600+ official Windows Package Manager (winget) packages and querying live microsoft/winget-pkgs Pull Request FIFO queue ranks & merge ETAs.'
     },

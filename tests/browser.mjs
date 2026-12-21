@@ -1,4 +1,5 @@
 import { etaChecks } from './eta-browser.mjs';
+import { entryFor } from './edge-routing.mjs';
 import { discoveryChecks } from './discovery.mjs';
 import { catalogChecks } from './catalog-browser.mjs';
 import { sharingChecks } from './sharing.mjs';
@@ -36,7 +37,9 @@ try {
       const res = await app.request(url.toString());
       return route.fulfill({status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer())});
     }
-    if (req.resourceType() === 'document') return route.fulfill({path:'dist/app-shell.html'});
+    if (req.resourceType() === 'document') {
+      return route.fulfill({path: 'dist' + (entryFor(url, req.headers()) ?? '/app-shell.html')});
+    }
     if (url.pathname.startsWith('/assets/')) {
       return route.fulfill({path: path.join('dist/assets', path.basename(url.pathname))});
     }
@@ -46,6 +49,30 @@ try {
   const key = 'wp-pack:v2';
   const saved = ['Obsidian.Obsidian', '7zip.7zip'];
   const stored = () => page.evaluate(k => JSON.parse(localStorage.getItem(k)), key);
+  const overviewRequests = [];
+  const countOverview = req => {
+    if (new URL(req.url()).pathname === '/api/v2/overview') overviewRequests.push(req.url());
+  };
+  page.on('request', countOverview);
+  const filtered = await page.goto('http://localhost/packages?publisher=Git&lang=en');
+  assert.match(await filtered.text(), /data-pulse-shell="packages"/);
+  await page.locator('[aria-busy="false"] h3').first().waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('publisher'), 'Git');
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  const single = await page.goto('http://localhost/pack?ids=Git.Git&lang=zh');
+  assert.match(await single.text(), /data-pulse-shell="pack"/);
+  await page.getByRole('button', {name:'Remove Git.Git'}).waitFor();
+  assert.equal(await page.getByTitle('点击立即刷新数据').count(), 0);
+  assert.deepEqual(overviewRequests, []);
+  const restored = page.waitForRequest(req => new URL(req.url()).pathname === '/api/v2/overview');
+  await page.locator('header a[href="/"]').first().click();
+  await restored;
+  await page.locator('header a[href="/packages"]').first().click();
+  await page.locator('[aria-busy="false"] h3').first().waitFor();
+  await page.locator('header a[href="/"]').first().click();
+  await page.getByRole('region', {name:'常用软件与装机单'}).waitFor();
+  assert.equal(overviewRequests.length, 1);
+  page.off('request', countOverview);
   await page.goto('http://localhost/');
   await page.evaluate(([k, items]) => localStorage.setItem(k, JSON.stringify(items)), [key, saved]);
   await page.goto('http://localhost/pack?ids=Git.Git');

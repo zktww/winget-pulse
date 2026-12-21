@@ -18,6 +18,11 @@ const core = ['/', '/queue', '/packages', '/pack', '/updates', '/guides',
 const packages = ['/p/Git.Git', '/p/7zip.7zip', '/p/AT%26T.Example', "/p/Example.Owner'sTool"];
 const catalogHash = paths => createHash('sha256').update(paths.join('\n')).digest('hex').slice(0, 16);
 const version = catalogHash(packages);
+const robots = [
+  'User-agent: *', 'Allow: /', 'User-agent: Googlebot', 'Allow: /',
+  'User-agent: Reflectionbot', 'Disallow: /', '',
+  ...['/sitemaps/core.xml', '/sitemaps/packages.xml', '/sitemap.xml', '/sitemap.txt'].map(p => 'Sitemap: ' + origin + p)
+].join('\n');
 const headersFor = (total, hash = version) => ({ 'X-Pulse-Catalog': hash, 'X-Pulse-Packages': String(total) });
 const text = (paths, headers) => new Response(paths.map(path => origin + path + '\n').join(''), {
   headers: { 'content-type': 'text/plain; charset=utf-8', ...headers }
@@ -33,7 +38,12 @@ const xml = (root, paths, headers) => new Response(
 function fixture({ status = 'fresh', sampleAge = 3, sourceAge = 150, catalogAge = 150, ids = packages } = {}) {
   const metadata = headersFor(ids.length, catalogHash(ids));
   const endpoints = {
-    '/api/health': () => Response.json({ ok: true, service: 'winget-pulse', version: '3.4.1' }),
+    '/api/health': () => Response.json({ ok: true, service: 'winget-pulse', version: '3.4.2' }),
+    ...Object.fromEntries(['pack', 'packages'].map(page => ['/' + page, (_, url) => new Response(
+      url.searchParams.has('preset') ? `<link rel="canonical" href="${url.href}">` :
+        `<html lang="${url.searchParams.get('lang') || 'zh-CN'}"><meta name="robots" content="noindex, follow" /><section data-pulse-shell="${page}"></section><script src="/assets/app.hash.js"></script></html>`,
+      { headers: { 'content-type': 'text/html' } }
+    )])),
     '/api/health/eta': () => Response.json({ ok: true, status: 'fresh', sampledAt: ago(120), samples: 1000 }),
     '/api/v2/overview': () => Response.json({
       status, syncedAt: ago(sampleAge),
@@ -47,6 +57,7 @@ function fixture({ status = 'fresh', sampleAge = 3, sourceAge = 150, catalogAge 
     ),
     '/badge/pkg/Git.Git.svg': () => new Response('<svg><title>winget Git.Git: v2.56.1.2</title></svg>',
       { headers: { 'content-type': 'image/svg+xml' } }),
+    '/robots.txt': () => new Response(robots),
     '/sitemap.xml': () => xml('sitemapindex', ['/sitemaps/core.xml', '/sitemaps/packages.xml']),
     '/sitemaps/core.xml': () => xml('urlset', core),
     '/sitemaps/packages.xml': () => xml('urlset', ids, metadata),
@@ -67,7 +78,7 @@ function fixture({ status = 'fresh', sampleAge = 3, sourceAge = 150, catalogAge 
     if (path === '/api/search') assert.equal(url.searchParams.get('local'), '1');
     if (path.startsWith('/sitemap')) sitemapRequests.push(url.pathname + url.search);
     calls[path] = (calls[path] ?? 0) + 1;
-    return endpoints[path](calls[path]);
+    return endpoints[path](calls[path], url);
   }
   const run = (retry = false) => checkProduction({
     fetchImpl, retry, clock: () => now,
@@ -142,11 +153,65 @@ test('rejects plausible HTTP 200 fallbacks and incomplete package sitemaps', asy
   assert.deepEqual(await monitor.run(), ['search', 'packagePage', 'badge', 'sitemap']);
 });
 
+test('verifies deployed edge rewrites and does not mistake the SPA fallback for a static query page', async () => {
+  const monitor = fixture();
+  monitor.endpoints['/pack'] = () => new Response('<div id="root"></div>', { headers: { 'content-type': 'text/html' } });
+  assert.deepEqual(await monitor.run(), ['staticRoutes']);
+  assert.equal(monitor.calls['/api/health'], 1);
+  const missingScript = fixture();
+  missingScript.endpoints['/packages'] = () => new Response(
+    '<html lang="zh-CN"><meta name="robots" content="noindex, follow"><link href="/assets/app.hash.css"><section data-pulse-shell="packages"></section></html>',
+    { headers: { 'content-type': 'text/html' } });
+  assert.deepEqual(await missingScript.run(), ['staticRoutes']);
+  const shadowed = fixture();
+  const normalPack = shadowed.endpoints['/pack'];
+  shadowed.endpoints['/pack'] = () => normalPack(1, new URL(origin + '/pack?ids=Git.Git&lang=en'));
+  assert.deepEqual(await shadowed.run(), ['staticRoutes']);
+  const prior = fixture();
+  prior.endpoints['/api/health'] = () => Response.json({ ok: true, service: 'winget-pulse', version: '3.4.1' });
+  prior.endpoints['/robots.txt'] = () => new Response(robots.split('\n').filter(l => !l.includes('/sitemaps/')).join('\n'));
+  assert.deepEqual(await prior.run(), []);
+  assert.equal(prior.calls['/pack'], undefined);
+  assert.ok(prior.reports.find(r => r.name === 'staticRoutes').skipped);
+});
+
 test('rejects a broken index before trying any shard URL', async () => {
   const monitor = fixture();
   monitor.endpoints['/sitemap.xml'] = () => xml('sitemapindex', ['/sitemaps/core.xml', '/sitemaps/packages-2.xml']);
   assert.deepEqual(await monitor.run(), ['sitemap']);
   assert.equal(monitor.calls['/sitemaps/core.xml'], undefined);
+});
+
+test('checks Google access and direct sitemap discovery independently of the sitemap downloads', async () => {
+  for (const broken of [
+    robots.replace('Googlebot\nAllow: /', 'Googlebot\nDisallow: /'),
+    robots + '\nUser-agent: Googlebot\nDisallow: /guides',
+    robots.replace('/sitemap.xml', '/missing.xml'),
+    robots.replace('/sitemaps/core.xml', '/core.xml'),
+    robots.replace('/sitemaps/packages.xml', '/sitemaps/packages-1.xml')
+  ]) {
+    const monitor = fixture();
+    monitor.endpoints['/robots.txt'] = n => new Response(n === 1 ? broken : robots);
+    assert.deepEqual(await monitor.run(true), []);
+    assert.equal(monitor.calls['/robots.txt'], 2);
+    assert.equal(monitor.calls['/sitemap.xml'], 1);
+    assert.equal(monitor.reports.at(-1).sitemaps, 4);
+  }
+});
+
+test('rejects sitemap links wrapped in invalid XML or served with corrupt UTF-8', async () => {
+  const valid = await xml('sitemapindex', ['/sitemaps/core.xml', '/sitemaps/packages.xml']).text();
+  for (const body of [
+    valid.replace('sitemaps.org', 'example.net'),
+    valid.replace('</sitemap>', '</url>'),
+    '<?xml version="1.0" encoding="UTF-16"?>' + valid,
+    Buffer.concat([Buffer.of(0xff), Buffer.from(valid)])
+  ]) {
+    const monitor = fixture();
+    monitor.endpoints['/sitemap.xml'] = () => new Response(body, { headers: { 'content-type': 'application/xml' } });
+    assert.deepEqual(await monitor.run(), ['sitemap']);
+    assert.deepEqual(monitor.sitemapRequests, ['/sitemap.xml']);
+  }
 });
 
 test('reads every fixed sitemap, regardless of the independently refreshed overview version', async () => {
@@ -249,7 +314,7 @@ test('rechecks ?audit= sequentially so concurrent uncached probes do not fan out
         return xml('urlset', ['/p/Old.ID'], headersFor(5, '3a7c60b737b48a00'));
       }
       monitor.calls[url.pathname] = (monitor.calls[url.pathname] ?? 0) + 1;
-      return monitor.endpoints[url.pathname](monitor.calls[url.pathname]);
+      return monitor.endpoints[url.pathname](monitor.calls[url.pathname], url);
     } finally {
       inFlight--;
     }
@@ -286,7 +351,7 @@ test('passes ?refresh=1 on overview retry so stale CDN snapshots do not mask a c
       return new Response(null, { headers: { 'last-modified': ago(10) } });
     }
     monitor.calls[url.pathname] = (monitor.calls[url.pathname] ?? 0) + 1;
-    return monitor.endpoints[url.pathname](monitor.calls[url.pathname]);
+    return monitor.endpoints[url.pathname](monitor.calls[url.pathname], url);
   };
   const failed = await checkProduction({
     fetchImpl: baseFetch,

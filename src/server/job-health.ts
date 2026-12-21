@@ -1,4 +1,6 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
+import { etaCoverage } from '../shared/newPackageEta.js';
 import { getEtaArchive } from './queue/eta-archive.js';
 import { cacheGet, cacheSet } from './cache.js';
 
@@ -7,6 +9,7 @@ const repo = 'zktww/winget-pulse';
 const scheduleUrl = `https://api.github.com/repos/${repo}/actions/workflows/production.yml/runs` +
   '?event=schedule&branch=main&status=success&per_page=1&exclude_pull_requests=true';
 const cacheKey = 'jobs:production:last-success:v1';
+const cronKey = 'jobs:vercel:last-check:v1';
 
 interface ProductionRun {
   event: string;
@@ -25,7 +28,13 @@ async function etaHealth() {
   // Alert before the 60h gap limit for rank observations and the 72h archive expiry.
   const status = !samples || !(age >= 0) ? 'unavailable'
     : age >= 48 * hour ? 'overdue' : age >= 36 * hour ? 'warning' : 'fresh';
-  return { ok: status === 'fresh' || status === 'warning', status, sampledAt, samples };
+  const lastRun = archive?.sourceRun ?? null;
+  // Only a sample made earlier on the SAME UTC day can be a valid reuse.
+  const collection = !lastRun || !sampledAt ? 'unknown'
+    : sampledAt >= lastRun.startedAt ? 'sampled'
+    : sampledAt.slice(0, 10) === lastRun.startedAt.slice(0, 10) ? 'reused' : 'unknown';
+  return { ok: status === 'fresh' || status === 'warning', status, sampledAt, samples,
+    lastRun, collection, ...etaCoverage(archive?.days ?? []) };
 }
 
 async function readSchedule() {
@@ -59,7 +68,44 @@ async function productionHealth() {
   pending ??= readSchedule().finally(() => { pending = undefined; });
   const lastSuccess = await pending;
   const age = lastSuccess ? Date.now() - Date.parse(lastSuccess) : NaN;
-  return { ok: age >= 0 && age < 12 * hour, lastSuccess };
+  const status = !(age >= 0) ? 'unavailable'
+    : age >= 12 * hour ? 'overdue' : age >= 2 * hour ? 'warning' : 'fresh';
+  return { ok: status === 'fresh' || status === 'warning', status, lastSuccess };
+}
+
+function authenticated(header: string | undefined, secret: string) {
+  if (!header || !secret) return false;
+  const expected = Buffer.from('Bearer ' + secret);
+  const supplied = Buffer.from(header);
+  return expected.length === supplied.length && timingSafeEqual(expected, supplied);
+}
+
+// This check runs only for a verified, delayed cron. No forwarded headers,
+// dynamic hosts, redirects, retries, or dependency on the jobs endpoint.
+async function fallbackCheck() {
+  const options = { redirect: 'error' as const, signal: AbortSignal.timeout(4_000),
+    headers: { 'User-Agent': 'WinGet-Pulse-Health/1.0 (undici)' } };
+  const [health, sitemap] = await Promise.all([
+    fetch('https://winget.zktww.cn/api/health', options).then(async response => {
+      const body = await response.json() as { ok?: boolean; service?: string };
+      return response.status === 200 && body.ok === true && body.service === 'winget-pulse';
+    }).catch(() => false),
+    fetch('https://winget.zktww.cn/sitemap.xml', options).then(async response => {
+      const xml = await response.text();
+      return response.status === 200 && /<sitemapindex\b/.test(xml) && xml.trimEnd().endsWith('</sitemapindex>') &&
+        xml.includes('<loc>https://winget.zktww.cn/sitemaps/core.xml</loc>') &&
+        xml.includes('<loc>https://winget.zktww.cn/sitemaps/packages.xml</loc>');
+    }).catch(() => false)
+  ]);
+  return { health, sitemap };
+}
+
+interface CronReceipt {
+  checkedAt: string;
+  statusCode: number;
+  eta: string;
+  production: string;
+  fallback: Awaited<ReturnType<typeof fallbackCheck>> | null;
 }
 
 export const jobHealthRoutes = new Hono();
@@ -80,10 +126,29 @@ jobHealthRoutes.get('/eta', async c => {
 // the production workflow never started. Never dispatch a job from this route.
 jobHealthRoutes.get('/jobs', async c => {
   const [eta, production] = await Promise.all([etaHealth(), productionHealth()]);
-  const result = { ok: eta.ok && production.ok, eta, production };
-  if (c.req.header('user-agent') === 'vercel-cron/1.0') {
-    if (!result.ok) console.error('Scheduled job freshness check failed', result);
-    else if (eta.status === 'warning') console.warn('ETA archive needs a refresh', eta);
+  const secret = process.env.CRON_SECRET?.trim() ?? '';
+  const cron = c.req.method === 'GET' && c.req.header('user-agent') === 'vercel-cron/1.0';
+  const verified = cron && authenticated(c.req.header('authorization'), secret);
+  const fallback = verified && production.status !== 'fresh' ? await fallbackCheck() : null;
+  const ok = eta.ok && production.ok && (!fallback || (fallback.health && fallback.sitemap));
+  const statusCode = ok ? 200 : 503;
+  let lastCron: CronReceipt | null = null;
+  if (verified) {
+    lastCron = { checkedAt: new Date().toISOString(), statusCode, eta: eta.status,
+      production: production.status, fallback };
+    // A receipt is best-effort evidence, never a replacement for the last
+    // successful scheduled GitHub check or an input to overall health.
+    await cacheSet(cronKey, lastCron, 48 * 3600);
+  } else if (secret) {
+    lastCron = await cacheGet<CronReceipt>(cronKey);
   }
-  return c.json(result, result.ok ? 200 : 503);
+  const result = { ok, eta, production, lastCron };
+  if (verified || (cron && !secret)) {
+    if (!ok) console.error('Scheduled job check failed', result);
+    else {
+      if (eta.status === 'warning') console.warn('ETA archive needs a refresh', eta);
+      if (production.status === 'warning') console.warn('Scheduled production check delayed', production);
+    }
+  }
+  return c.json(result, statusCode);
 });

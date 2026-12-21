@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { conditionalWindow, DAY_MS, estimateWindow, parseEtaArchive, rankPace } from '../src/shared/newPackageEta.ts';
+import { conditionalWindow, DAY_MS, estimateWindow, etaCoverage, parseEtaArchive, rankPace } from '../src/shared/newPackageEta.ts';
 import { fetchOutcomes, fetchQueue } from './eta-github.mjs';
 import { fetchMergedDurations } from './eta-merged.mjs';
 
@@ -180,7 +180,8 @@ if (import.meta.main) {
     const ids = unavailable.slice(0, 10).map(r => '#' + r.pr).join(', ');
     console.warn(`::warning::${unavailable.length} PR outcomes unavailable (NOT_FOUND), excluded from scoring: ${ids}`);
   }
-  console.log({ sampledAt: history.merges.at, days: history.days.length, queue: history.days.at(-1).prs.length,
+  const collection = previous?.merges?.at === history.merges.at ? 'reused' : 'sampled';
+  console.log({ collection, sampledAt: history.merges.at, ...etaCoverage(history.days), queue: history.days.at(-1).prs.length,
     merges: history.merges.durationsSeconds.length, observations: state.records.length,
     accuracy: history.accuracy, calibration: history.calibration });
 }

@@ -54,6 +54,10 @@ export function DiscoveryShelf({ placement, packageId = '', locale, onNavigate }
   const title = home ? (zh ? '常用软件与装机单' : 'Apps and setup packs')
     : (zh ? '也可以看看' : 'Explore other apps');
   const [slug, guideZh, guideEn] = pick.guide;
+  const shortTitle = {
+    'seven-zip': '7-Zip', 'git-for-windows': 'Git', 'python-minor': 'Python',
+    'screen-capture': zh ? '录屏截图' : 'Capture'
+  };
   // A new submission can reuse a removed ID. Never point back to this page
   // or recommend a preview containing the still-unlisted package.
   if (!preset || preset.ids.some(id => id.toLowerCase() === packageId.toLowerCase())) return null;
@@ -99,12 +103,27 @@ export function DiscoveryShelf({ placement, packageId = '', locale, onNavigate }
         <Layers size={17} aria-hidden className="shrink-0" />
       </SpaLink>
     </div>
-    <SpaLink to={{name:'guides', slug}} locale={locale} onNavigate={onNavigate}
+    {home ? <nav aria-label={zh ? '选包指南' : 'Package guides'}
+      className="mt-2 flex flex-wrap items-center gap-x-3 sm:gap-x-5 text-xs font-medium">
+      <span className="inline-flex items-center gap-1.5 text-[var(--muted)]">
+        <BookOpen size={15} aria-hidden />{zh ? '选包指南' : 'Guides'}
+      </span>
+      {picks.map(({key, guide}) => {
+        const [id, cn, en] = guide;
+        const label = zh ? cn : en;
+        return <SpaLink key={id} to={{name:'guides', slug:id}} title={label}
+          locale={locale} onNavigate={onNavigate} onBeforeNavigate={() => click('guide')}
+          className={`py-2 text-[var(--brand)] hover:underline underline-offset-4 ${key === topic ? 'font-semibold underline' : ''}`}>
+          <span className="lg:hidden">{shortTitle[id]}</span>
+          <span className="hidden lg:inline">{label}</span>
+        </SpaLink>;
+      })}
+    </nav> : <SpaLink to={{name:'guides', slug}} locale={locale} onNavigate={onNavigate}
       onBeforeNavigate={() => click('guide')}
       className="mt-3 inline-flex gap-1.5 items-center text-xs font-medium text-[var(--brand)] hover:underline">
       <BookOpen size={15} aria-hidden className="shrink-0" />
       <span>{zh ? `选包指南 · ${guideZh}` : `Guide · ${guideEn}`}</span>
       <ArrowRight size={13} aria-hidden className="shrink-0" />
-    </SpaLink>
+    </SpaLink>}
   </section>;
 }
