@@ -47,6 +47,7 @@ const CDN_MSIX_URL =
   process.env.WINGET_CDN_MSIX_URL || 'https://cdn.winget.microsoft.com/cache/source2.msix';
 
 const CATALOG_CHECK_INTERVAL_MS = 15 * 60 * 1000;
+const CATALOG_FORCE_REFRESH_COOLDOWN_MS = 15 * 1000;
 const PR_STALE_INTERVAL_MS = 5 * 60 * 1000;
 const SNAPSHOT_GRACE_MS = 900;
 
@@ -82,11 +83,13 @@ interface CatalogState {
 let catalogState: CatalogState | null = null;
 let catalogInitPromise: Promise<CatalogState> | null = null;
 let catalogRefreshPromise: Promise<void> | null = null;
+let lastForceOriginCheckAtMs = 0;
 
 let prSnapshotState: PrSnapshot | null = null;
 let prRefreshPromise: Promise<PrSnapshot> | null = null;
 
 export function resolveBundledDataDir(): string {
+  if (process.env.PULSE_DATA_DIR) return path.resolve(process.env.PULSE_DATA_DIR);
   if (process.env.VITEST && process.env.PULSE_FIXTURE === '1') return path.resolve('tmp/test-data');
   const candidates = [
     path.resolve(process.cwd(), 'data'),
@@ -140,12 +143,22 @@ function retireCatalogState(prev: CatalogState | null): void {
   timer.unref?.();
 }
 
-async function fetchLiveCatalogState(): Promise<CatalogState> {
+function buildCdnMsixUrl(bypassPopCache = false): string {
+  if (!bypassPopCache) return CDN_MSIX_URL;
+  const sep = CDN_MSIX_URL.includes('?') ? '&' : '?';
+  return `${CDN_MSIX_URL}${sep}nocache=${Math.floor(Date.now() / 60_000)}`;
+}
+
+async function fetchLiveCatalogState(bypassPopCache = false): Promise<CatalogState> {
   const startedAt = performance.now();
   try {
-    const res = await fetch(CDN_MSIX_URL, {
+    const res = await fetch(buildCdnMsixUrl(bypassPopCache), {
       signal: AbortSignal.timeout(20_000),
-      headers: { 'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)' }
+      headers: {
+        'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)',
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache'
+      }
     });
     if (!res.ok) throw new Error(`CDN source2.msix HTTP ${res.status}`);
     const etag = (res.headers.get('etag') ?? '').replace(/"/g, '');
@@ -171,13 +184,18 @@ async function fetchLiveCatalogState(): Promise<CatalogState> {
   }
 }
 
-function startCatalogRefresh(): Promise<void> {
+function startCatalogRefresh(bypassPopCache = false): Promise<void> {
   if (catalogRefreshPromise) return catalogRefreshPromise;
   const checkPromise = (async () => {
     try {
-      const head = await fetch(CDN_MSIX_URL, {
-        method: 'HEAD', signal: AbortSignal.timeout(5000),
-        headers: { 'User-Agent': 'WinGet-Pulse/2.0' }
+      const head = await fetch(buildCdnMsixUrl(bypassPopCache), {
+        method: 'HEAD',
+        signal: AbortSignal.timeout(5000),
+        headers: {
+          'User-Agent': 'WinGet-Pulse/2.0',
+          'Cache-Control': 'no-cache',
+          Pragma: 'no-cache'
+        }
       });
       if (!head.ok) throw new Error(`CDN HEAD ${head.status}`);
       const latestEtag = (head.headers.get('etag') ?? '').replace(/"/g, '');
@@ -190,7 +208,7 @@ function startCatalogRefresh(): Promise<void> {
         metric('pulse.catalog_sync', 1, { outcome: 'not_modified' });
         return;
       }
-      const fresh = await fetchLiveCatalogState();
+      const fresh = await fetchLiveCatalogState(bypassPopCache);
       const prev = catalogState;
       catalogState = fresh;
       syncSharedSitemapCache(fresh);
@@ -994,12 +1012,7 @@ export async function getRecentUpdates(): Promise<UpdatesResponse> {
 
 export async function getOverviewData(forceRefresh = false): Promise<OverviewResponse> {
   let cat = await ensureCatalogReady();
-  if (
-    cat.sourceVersion !== 'fixture' &&
-    (catalogRefreshPromise || (forceRefresh && !process.env.VITEST && Date.now() - cat.lastCheckedAtMs > 60_000))
-  ) {
-    const refresh = startCatalogRefresh();
-    const graceMs = forceRefresh ? 4500 : 850;
+  const awaitCatalogRefresh = async (refresh: Promise<void>, graceMs: number) => {
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, graceMs);
       refresh.then(
@@ -1014,6 +1027,24 @@ export async function getOverviewData(forceRefresh = false): Promise<OverviewRes
       );
     });
     if (catalogState) cat = catalogState;
+  };
+
+  if (cat.sourceVersion !== 'fixture') {
+    const canForceOrigin =
+      forceRefresh &&
+      !process.env.VITEST &&
+      Date.now() - lastForceOriginCheckAtMs > CATALOG_FORCE_REFRESH_COOLDOWN_MS;
+    if (canForceOrigin) {
+      if (catalogRefreshPromise) {
+        await awaitCatalogRefresh(catalogRefreshPromise, 4000);
+      }
+      if (!catalogRefreshPromise && Date.now() - lastForceOriginCheckAtMs > CATALOG_FORCE_REFRESH_COOLDOWN_MS) {
+        lastForceOriginCheckAtMs = Date.now();
+        await awaitCatalogRefresh(startCatalogRefresh(true), 8000);
+      }
+    } else if (catalogRefreshPromise) {
+      await awaitCatalogRefresh(catalogRefreshPromise, forceRefresh ? 8000 : 850);
+    }
   }
   const snap = await ensurePrSnapshot(cat, SNAPSHOT_GRACE_MS);
 

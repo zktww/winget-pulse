@@ -181,8 +181,8 @@ export function QueueRadarView({
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
       {/* Header + Quick PR Estimator Input */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div className="min-w-0">
           <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
             {locale === 'zh' ? '队列雷达' : 'Queue Radar'}
           </h1>
@@ -193,12 +193,12 @@ export function QueueRadarView({
           </p>
         </div>
 
-        <form onSubmit={handleJump} className="flex items-center gap-2">
+        <form onSubmit={handleJump} className="flex items-center gap-2 w-full md:w-auto shrink-0">
           <input
             value={prJump}
             onChange={(e) => setPrJump(e.target.value)}
             placeholder={locale === 'zh' ? '输入 #PR 号直接算号…' : 'Enter #PR number…'}
-            className="h-9 px-3.5 rounded-xl text-[13px] mono outline-none w-44 sm:w-48"
+            className="h-9 px-3.5 rounded-xl text-[13px] mono outline-none min-w-0 flex-1 md:flex-none md:w-48"
             style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}
           />
           <button

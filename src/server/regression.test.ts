@@ -2,6 +2,8 @@ import type { OverviewResponse, PackageDetailResponse } from '../shared/types';
 import { classifyPrLabels } from './classifier';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { github, pull } from '../../tests/github';
 import { generatePackScript, parseWingetImportText } from '../shared/packParser';
 import { packParams, readPackIds } from '../shared/packIds';
@@ -287,6 +289,65 @@ describe('catalog and pagination', () => {
     }
     expect(xml).toHaveLength(urls.length);
     expect(xml.sort()).toEqual([...urls].sort());
+  });
+
+  it('bypasses stale CDN POP cache on forceRefresh within a 60s retry window while enforcing a 15s cooldown', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-21T21:52:00Z'));
+    const { resolveBundledDataDir: getBaseDir } = await import('./store');
+    const baseDir = getBaseDir();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-cat-pop-'));
+    try {
+      fs.copyFileSync(path.join(baseDir, 'catalog.sqlite'), path.join(tmpDir, 'catalog.sqlite'));
+      fs.writeFileSync(
+        path.join(tmpDir, 'catalog-meta.json'),
+        JSON.stringify({
+          etag: 'etag-weekend',
+          lastModified: 'Sat, 20 Dec 2026 02:20:00 GMT',
+          sourceVersion: '2026.1220.247.24',
+          totalPackages: 4
+        })
+      );
+      vi.resetModules();
+      vi.stubEnv('PULSE_DATA_DIR', tmpDir);
+      vi.stubEnv('VITEST', '');
+      const cdnRequests: Array<{ url: string; cacheControl: string | null }> = [];
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+        if (!input.startsWith('https://cdn.winget.microsoft.com/')) return github(input);
+        const headers = new Headers(init?.headers);
+        cdnRequests.push({ url: input, cacheControl: headers.get('cache-control') });
+        const hasBypass = new URL(input).searchParams.has('nocache');
+        return new Response(null, {
+          headers: {
+            etag: 'etag-weekend',
+            'last-modified': hasBypass
+              ? 'Mon, 21 Dec 2026 21:50:00 GMT'
+              : 'Sat, 20 Dec 2026 02:20:00 GMT'
+          }
+        });
+      });
+
+      const { getOverviewData } = await import('./store');
+      const initial = await getOverviewData(false);
+      expect(initial.cdnMeta.lastModified).toBe('Sat, 20 Dec 2026 02:20:00 GMT');
+      expect(cdnRequests.some((r) => r.url.includes('nocache='))).toBe(false);
+      expect(cdnRequests[0]?.cacheControl).toBe('no-cache');
+
+      // 20s later (<60s retry race, >15s cooldown): forceRefresh must bypass POP cache via ?nocache=
+      vi.setSystemTime(Date.now() + 20_000);
+      const forced = await getOverviewData(true);
+      expect(forced.cdnMeta.lastModified).toBe('Mon, 21 Dec 2026 21:50:00 GMT');
+      const bypassCalls = cdnRequests.filter((r) => r.url.includes('nocache='));
+      expect(bypassCalls).toHaveLength(1);
+      expect(bypassCalls[0]?.cacheControl).toBe('no-cache');
+
+      // 5s later (<15s cooldown): repeated forceRefresh must not hit origin again
+      vi.setSystemTime(Date.now() + 5_000);
+      await getOverviewData(true);
+      expect(cdnRequests.filter((r) => r.url.includes('nocache='))).toHaveLength(1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -135,7 +135,7 @@ try {
   await discoveryChecks(page);
   await etaChecks(page);
 
-  for (const [width,lang,theme] of [[360,'zh','light'],[390,'en','dark'],[768,'zh','dark'],[1440,'en','light']]) {
+  for (const [width,lang,theme] of [[360,'zh','light'],[390,'en','dark'],[660,'zh','dark'],[768,'zh','dark'],[1440,'en','light']]) {
     await page.setViewportSize({width,height:850});
     await page.evaluate(v => localStorage.setItem('wp-theme', v), theme);
     for (const route of ['/','/?view=following','/pack?ids=Git.Git','/packages','/queue','/guides','/guides/git-for-windows','/updates','/pr/482214','/p/Git.Git','/@tester']) {
@@ -147,7 +147,7 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log('Passed pack, migration, search, release, follow, guides, feeds, sharing, ETA trends and 44 responsive page checks');
+  console.log('Passed pack, migration, search, release, follow, guides, feeds, sharing, ETA trends and 55 responsive page checks');
 } finally {
   await browser.close();
 }

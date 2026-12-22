@@ -169,8 +169,8 @@ export function PackagesCatalogView({
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-5 py-8 sm:py-10">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div className="min-w-0">
           <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
             {catalogHeading(category, locale)}
           </h1>
@@ -186,7 +186,7 @@ export function PackagesCatalogView({
         </div>
 
         <div
-          className="relative w-full sm:w-80 flex items-center rounded-xl"
+          className="relative w-full md:w-80 shrink-0 flex items-center rounded-xl"
           style={{ background: 'var(--s1)', border: '1px solid var(--line)' }}
         >
           <input
