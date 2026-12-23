@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { etaCoverage } from '../shared/newPackageEta.js';
 import { getEtaArchive } from './queue/eta-archive.js';
+import { githubFetch, githubTimeout } from './github/client.js';
 import { cacheGet, cacheSet } from './cache.js';
 import { runProductionChecks, type ProductionCheckSummary } from './production-checks.js';
 import { claimRun, readHistory, saveReceipt } from './monitor-store.js';
@@ -45,9 +46,9 @@ async function readSchedule() {
   let lastSuccess: string | null = null;
   try {
     // Public metadata only. Do not forward the caller's headers or cron secret.
-    const response = await fetch(scheduleUrl, {
+    const response = await githubFetch(scheduleUrl, {
       headers: { 'User-Agent': 'WinGet-Pulse-Health/1.0' },
-      signal: AbortSignal.timeout(5000), redirect: 'error'
+      signal: AbortSignal.timeout(githubTimeout(5000)), redirect: 'error'
     });
     if (response.ok) {
       const payload = await response.json() as { workflow_runs?: ProductionRun[] };

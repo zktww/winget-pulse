@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { unzipSync } from 'fflate';
-import { githubTimeout } from '../github/client.js';
+import { githubFetch, githubTimeout } from '../github/client.js';
 import { ARCHIVE_MAX_AGE_MS, parseEtaArchive, type EtaArchive } from '../../shared/newPackageEta.js';
 
 const REPO = 'zktww/winget-pulse';
@@ -85,7 +85,7 @@ async function download(token: string): Promise<VerifiedArchive | null> {
     'User-Agent': 'WinGet-Pulse (+https://winget.zktww.cn)', 'X-GitHub-Api-Version': '2022-11-28'
   };
   async function metadata<T>(path: string): Promise<T> {
-    const response = await fetch(API + path, { headers, signal, redirect: 'error' });
+    const response = await githubFetch(API + path, { headers, signal, redirect: 'error' });
     return JSON.parse((await readBytes(response, 512 * 1024)).toString('utf8'));
   }
 
@@ -111,7 +111,7 @@ async function download(token: string): Promise<VerifiedArchive | null> {
   if (origin && (origin.id !== run.id || origin.head_branch !== 'main' || origin.head_sha !== run.head_sha)) return null;
 
   // Only GitHub API requests carry credentials. Fetch the short-lived storage URL separately.
-  const redirect = await fetch(`${API}/artifacts/${archive.id}/zip`, { headers, signal, redirect: 'manual' });
+  const redirect = await githubFetch(`${API}/artifacts/${archive.id}/zip`, { headers, signal, redirect: 'manual' });
   await redirect.body?.cancel();
   if (redirect.status !== 302) return null;
   const url = storageUrl(redirect.headers.get('Location') ?? '');

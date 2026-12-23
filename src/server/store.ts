@@ -17,7 +17,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { cacheGet, cacheSet } from './cache.js';
-import { buildGitHubHeaders, fetchJsonSafe, fetchSearchCountRest, githubTimeout, UpstreamUnavailable } from './github/client.js';
+import { buildGitHubHeaders, fetchJsonSafe, fetchSearchCountRest, githubFetch, githubTimeout, UpstreamUnavailable } from './github/client.js';
 import { metric, waitUntil } from '@vercel/functions';
 import { searchCatalogRows, type DbPackageRow } from './catalog/search.js';
 import { readCatalogRows } from './catalog/pages.js';
@@ -430,12 +430,13 @@ async function readRemoteOpenPrs(
   if (cached) return cached;
 
   const fullQ = `repo:${WINGET_REPO} is:pr is:open ${searchClause}`;
-  const res = await fetch(
+  const res = await githubFetch(
     `https://api.github.com/search/issues?q=${encodeURIComponent(fullQ)}&per_page=${Math.min(20, limit)}`,
     {
       headers: buildGitHubHeaders(),
       signal: AbortSignal.timeout(githubTimeout(2200))
-    }
+    },
+    { slimPulls: true }
   ).catch(() => null);
   if (!res?.ok) throw new UpstreamUnavailable();
 
@@ -580,10 +581,14 @@ export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem
   }
 
   const [prRes, snap, backupPr] = await Promise.all([
-    fetch(`https://api.github.com/repos/${WINGET_REPO}/pulls/${prNumber}`, {
-      headers: buildGitHubHeaders(),
-      signal: AbortSignal.timeout(1800)
-    }).catch(() => null),
+    githubFetch(
+      `https://api.github.com/repos/${WINGET_REPO}/pulls/${prNumber}`,
+      {
+        headers: buildGitHubHeaders(),
+        signal: AbortSignal.timeout(1800)
+      },
+      { slimPulls: true }
+    ).catch(() => null),
     peekPrSnapshotNonBlocking(),
     cacheGet<InflightPrItem>(backupKey)
   ]);
@@ -781,7 +786,8 @@ export async function getPackageBadgeTarget(
         {
           headers: buildGitHubHeaders(),
           signal: AbortSignal.timeout(searchTimeout)
-        }
+        },
+        { slimPulls: true }
       );
       if (!Array.isArray(searchRes?.items) || searchRes.incomplete_results) {
         if (backupBadgePr?.pr) return { pkg: fastPkg, inflightPr: { ...backupBadgePr.pr, stale: true } };
@@ -1534,7 +1540,8 @@ export async function getPackageDetail(
       {
         headers: buildGitHubHeaders(),
         signal: AbortSignal.timeout(1500)
-      }
+      },
+      { slimPulls: true }
     );
     if (!histJson) return [];
     const lookupPub = () => ({ name: pkgRow.name, latest_version: pkgRow.latest_version });
@@ -1671,7 +1678,7 @@ export async function getPackageVersions(
         }
       }
     `;
-    const res = await fetch('https://api.github.com/graphql', {
+    const res = await githubFetch('https://api.github.com/graphql', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -1909,7 +1916,8 @@ export async function getAuthorProfile(rawHandle: string): Promise<AuthorProfile
             `https://api.github.com/search/issues?q=${encodeURIComponent(
               `repo:${WINGET_REPO} is:pr is:merged author:${handle}`
             )}&sort=updated&order=desc&per_page=15`,
-            { headers: buildGitHubHeaders() }
+            { headers: buildGitHubHeaders() },
+            { slimPulls: true }
           );
           const pkgLookupStmt = cat.db.prepare(
             `SELECT name, latest_version FROM packages WHERE id = ? COLLATE NOCASE`
@@ -1990,7 +1998,8 @@ export async function queryQueuePage(opts: {
 
     const rawPulls = await fetchJsonSafe<GitHubRestPr[]>(
       `https://api.github.com/repos/${WINGET_REPO}/pulls?state=open&sort=created&direction=${direction}&per_page=${perPage}&page=${page}`,
-      { headers: buildGitHubHeaders() }
+      { headers: buildGitHubHeaders() },
+      { slimPulls: true }
     );
 
     if (rawPulls && (rawPulls.length > 0 || total === 0)) {
@@ -2097,7 +2106,8 @@ export async function queryQueuePage(opts: {
 
   const searchJson = await fetchJsonSafe<GitHubSearchResponse>(
     `https://api.github.com/search/issues?q=${encodeURIComponent(fullSearchQuery)}&sort=created&order=${order}&per_page=${perPage}&page=${safePage}`,
-    { headers: buildGitHubHeaders() }
+    { headers: buildGitHubHeaders() },
+    { slimPulls: true }
   );
 
   if (searchJson && Array.isArray(searchJson.items)) {

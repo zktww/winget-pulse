@@ -12,6 +12,72 @@ export function githubTimeout(defaultMs: number): number {
   return Number.isFinite(scale) && scale > 1 ? Math.round(defaultMs * Math.min(scale, 5)) : defaultMs;
 }
 
+export interface GitHubProxyConfig {
+  origin: string;
+  key: string;
+}
+
+export interface GitHubRequestOptions {
+  slimPulls?: boolean;
+}
+
+export function getGitHubProxy(): GitHubProxyConfig | null {
+  const rawUrl = process.env.PULSE_GITHUB_PROXY_URL?.trim();
+  const key = process.env.PULSE_GITHUB_PROXY_KEY?.trim();
+  if (!rawUrl || !key) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.hostname === 'api.github.com' ||
+      parsed.hostname === 'raw.githubusercontent.com'
+    ) {
+      return null;
+    }
+    return { origin: parsed.origin, key };
+  } catch {
+    return null;
+  }
+}
+
+export function resolveGitHubRequest(
+  url: string,
+  init?: RequestInit,
+  opts?: GitHubRequestOptions
+): [string, RequestInit | undefined] {
+  const proxy = getGitHubProxy();
+  if (!proxy) return [url, init];
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return [url, init];
+  }
+  if (parsed.origin !== 'https://api.github.com') {
+    return [url, init];
+  }
+  const headers = new Headers(init?.headers);
+  headers.set('X-Pulse-Proxy-Key', proxy.key);
+  if (opts?.slimPulls) {
+    headers.set('X-Pulse-Slim-Pulls', '1');
+  }
+  return [`${proxy.origin}${parsed.pathname}${parsed.search}`, { ...init, headers }];
+}
+
+export function githubFetch(
+  url: string,
+  init?: RequestInit,
+  opts?: GitHubRequestOptions
+): Promise<Response> {
+  const [targetUrl, targetInit] = resolveGitHubRequest(url, init, opts);
+  return fetch(targetUrl, targetInit);
+}
+
 export function buildGitHubHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
@@ -25,14 +91,18 @@ export function buildGitHubHeaders(): Record<string, string> {
   return headers;
 }
 
-export async function fetchJsonSafe<T>(url: string, init?: RequestInit): Promise<T | null> {
+export async function fetchJsonSafe<T>(
+  url: string,
+  init?: RequestInit,
+  opts?: GitHubRequestOptions
+): Promise<T | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (init?.signal?.aborted) return null;
     try {
       const effectiveInit: RequestInit = init?.signal
         ? init
         : { ...init, signal: AbortSignal.timeout(githubTimeout(3500)) };
-      const res = await fetch(url, effectiveInit);
+      const res = await githubFetch(url, effectiveInit, opts);
       if (!res.ok) {
         metric('pulse.github.failure', 1, { status: String(res.status) });
         return null;
@@ -52,7 +122,8 @@ export async function fetchSearchCountRest(q: string, timeoutMs?: number): Promi
   }
   const json = await fetchJsonSafe<{total_count?: number; incomplete_results?: boolean}>(
     `https://api.github.com/search/issues?q=${encodeURIComponent(q)}&per_page=1`,
-    init
+    init,
+    { slimPulls: true }
   );
   return !json?.incomplete_results && typeof json?.total_count === 'number' ? json.total_count : null;
 }

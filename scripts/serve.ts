@@ -216,6 +216,10 @@ const server = createServer((req, res) => {
 server.keepAliveTimeout = 65_000;
 server.listen(port, host, () => {
   console.log(`[winget-pulse] listening on http://${host}:${port} (origin ${publicOrigin})`);
+  // Warm SQLite catalog, GitHub PR snapshot and upstream TLS socket pool on boot.
+  void Promise.resolve(app.fetch(new Request(publicOrigin + '/api/v2/overview')))
+    .then((r) => r.body?.cancel())
+    .catch(() => {});
 });
 
 // Replaces Vercel Schedules: GET /api/health/jobs every 15 minutes with the cron credentials.

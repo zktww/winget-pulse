@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { metric } from '@vercel/functions';
 import type { DailyThroughputPoint, EtaConfidence, InflightPrItem, RecentMergedPrItem } from '../../shared/types';
 import { publicationOf } from '../../shared/publication.js';
-import { buildGitHubHeaders, fetchJsonSafe, fetchSearchCountRest, githubTimeout, UpstreamUnavailable } from '../github/client.js';
+import { buildGitHubHeaders, fetchJsonSafe, fetchSearchCountRest, githubFetch, githubTimeout, UpstreamUnavailable } from '../github/client.js';
 import { classifyPrLabels, computeEtaRange as modelEtaRange, computePercentile, isValidWinGetPackageId, parsePrTitleAndPaths } from '../classifier.js';
 
 export const WINGET_REPO = process.env.WINGET_REPO || 'microsoft/winget-pkgs';
@@ -152,7 +152,7 @@ async function fetchGlobalTelemetry(): Promise<{
       }
     `;
 
-    const res = await fetch('https://api.github.com/graphql', {
+    const res = await githubFetch('https://api.github.com/graphql', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -350,29 +350,34 @@ export async function fetchLivePrSnapshot(cat: { readonly db: DatabaseSync }, ha
       fetchGlobalTelemetry(),
       fetchJsonSafe<GitHubRestPr[]>(
         `https://api.github.com/repos/${WINGET_REPO}/pulls?state=open&sort=created&direction=desc&per_page=100&page=1`,
-        { headers }
+        { headers },
+        { slimPulls: true }
       ),
       fetchJsonSafe<GitHubRestPr[]>(
         `https://api.github.com/repos/${WINGET_REPO}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1`,
-        { headers }
+        { headers },
+        { slimPulls: true }
       ),
       fetchJsonSafe<GitHubSearchResponse>(
         `https://api.github.com/search/issues?q=${encodeURIComponent(
           `repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} -label:New-Package`
         )}&sort=created&order=asc&per_page=30`,
-        { headers }
+        { headers },
+        { slimPulls: true }
       ),
       fetchJsonSafe<GitHubSearchResponse>(
         `https://api.github.com/search/issues?q=${encodeURIComponent(
           `repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} label:New-Package`
         )}&sort=created&order=asc&per_page=40`,
-        { headers }
+        { headers },
+        { slimPulls: true }
       ),
       fetchJsonSafe<GitHubSearchResponse>(
         `https://api.github.com/search/issues?q=${encodeURIComponent(
           `repo:${WINGET_REPO} is:pr is:merged label:New-Package merged:>=${since7dIso}`
         )}&sort=updated&order=desc&per_page=100`,
-        { headers }
+        { headers },
+        { slimPulls: true }
       )
     ]);
 

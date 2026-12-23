@@ -1,5 +1,6 @@
 import { getCache, metric } from '@vercel/functions';
 import { parse as parseYaml } from 'yaml';
+import { getGitHubProxy, githubTimeout } from './github/client.js';
 import type {
   ManifestInstallerItem,
   ManifestMetadata,
@@ -108,11 +109,26 @@ export async function fetchManifestFileWithMirrors(
     .join('/');
   const relPath = `manifests/${firstLetter}/${segments}/${encodeURIComponent(version)}/${encodeURIComponent(fileName)}`;
 
-  for (const mirror of MANIFEST_MIRRORS) {
+  const proxy = getGitHubProxy();
+  const mirrors: Array<{ base: string; timeoutMs: number; headers?: Record<string, string> }> = proxy
+    ? [
+        {
+          base: `${proxy.origin}/_raw`,
+          timeoutMs: githubTimeout(2000),
+          headers: { 'X-Pulse-Proxy-Key': proxy.key }
+        },
+        ...MANIFEST_MIRRORS
+      ]
+    : MANIFEST_MIRRORS;
+
+  for (const mirror of mirrors) {
     const url = `${mirror.base}/${repo}/master/${relPath}`;
     try {
       const res = await fetch(url, {
-        headers: { 'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)' },
+        headers: {
+          'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)',
+          ...mirror.headers
+        },
         signal: AbortSignal.timeout(mirror.timeoutMs)
       });
       if (res.status === 200) {

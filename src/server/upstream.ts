@@ -3,6 +3,7 @@ import {
   compareUpstream, upstreamSource, upstreamVersion, type UpstreamResponse, type UpstreamRelease
 } from '../shared/upstream.js';
 import { cacheGet, cacheSet } from './cache.js';
+import { githubFetch, githubTimeout } from './github/client.js';
 import { trackBadgeImpression } from './badge-telemetry.js';
 import { getCatalogBatch } from './store.js';
 import { renderFlatBadgeSvg } from './svg-cards.js';
@@ -15,10 +16,10 @@ const pending = new Map<string, Promise<UpstreamResponse | null>>();
 async function latestRelease(source: Source): Promise<UpstreamRelease | null> {
   try {
     // Public, allowlisted repositories only. Never forward credentials or follow redirects.
-    const response = await fetch(`https://api.github.com/repos/${source.repo}/releases/latest`, {
+    const response = await githubFetch(`https://api.github.com/repos/${source.repo}/releases/latest`, {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'WinGet-Pulse (+https://winget.zktww.cn)' },
       redirect: 'error',
-      signal: AbortSignal.timeout(2000)
+      signal: AbortSignal.timeout(githubTimeout(2000))
     });
     if (!response.ok) return null;
     const data = await response.json() as Record<string, unknown>;
