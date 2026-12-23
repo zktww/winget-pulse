@@ -4,6 +4,14 @@ export class UpstreamUnavailable extends Error {
   constructor() { super('GitHub data temporarily unavailable'); }
 }
 
+// Hosts with a slower route to api.github.com (e.g. outside Vercel) can widen
+// background GitHub timeouts with PULSE_GITHUB_TIMEOUT_SCALE (1-5). Unset keeps
+// the Vercel defaults. Never apply this to the badge path's Camo-bound budget.
+export function githubTimeout(defaultMs: number): number {
+  const scale = Number(process.env.PULSE_GITHUB_TIMEOUT_SCALE);
+  return Number.isFinite(scale) && scale > 1 ? Math.round(defaultMs * Math.min(scale, 5)) : defaultMs;
+}
+
 export function buildGitHubHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
@@ -23,7 +31,7 @@ export async function fetchJsonSafe<T>(url: string, init?: RequestInit): Promise
     try {
       const effectiveInit: RequestInit = init?.signal
         ? init
-        : { ...init, signal: AbortSignal.timeout(3500) };
+        : { ...init, signal: AbortSignal.timeout(githubTimeout(3500)) };
       const res = await fetch(url, effectiveInit);
       if (!res.ok) {
         metric('pulse.github.failure', 1, { status: String(res.status) });

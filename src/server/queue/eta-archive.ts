@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { unzipSync } from 'fflate';
+import { githubTimeout } from '../github/client.js';
 import { ARCHIVE_MAX_AGE_MS, parseEtaArchive, type EtaArchive } from '../../shared/newPackageEta.js';
 
 const REPO = 'zktww/winget-pulse';
@@ -78,7 +79,7 @@ function storageUrl(location: string) {
 }
 
 async function download(token: string): Promise<VerifiedArchive | null> {
-  const signal = AbortSignal.timeout(5_000);
+  const signal = AbortSignal.timeout(githubTimeout(5_000));
   const headers = {
     Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
     'User-Agent': 'WinGet-Pulse (+https://winget.zktww.cn)', 'X-GitHub-Api-Version': '2022-11-28'

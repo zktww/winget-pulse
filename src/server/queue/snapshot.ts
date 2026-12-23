@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { metric } from '@vercel/functions';
 import type { DailyThroughputPoint, EtaConfidence, InflightPrItem, RecentMergedPrItem } from '../../shared/types';
 import { publicationOf } from '../../shared/publication.js';
-import { buildGitHubHeaders, fetchJsonSafe, fetchSearchCountRest, UpstreamUnavailable } from '../github/client.js';
+import { buildGitHubHeaders, fetchJsonSafe, fetchSearchCountRest, githubTimeout, UpstreamUnavailable } from '../github/client.js';
 import { classifyPrLabels, computeEtaRange as modelEtaRange, computePercentile, isValidWinGetPackageId, parsePrTitleAndPaths } from '../classifier.js';
 
 export const WINGET_REPO = process.env.WINGET_REPO || 'microsoft/winget-pkgs';
@@ -160,7 +160,7 @@ async function fetchGlobalTelemetry(): Promise<{
         'User-Agent': 'WinGet-Pulse/2.0'
       },
       body: JSON.stringify({ query: gql }),
-      signal: AbortSignal.timeout(4800)
+      signal: AbortSignal.timeout(githubTimeout(4800))
     }).catch(() => null);
 
     if (res?.ok) {

@@ -17,7 +17,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { cacheGet, cacheSet } from './cache.js';
-import { buildGitHubHeaders, fetchJsonSafe, fetchSearchCountRest, UpstreamUnavailable } from './github/client.js';
+import { buildGitHubHeaders, fetchJsonSafe, fetchSearchCountRest, githubTimeout, UpstreamUnavailable } from './github/client.js';
 import { metric, waitUntil } from '@vercel/functions';
 import { searchCatalogRows, type DbPackageRow } from './catalog/search.js';
 import { readCatalogRows } from './catalog/pages.js';
@@ -434,7 +434,7 @@ async function readRemoteOpenPrs(
     `https://api.github.com/search/issues?q=${encodeURIComponent(fullQ)}&per_page=${Math.min(20, limit)}`,
     {
       headers: buildGitHubHeaders(),
-      signal: AbortSignal.timeout(2200)
+      signal: AbortSignal.timeout(githubTimeout(2200))
     }
   ).catch(() => null);
   if (!res?.ok) throw new UpstreamUnavailable();
@@ -1682,7 +1682,7 @@ export async function getPackageVersions(
         query: gqlQuery,
         variables: { owner: repoOwner, name: repoName, expr: `master:${folderPath}` }
       }),
-      signal: AbortSignal.timeout(3000)
+      signal: AbortSignal.timeout(githubTimeout(3000))
     }).catch(() => null);
 
     if (res?.ok) {
@@ -1720,7 +1720,7 @@ export async function getPackageVersions(
       `https://api.github.com/repos/${WINGET_REPO}/contents/${encodedFolder}`,
       {
         headers: buildGitHubHeaders(),
-        signal: AbortSignal.timeout(3000)
+        signal: AbortSignal.timeout(githubTimeout(3000))
       }
     );
     if (Array.isArray(contents)) {
