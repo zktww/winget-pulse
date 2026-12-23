@@ -214,12 +214,16 @@ const server = createServer((req, res) => {
   });
 });
 server.keepAliveTimeout = 65_000;
-server.listen(port, host, () => {
-  console.log(`[winget-pulse] listening on http://${host}:${port} (origin ${publicOrigin})`);
-  // Warm SQLite catalog, GitHub PR snapshot and upstream TLS socket pool on boot.
+const warmOverview = () => {
   void Promise.resolve(app.fetch(new Request(publicOrigin + '/api/v2/overview')))
     .then((r) => r.body?.cancel())
     .catch(() => {});
+};
+server.listen(port, host, () => {
+  console.log(`[winget-pulse] listening on http://${host}:${port} (origin ${publicOrigin})`);
+  // Keep SQLite catalog, 5-minute PR snapshot and upstream TLS socket pool warm.
+  warmOverview();
+  setInterval(warmOverview, 4 * 60_000).unref();
 });
 
 // Replaces Vercel Schedules: GET /api/health/jobs every 15 minutes with the cron credentials.

@@ -62,6 +62,11 @@ export function resolveGitHubRequest(
     return [url, init];
   }
   const headers = new Headers(init?.headers);
+  // Anonymous GitHub REST probes (which intentionally omit GITHUB_TOKEN) must
+  // egress from the host's dedicated IP rather than shared edge Worker IPs.
+  if (!headers.has('authorization')) {
+    return [url, init];
+  }
   headers.set('X-Pulse-Proxy-Key', proxy.key);
   if (opts?.slimPulls) {
     headers.set('X-Pulse-Slim-Pulls', '1');

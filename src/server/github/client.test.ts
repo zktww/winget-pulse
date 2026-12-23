@@ -60,10 +60,19 @@ describe('GitHub proxy configuration and header isolation', () => {
     // Non-GitHub storage URLs must never be rewritten or receive X-Pulse-Proxy-Key
     const [storageUrl, storageInit] = resolveGitHubRequest(
       'https://sample.blob.core.windows.net/artifact.zip?sig=1',
-      { redirect: 'error' }
+      { headers: { Authorization: 'Bearer should-not-exist' }, redirect: 'error' }
     );
     expect(storageUrl).toBe('https://sample.blob.core.windows.net/artifact.zip?sig=1');
     expect(new Headers(storageInit?.headers).has('X-Pulse-Proxy-Key')).toBe(false);
+
+    // Anonymous GitHub probes must bypass shared edge egress IPs and never attach X-Pulse-Proxy-Key
+    const anonInit: RequestInit = { headers: { Accept: 'application/vnd.github+json' } };
+    const [anonUrl, anonTargetInit] = resolveGitHubRequest(
+      'https://api.github.com/repos/git-for-windows/git/releases/latest',
+      anonInit
+    );
+    expect(anonUrl).toBe('https://api.github.com/repos/git-for-windows/git/releases/latest');
+    expect(anonTargetInit).toBe(anonInit);
   });
 
   it('uses /_raw on the configured proxy first for YAML manifests without leaking proxy headers to fallback mirrors', async () => {
