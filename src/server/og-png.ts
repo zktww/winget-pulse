@@ -12,6 +12,20 @@ let wasmInitPromise: Promise<void> | null = null;
 let baseFontsCache: Font[] | null = null;
 const cjkSubsetCache = new Map<string, ArrayBuffer>();
 
+function renderSvgToPng(svg: string): Uint8Array {
+  const resvg = new Resvg(svg, { fitTo: { mode: 'width', value: 1200 } });
+  try {
+    const rendered = resvg.render();
+    try {
+      return rendered.asPng();
+    } finally {
+      rendered.free();
+    }
+  } finally {
+    resvg.free();
+  }
+}
+
 function readAssetBuffer(dataName: string, nodeModulesRel: string): Buffer {
   const dataCandidate = path.join(resolveBundledDataDir(), dataName);
   if (fs.existsSync(dataCandidate)) {
@@ -80,7 +94,10 @@ async function resolveFontsForText(text: string): Promise<Font[]> {
         const fontRes = await fetch(fontUrlMatch[1], { signal: deadline });
         if (fontRes.ok) {
           const buf = await fontRes.arrayBuffer();
-          if (cjkSubsetCache.size > 64) cjkSubsetCache.clear();
+          if (cjkSubsetCache.size >= 32) {
+            const oldest = cjkSubsetCache.keys().next().value;
+            if (oldest) cjkSubsetCache.delete(oldest);
+          }
           cjkSubsetCache.set(nonAscii, buf);
           return [...base, { name: 'Inter', data: buf, weight: 700, style: 'normal' }];
         }
@@ -362,7 +379,7 @@ export async function renderPrOgPng(
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const svg = await satori(tree as any, { width: 1200, height: 630, fonts });
-  return new Resvg(svg, { fitTo: { mode: 'width', value: 1200 } }).render().asPng();
+  return renderSvgToPng(svg);
 }
 
 export async function renderPackOgPng(opts: {
@@ -494,7 +511,7 @@ export async function renderPackOgPng(opts: {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const svg = await satori(tree as any, { width: 1200, height: 630, fonts });
-  return new Resvg(svg, { fitTo: { mode: 'width', value: 1200 } }).render().asPng();
+  return renderSvgToPng(svg);
 }
 
 export async function renderPackageOgPng(
@@ -594,5 +611,5 @@ export async function renderPackageOgPng(
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const svg = await satori(tree as any, { width: 1200, height: 630, fonts });
-  return new Resvg(svg, { fitTo: { mode: 'width', value: 1200 } }).render().asPng();
+  return renderSvgToPng(svg);
 }

@@ -130,6 +130,8 @@ function createCatalogState(init: {
 
 function retireCatalogState(prev: CatalogState | null): void {
   if (!prev) return;
+  // All SQLite reads are synchronous DatabaseSync calls, so a short grace window
+  // safely clears any current tick while reclaiming ~65 MiB native memory promptly.
   const timer = setTimeout(() => {
     if (catalogState === prev) return;
     try {
@@ -139,7 +141,7 @@ function retireCatalogState(prev: CatalogState | null): void {
     } catch {
       // Ignore close error
     }
-  }, 60_000);
+  }, 5_000);
   timer.unref?.();
 }
 
@@ -211,6 +213,10 @@ function startCatalogRefresh(bypassPopCache = false): Promise<void> {
       const fresh = await fetchLiveCatalogState(bypassPopCache);
       const prev = catalogState;
       catalogState = fresh;
+      const freshMs = Date.parse(fresh.lastModified) || 0;
+      if (sharedSitemapMemo && sharedSitemapMemo.lastModifiedMs <= freshMs) {
+        sharedSitemapMemo = null;
+      }
       syncSharedSitemapCache(fresh);
       retireCatalogState(prev);
     } catch (err) {
