@@ -178,7 +178,7 @@ export default {
           const iconRes = await fetch(srcUrl, {
             method: request.method,
             headers: { 'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)' },
-            redirect: 'error',
+            redirect: 'follow',
             cf: iconCf
           });
           const ct = iconRes.headers.get('content-type') ?? '';
@@ -210,7 +210,7 @@ export default {
           {
             method: request.method,
             headers: { 'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)' },
-            redirect: 'error',
+            redirect: 'follow',
             cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 604800, '404': 21600 } }
           }
         );
