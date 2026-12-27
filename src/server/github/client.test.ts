@@ -75,7 +75,7 @@ describe('GitHub proxy configuration and header isolation', () => {
     expect(anonTargetInit).toBe(anonInit);
   });
 
-  it('uses /_raw on the configured proxy first for YAML manifests without leaking proxy headers to fallback mirrors', async () => {
+  it('tries direct jsDelivr first when proxy is configured, then /_raw on the proxy without leaking proxy headers to public mirrors', async () => {
     vi.stubEnv('PULSE_GITHUB_PROXY_URL', 'https://pulse-gh.zktww.cn');
     vi.stubEnv('PULSE_GITHUB_PROXY_KEY', 'fixture-proxy-secret');
     const calls: Array<{ url: string; key: string | null }> = [];
@@ -83,6 +83,9 @@ describe('GitHub proxy configuration and header isolation', () => {
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
         calls.push({ url, key: new Headers(init?.headers).get('X-Pulse-Proxy-Key') });
+        if (url.startsWith('https://cdn.jsdelivr.net/')) {
+          return new Response(null, { status: 404 });
+        }
         if (url.startsWith('https://pulse-gh.zktww.cn/')) {
           return new Response(null, { status: 502 });
         }
@@ -93,10 +96,14 @@ describe('GitHub proxy configuration and header isolation', () => {
     const yaml = await fetchManifestFileWithMirrors('microsoft/winget-pkgs', 'Git.Git', '2.49.0', 'Git.Git.yaml');
     expect(yaml).toContain('PackageIdentifier: Git.Git');
     expect(calls[0]).toEqual({
+      url: 'https://cdn.jsdelivr.net/gh/microsoft/winget-pkgs@master/manifests/g/Git/Git/2.49.0/Git.Git.yaml',
+      key: null
+    });
+    expect(calls[1]).toEqual({
       url: 'https://pulse-gh.zktww.cn/_raw/microsoft/winget-pkgs/master/manifests/g/Git/Git/2.49.0/Git.Git.yaml',
       key: 'fixture-proxy-secret'
     });
-    expect(calls[1]?.url).toContain('https://raw.githubusercontent.com/');
-    expect(calls[1]?.key).toBeNull();
+    expect(calls[2]?.url).toContain('https://raw.githubusercontent.com/');
+    expect(calls[2]?.key).toBeNull();
   });
 });

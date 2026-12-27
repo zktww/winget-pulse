@@ -1,4 +1,5 @@
 import { getCache, metric } from '@vercel/functions';
+import { getGitHubProxy, githubTimeout } from './github/client.js';
 import { fetchManifestFileWithMirrors } from './manifest-fetcher.js';
 import { getPackageSummaryFast } from './store.js';
 
@@ -223,13 +224,20 @@ function apexDomainIfSubdomain(hostname: string): string | null {
   return null;
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 3500): Promise<Response | null> {
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs = 3500,
+  extraHeaders?: Record<string, string>
+): Promise<Response | null> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     return await fetch(url, {
       signal: ctrl.signal,
-      headers: { 'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)' }
+      headers: {
+        'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)',
+        ...extraHeaders
+      }
     });
   } catch {
     return null;
@@ -336,6 +344,25 @@ async function resolveCandidateUrls(packageId: string): Promise<string[]> {
 }
 
 async function tryFetchDomainFavicon(domain: string): Promise<ResolvedIconBinary | null> {
+  const proxy = getGitHubProxy();
+  if (proxy) {
+    const pRes = await fetchWithTimeout(
+      `${proxy.origin}/_icon/domain?d=${encodeURIComponent(domain)}`,
+      githubTimeout(2500),
+      { 'X-Pulse-Proxy-Key': proxy.key }
+    );
+    if (pRes && pRes.status === 200) {
+      const ct = pRes.headers.get('content-type') || 'image/png';
+      if (ct.startsWith('image/')) {
+        const bytes = new Uint8Array(await pRes.arrayBuffer());
+        if (bytes.byteLength >= 150 && bytes.byteLength <= 512_000) {
+          return { bytes, contentType: ct };
+        }
+      }
+    }
+    return null;
+  }
+
   // Primary: Google S2 high-res 128px favicon API (returns 404 when domain has no real icon)
   const gRes = await fetchWithTimeout(
     `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`,
@@ -373,10 +400,17 @@ async function tryFetchGitHubOwnerAvatar(owner: string): Promise<ResolvedIconBin
   const clean = owner.replace(/[^A-Za-z0-9-]/g, '');
   if (!clean || RESERVED_GH_OWNERS.has(clean.toLowerCase())) return null;
 
-  const res = await fetchWithTimeout(
-    `https://github.com/${encodeURIComponent(clean)}.png?size=128`,
-    3000
-  );
+  const proxy = getGitHubProxy();
+  const res = proxy
+    ? await fetchWithTimeout(
+        `${proxy.origin}/_icon/github?u=${encodeURIComponent(clean)}`,
+        githubTimeout(2500),
+        { 'X-Pulse-Proxy-Key': proxy.key }
+      )
+    : await fetchWithTimeout(
+        `https://github.com/${encodeURIComponent(clean)}.png?size=128`,
+        3000
+      );
   if (!res || res.status !== 200) return null;
   const ct = res.headers.get('content-type') || 'image/png';
   if (!ct.startsWith('image/')) return null;

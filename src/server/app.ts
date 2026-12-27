@@ -471,6 +471,14 @@ function extractBadgeStyleQuery(reqUrl: string): BadgeStyleOptions {
   }
 }
 
+function safeDecodeParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 async function handlePrBadge(
   rawParam: string,
   reqHeaders: Headers,
@@ -486,7 +494,11 @@ async function handlePrBadge(
     });
   }
   const startedAt = performance.now();
-  const pr = await withDeadline(getPrBadgeTarget(prNum), BADGE_ORIGIN_DEADLINE_MS, null);
+  const pr = await withDeadline(
+    getPrBadgeTarget(prNum, { fastBudget: true }),
+    BADGE_ORIGIN_DEADLINE_MS,
+    null
+  );
   const isHealthy = Boolean(pr && !pr.stale && (pr.stage !== 'moderator' || pr.queueRank !== null));
   safeMetric('pulse.badge.pr', 1, {
     found: pr ? 'true' : 'false',
@@ -511,7 +523,7 @@ async function handlePackageBadge(
   reqUrl: string
 ): Promise<Response> {
   const styleOpts = extractBadgeStyleQuery(reqUrl);
-  const pkgId = decodeURIComponent(rawParam).replace(/\.svg$/i, '').trim();
+  const pkgId = safeDecodeParam(rawParam).replace(/\.svg$/i, '').trim();
   if (!pkgId || pkgId.length > 128) {
     return new Response(renderPackageBadgeSvg(null, null, 'invalid', styleOpts), {
       status: 400,
@@ -590,7 +602,7 @@ app.get('/og/pr/:raw', (c) => handlePrOg(c.req.param('raw')));
 
 async function handlePackageOg(rawParam: string, ifNoneMatch?: string): Promise<Response> {
   const wantsSvg = /\.svg$/i.test(rawParam);
-  const pkgId = decodeURIComponent(rawParam).replace(/\.(?:svg|png)$/i, '').trim();
+  const pkgId = safeDecodeParam(rawParam).replace(/\.(?:svg|png)$/i, '').trim();
 
   if (wantsSvg) {
     const pkg = await getPackageSummaryFast(pkgId);
@@ -695,7 +707,7 @@ const EMPTY_1X1_GIF = Uint8Array.from(
 );
 
 async function handlePackageIcon(rawParam: string): Promise<Response> {
-  const pkgId = decodeURIComponent(rawParam);
+  const pkgId = safeDecodeParam(rawParam);
   const icon = await resolvePackageIcon(pkgId);
   if (!icon) {
     // Return 200 OK 1x1 transparent pixel instead of 404 so browsers & Lighthouse never log

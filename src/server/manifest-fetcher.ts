@@ -110,34 +110,45 @@ export async function fetchManifestFileWithMirrors(
   const relPath = `manifests/${firstLetter}/${segments}/${encodeURIComponent(version)}/${encodeURIComponent(fileName)}`;
 
   const proxy = getGitHubProxy();
-  const mirrors: Array<{ base: string; timeoutMs: number; headers?: Record<string, string> }> = proxy
+  const candidates: Array<{ url: string; timeoutMs: number; headers?: Record<string, string> }> = proxy
     ? [
+        // Prefer direct jsDelivr CDN first to save Cloudflare Worker daily invocations;
+        // fall back to Cloudflare edge-cached /_raw relay for brand-new commits or misses.
         {
-          base: `${proxy.origin}/_raw`,
+          url: `https://cdn.jsdelivr.net/gh/${repo}@master/${relPath}`,
+          timeoutMs: 1800
+        },
+        {
+          url: `${proxy.origin}/_raw/${repo}/master/${relPath}`,
           timeoutMs: githubTimeout(2000),
           headers: { 'X-Pulse-Proxy-Key': proxy.key }
         },
-        ...MANIFEST_MIRRORS
+        ...MANIFEST_MIRRORS.map((m) => ({
+          url: `${m.base}/${repo}/master/${relPath}`,
+          timeoutMs: m.timeoutMs
+        }))
       ]
-    : MANIFEST_MIRRORS;
+    : MANIFEST_MIRRORS.map((m) => ({
+        url: `${m.base}/${repo}/master/${relPath}`,
+        timeoutMs: m.timeoutMs
+      }));
 
-  for (const mirror of mirrors) {
-    const url = `${mirror.base}/${repo}/master/${relPath}`;
+  for (const candidate of candidates) {
     try {
-      const res = await fetch(url, {
+      const res = await fetch(candidate.url, {
         headers: {
           'User-Agent': 'WinGet-Pulse/2.0 (+https://winget.zktww.cn)',
-          ...mirror.headers
+          ...candidate.headers
         },
-        signal: AbortSignal.timeout(mirror.timeoutMs)
+        signal: AbortSignal.timeout(candidate.timeoutMs)
       });
       if (res.status === 200) {
         return await res.text();
       }
-      if (res.status === 404) {
+      if (res.status === 404 && !candidate.url.startsWith('https://cdn.jsdelivr.net/')) {
         return null;
       }
-      // On 429 or 5xx, try next mirror
+      // On 429, 5xx, or stale jsDelivr 404 on freshly merged packages, try next mirror
     } catch {
       // Timeout or network failure -> try next mirror
     }

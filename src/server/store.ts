@@ -569,12 +569,53 @@ function scheduleDetached(promise: Promise<unknown>): void {
   }
 }
 
+function estimateLaneRankFromAnchors(
+  item: InflightPrItem,
+  snap: PrSnapshot | null,
+  laneTotal: number
+): number | null {
+  if (!snap || laneTotal <= 0) return null;
+  const targetMs = Date.parse(item.createdAt);
+  if (!Number.isFinite(targetMs)) return null;
+  const isNewPkg = item.lane === 'newpkg';
+  const anchors = snap.inflightPrs
+    .filter(
+      (p) =>
+        !p.mergedAt &&
+        p.stage === 'moderator' &&
+        (isNewPkg ? p.lane === 'newpkg' : p.lane !== 'newpkg') &&
+        typeof p.queueRank === 'number' &&
+        p.queueRank >= 1 &&
+        Number.isFinite(Date.parse(p.createdAt))
+    )
+    .map((p) => ({ ms: Date.parse(p.createdAt), rank: p.queueRank! }))
+    .sort((a, b) => a.ms - b.ms || a.rank - b.rank);
+  if (anchors.length === 0) return null;
+  if (targetMs <= anchors[0].ms) return 1;
+  const last = anchors[anchors.length - 1];
+  if (targetMs >= last.ms) return Math.min(laneTotal, Math.max(1, last.rank));
+  for (let i = 1; i < anchors.length; i++) {
+    const prev = anchors[i - 1];
+    const curr = anchors[i];
+    if (targetMs <= curr.ms) {
+      const spanMs = Math.max(1, curr.ms - prev.ms);
+      const ratio = (targetMs - prev.ms) / spanMs;
+      const interp = Math.round(prev.rank + ratio * (curr.rank - prev.rank));
+      return Math.min(laneTotal, Math.max(1, interp));
+    }
+  }
+  return null;
+}
+
 /**
  * Ultra-fast dedicated lookup for `/badge/pr/:num.svg` designed to stay well under
  * GitHub Camo's strict 4.0-second upstream timeout even on cold starts.
  * Never blocks on full 39-alias GraphQL snapshot syncs or unnecessary SQLite loads.
  */
-export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem | null> {
+export async function getPrBadgeTarget(
+  prNumber: number,
+  opts?: { fastBudget?: boolean }
+): Promise<InflightPrItem | null> {
   const freshKey = `single-pr:v7:${WINGET_REPO}:${prNumber}`;
   const backupKey = `single-pr:backup:v7:${WINGET_REPO}:${prNumber}`;
 
@@ -586,12 +627,15 @@ export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem
         publicationOf(cached) === cached.publication) return cached;
   }
 
+  const pullTimeoutMs = opts?.fastBudget ? 1800 : githubTimeout(1800);
+  const auxTimeoutMs = opts?.fastBudget ? 1200 : githubTimeout(1400);
+
   const [prRes, snap, backupPr] = await Promise.all([
     githubFetch(
       `https://api.github.com/repos/${WINGET_REPO}/pulls/${prNumber}`,
       {
         headers: buildGitHubHeaders(),
-        signal: AbortSignal.timeout(1800)
+        signal: AbortSignal.timeout(pullTimeoutMs)
       },
       { slimPulls: true }
     ).catch(() => null),
@@ -628,7 +672,7 @@ export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem
 
   if (raw.state === 'closed' && !isMerged) {
     const closedItem = mapRawRestPrToItem(raw, lookupPublished, false);
-    await enrichPrItemFromFilesIfUnknown(closedItem, lookupPublished, 1200);
+    await enrichPrItemFromFilesIfUnknown(closedItem, lookupPublished, auxTimeoutMs);
     closedItem.stage = 'blocked';
     closedItem.publication = 'closed';
     closedItem.blockingReason = '该 PR 已关闭且未合并 (Closed without merge)';
@@ -640,7 +684,7 @@ export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem
   }
 
   const item = mapRawRestPrToItem(raw, lookupPublished, isMerged);
-  await enrichPrItemFromFilesIfUnknown(item, lookupPublished, 1200);
+  await enrichPrItemFromFilesIfUnknown(item, lookupPublished, auxTimeoutMs);
   if (isMerged) {
     item.publication = publicationOf(item);
     item.labels = ['Merged'];
@@ -668,23 +712,22 @@ export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem
       const [aheadCount, liveLaneTotal] = await Promise.all([
         fetchSearchCountRest(
           `repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} ${laneFilter} created:<${raw.created_at}`,
-          1200
+          auxTimeoutMs
         ),
         snapLaneTotal > 0
           ? Promise.resolve(snapLaneTotal)
           : fetchSearchCountRest(
               `repo:${WINGET_REPO} is:pr is:open ${GREEN_MOD_FILTER} ${laneFilter}`,
-              1200
+              auxTimeoutMs
             )
       ]);
+
+      const resolvedLaneTotal = liveLaneTotal ?? (snapLaneTotal || backupPr?.laneTotal || 0);
 
       if (aheadCount !== null) {
         item.queueRank = aheadCount + 1;
         item.rankSource = 'exact';
-        item.laneTotal = Math.max(
-          item.queueRank,
-          liveLaneTotal ?? backupPr?.laneTotal ?? item.queueRank
-        );
+        item.laneTotal = Math.max(item.queueRank, resolvedLaneTotal || item.queueRank);
       } else if (snapMatch?.lane === item.lane && snapMatch.queueRank) {
         item.queueRank = snapMatch.queueRank;
         item.laneTotal = Math.max(snapMatch.queueRank, snapLaneTotal || snapMatch.laneTotal);
@@ -692,13 +735,17 @@ export async function getPrBadgeTarget(prNumber: number): Promise<InflightPrItem
       } else if (backupPr && backupPr.lane === item.lane && backupPr.stage === 'moderator' && backupPr.queueRank !== null) {
         item.queueRank = backupPr.queueRank;
         item.rankSource = 'estimated';
-        item.laneTotal = Math.max(
-          backupPr.queueRank,
-          liveLaneTotal ?? backupPr.laneTotal ?? backupPr.queueRank
-        );
+        item.laneTotal = Math.max(backupPr.queueRank, resolvedLaneTotal || item.queueRank);
       } else {
-        item.queueRank = null;
-        item.laneTotal = liveLaneTotal ?? backupPr?.laneTotal ?? 0;
+        const estimated = estimateLaneRankFromAnchors(item, snap, resolvedLaneTotal);
+        if (estimated !== null) {
+          item.queueRank = estimated;
+          item.rankSource = 'estimated';
+          item.laneTotal = Math.max(estimated, resolvedLaneTotal);
+        } else {
+          item.queueRank = null;
+          item.laneTotal = resolvedLaneTotal;
+        }
       }
     }
   } else if (snap) {

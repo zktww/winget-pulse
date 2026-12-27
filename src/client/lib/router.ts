@@ -31,6 +31,14 @@ export type RouteState =
       preset?: string;
     };
 
+function safeDecode(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export function parseCurrentRoute(pathname: string, search: string): RouteState {
   const clean = pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search);
@@ -43,7 +51,7 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
 
   if (clean.startsWith('/p/') || clean.startsWith('/pkg/')) {
     const prefixLen = clean.startsWith('/pkg/') ? 5 : 3;
-    const id = decodeURIComponent(clean.slice(prefixLen)).trim();
+    const id = safeDecode(clean.slice(prefixLen)).trim();
     if (id) return { name: 'package', id, ...releaseFocus(params) };
   }
 
@@ -53,7 +61,7 @@ export function parseCurrentRoute(pathname: string, search: string): RouteState 
   }
 
   if (clean.startsWith('/@')) {
-    const handle = decodeURIComponent(clean.slice(2)).replace(/[^A-Za-z0-9-]/g, '');
+    const handle = safeDecode(clean.slice(2)).replace(/[^A-Za-z0-9-]/g, '');
     if (handle) return { name: 'author', handle };
   }
 

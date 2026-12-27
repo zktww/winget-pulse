@@ -70,10 +70,21 @@ function matchRule(entries: { rule: Rule; re: RegExp }[], url: URL, headers: Hea
   return null;
 }
 
-function substitute(destination: string, m: RegExpExecArray) {
-  let out = destination.replace(/\$(\d)/g, (_, i) => m[Number(i)] ?? '');
-  for (const [name, value] of Object.entries(m.groups ?? {})) out = out.replaceAll(':' + name, value ?? '');
-  return out;
+const encodeQueryCapture = (v: string) => v.replace(/[+&#=]/g, (ch) => encodeURIComponent(ch));
+
+export function substitute(destination: string, m: RegExpExecArray) {
+  const qIdx = destination.indexOf('?');
+  const pathPart = qIdx === -1 ? destination : destination.slice(0, qIdx);
+  const queryPart = qIdx === -1 ? '' : destination.slice(qIdx);
+  const apply = (tpl: string, inQuery: boolean) => {
+    const fmt = (raw: string | undefined) => (inQuery ? encodeQueryCapture(raw ?? '') : (raw ?? ''));
+    let out = tpl.replace(/\$(\d)/g, (_, i) => fmt(m[Number(i)]));
+    for (const [name, value] of Object.entries(m.groups ?? {})) {
+      out = out.replaceAll(':' + name, fmt(value));
+    }
+    return out;
+  };
+  return apply(pathPart, false) + (queryPart ? apply(queryPart, true) : '');
 }
 
 function configHeaders(headerRules: { rule: Rule; re: RegExp }[], url: URL, headers: Headers) {

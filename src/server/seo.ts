@@ -8,7 +8,7 @@ import { guideFor, guides, guidesForPackage } from '../shared/guides.js';
 import { releaseFocus, releaseLabel, selectRelease } from '../shared/release.js';
 import { installCommand, queryVersionsCommand } from '../shared/wingetCommand.js';
 import { publicationLabel } from '../shared/publication.js';
-import { UpstreamUnavailable } from './github/client.js';
+import { githubTimeout, UpstreamUnavailable } from './github/client.js';
 import { packParams, readPackIds } from '../shared/packIds.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -41,6 +41,14 @@ import {
 } from '../shared/analyticsPrivacy.js';
 
 const SITE_ORIGIN = (process.env.SITE_ORIGIN || 'https://winget.zktww.cn').replace(/\/+$/, '');
+
+function safeDecode(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
 
 
 const LOGO_UPPER_PATH =
@@ -406,7 +414,7 @@ export async function renderSeoHtml(
       </section>`;
   } else if (cleanPath.startsWith('/p/')) {
     activeNav = 'packages';
-    const pkgId = decodeURIComponent(cleanPath.slice(3)).replace(/\/+$/, '');
+    const pkgId = safeDecode(cleanPath.slice(3)).replace(/\/+$/, '');
     const focus = releaseFocus(searchParams);
     const target = isValidWinGetPackageId(pkgId)
       ? await getPackageBadgeTarget(pkgId, focus.pr)
@@ -586,7 +594,7 @@ export async function renderSeoHtml(
         <p><a href="/queue${langSuffix}" style="color:var(--brand)">${isEn ? 'Open Queue Radar →' : '返回队列雷达 →'}</a></p>
       </div>`;
     } else {
-      const diagOrTimeout = await withTimeout(getPrDiagnosis(prNum), 2400, SEO_TIMEOUT);
+      const diagOrTimeout = await withTimeout(getPrDiagnosis(prNum), githubTimeout(2400), SEO_TIMEOUT);
       if (diagOrTimeout === SEO_TIMEOUT) throw new UpstreamUnavailable();
       if (diagOrTimeout === null) {
         status = 404;
@@ -672,7 +680,7 @@ export async function renderSeoHtml(
     }
   } else if (cleanPath.startsWith('/@')) {
     activeNav = 'queue';
-    const user = decodeURIComponent(cleanPath.slice(2))
+    const user = safeDecode(cleanPath.slice(2))
       .replace(/[^A-Za-z0-9-]/g, '')
       .slice(0, 39);
     canonical = `${SITE_ORIGIN}/@${user}`;
@@ -685,7 +693,7 @@ export async function renderSeoHtml(
       description = isEn ? 'Invalid GitHub contributor handle.' : '无效的 GitHub 贡献者用户名。';
       ssrBodyHtml = `<div class="max-w-5xl mx-auto px-4 sm:px-5 py-8 sm:py-10"><h1 class="text-[24px] font-bold">${escHtml(title)}</h1></div>`;
     } else {
-      const profileOrTimeout = await withTimeout(getAuthorProfile(user), 2200, SEO_TIMEOUT);
+      const profileOrTimeout = await withTimeout(getAuthorProfile(user), githubTimeout(2200), SEO_TIMEOUT);
       if (profileOrTimeout === SEO_TIMEOUT) throw new UpstreamUnavailable();
       title = isEn
         ? `@${user} — WinGet PR Portfolio & Queue Status | WinGet Pulse`
@@ -1156,9 +1164,9 @@ export async function renderRouteMarkdown(
       .replace(/\/+$/, '') || '/';
 
   if (cleanPath.startsWith('/p/')) {
-    const pkgId = decodeURIComponent(cleanPath.slice(3));
+    const pkgId = safeDecode(cleanPath.slice(3));
     const fastPkg = await getPackageSummaryFast(pkgId);
-    const detail = await withTimeout(getPackageDetail(pkgId, releaseFocus(searchParams).pr), 3500, undefined);
+    const detail = await withTimeout(getPackageDetail(pkgId, releaseFocus(searchParams).pr), githubTimeout(3500), undefined);
     if (detail === undefined && !fastPkg) throw new UpstreamUnavailable();
     const p = detail?.package ?? fastPkg;
     if (!p) {
@@ -1221,7 +1229,7 @@ export async function renderRouteMarkdown(
     const prNum = Number(cleanPath.slice(4).replace(/[^0-9]/g, ''));
     const diag =
       Number.isInteger(prNum) && prNum > 0
-        ? await withTimeout(getPrDiagnosis(prNum), 3000, undefined)
+        ? await withTimeout(getPrDiagnosis(prNum), githubTimeout(3000), undefined)
         : null;
     if (diag === undefined) throw new UpstreamUnavailable();
     if (!diag) {

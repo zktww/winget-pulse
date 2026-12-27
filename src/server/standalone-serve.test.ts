@@ -66,10 +66,17 @@ describe('standalone HTTP server (304/204 framing & Cloudflare Tunnel safety)', 
             headers: { 'content-length': '999', etag: 'W/"upstream"' }
           });
         }
-        return new Response(JSON.stringify({ path: u.pathname }), {
-          status: 200,
-          headers: { 'content-type': 'application/json; charset=utf-8' }
-        });
+        return new Response(
+          JSON.stringify({
+            path: u.pathname,
+            route: u.searchParams.get('__route'),
+            search: u.search
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json; charset=utf-8' }
+          }
+        );
       }
     });
 
@@ -135,5 +142,33 @@ describe('standalone HTTP server (304/204 framing & Cloudflare Tunnel safety)', 
     expect(upstream304.status).toBe(304);
     expect(upstream304.headers['content-length']).toBeUndefined();
     expect(upstream304.headers['transfer-encoding']).toBeUndefined();
+  });
+
+  it('preserves + and & in package IDs across SSR, API, badge, OG, icon rewrites, and /pkg redirects', async () => {
+    for (const pkgId of ['Xournal++.Xournal++', 'Notepad++.Notepad++', 'Allen&Heath.AvantisDirector']) {
+      for (const encoded of [false, true]) {
+        const seg = encoded ? encodeURIComponent(pkgId) : pkgId;
+
+        const ssr = await rawHttpRequest(port, 'GET', `/p/${seg}`);
+        expect(ssr.status).toBe(200);
+        const ssrJson = JSON.parse(ssr.body.toString('utf8')) as { path: string; route: string };
+        expect(ssrJson.path).toBe('/api/seo');
+        expect(decodeURIComponent(ssrJson.route.slice(3))).toBe(pkgId);
+
+        const apiDetail = await rawHttpRequest(port, 'GET', `/api/packages/${seg}`);
+        expect(apiDetail.status).toBe(200);
+        const apiJson = JSON.parse(apiDetail.body.toString('utf8')) as { path: string };
+        expect(decodeURIComponent(apiJson.path)).toBe(`/api/packages/${pkgId}`);
+
+        const badge = await rawHttpRequest(port, 'GET', `/badge/pkg/${seg}.svg`);
+        expect(badge.status).toBe(200);
+        const badgeJson = JSON.parse(badge.body.toString('utf8')) as { path: string };
+        expect(decodeURIComponent(badgeJson.path)).toBe(`/api/badge/pkg/${pkgId}.svg`);
+
+        const redirect = await rawHttpRequest(port, 'GET', `/pkg/${seg}`);
+        expect(redirect.status).toBe(308);
+        expect(decodeURIComponent(redirect.headers['location'])).toBe(`/p/${pkgId}`);
+      }
+    }
   });
 });
