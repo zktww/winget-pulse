@@ -177,6 +177,12 @@ it('uses atomic daily counters with expiry and never sends arbitrary fields to t
   expect(result).toMatchObject({ scope: 'shared', days: [{ ui: [{ event: 'copy_query_cmd', count: 7 }] }] });
   expect(JSON.stringify(result)).not.toContain('private-token');
   expect(JSON.parse(request.mock.calls[1][1].body)).toEqual([['HGETALL', bucket]]);
+
+  // Follow-up increment on the same day coalesces EXPIRE so D1 writes stay O(1)
+  request.mockResolvedValueOnce(Response.json([{ result: 2 }]));
+  await app.request('/api/event', event({ event: 'copy_query_cmd' }));
+  await Promise.all(pending);
+  expect(JSON.parse(request.mock.calls[2][1].body)).toEqual([['HINCRBY', bucket, field, 1]]);
 });
 
 it('reports unavailable storage instead of zero counts, without failing the visitor action or leaking errors', async () => {

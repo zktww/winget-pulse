@@ -5,7 +5,7 @@ services:
     env_file: .env
     ports:
       - "127.0.0.1:3100:3000"
-    mem_limit: 768m
+    mem_limit: 1536m
     read_only: true
     tmpfs:
       - /tmp

@@ -16,6 +16,7 @@ interface Bucket {
   leases: Map<string, number>;
   pending: Promise<void>;
   memo?: { until: number; value: Promise<History> };
+  expiredUntil?: number;
 }
 const buckets = new Map<string, Bucket>();
 
@@ -137,13 +138,19 @@ async function persist(b: Bucket, receipt: MonitorReceipt) {
   try {
     const store = sharedStore('monitor');
     if (store) {
-      await transaction(store, [
+      const now = Date.now();
+      // Sorted-set entries are already pruned on every write by ZREMRANGEBYSCORE/RANK.
+      // Refresh bucket-level EXPIRE at most every 12h so D1-backed stores don't rewrite all ~600 rows every 15m.
+      const refreshTtl = !b.expiredUntil || b.expiredUntil <= now;
+      const commands: (string | number)[][] = [
         ['ZADD', b.key, Date.parse(receipt.checkedAt), JSON.stringify(receipt)],
-        ['ZREMRANGEBYSCORE', b.key, '-inf', Date.now() - retention * 1000],
+        ['ZREMRANGEBYSCORE', b.key, '-inf', now - retention * 1000],
         ['ZREMRANGEBYRANK', b.key, 0, -limit - 1],
-        ['EXPIRE', b.key, retention],
+        ...(refreshTtl ? [['EXPIRE', b.key, retention]] : []),
         ['SET', b.key + ':' + receipt.id, 'done', 'EX', retention]
-      ]);
+      ];
+      await transaction(store, commands);
+      if (refreshTtl) b.expiredUntil = now + 12 * 3600_000;
       return;
     }
   } catch {

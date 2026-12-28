@@ -27,36 +27,13 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
     latest_version: string;
   }>;
 
-  const tagMapRows = rawDb
+  const tagsByRow = new Map<number, string[]>();
+  const allTagsByRow = new Map<number, string[]>();
+  for (const r of rawDb
     .prepare(
       `SELECT m.package AS pkg_rowid, t.tag AS tag FROM tags2_map m JOIN tags2 t ON t.rowid = m.tag`
     )
-    .all() as Array<{ pkg_rowid: number; tag: string }>;
-
-  const cmdMapRows = rawDb
-    .prepare(
-      `SELECT m.package AS pkg_rowid, c.command AS cmd FROM commands2_map m JOIN commands2 c ON c.rowid = m.command`
-    )
-    .all() as Array<{ pkg_rowid: number; cmd: string }>;
-
-  let normNameRows: Array<{ pkg_rowid: number; val: string }> = [];
-  let normPubRows: Array<{ pkg_rowid: number; val: string }> = [];
-  try {
-    normNameRows = rawDb
-      .prepare(`SELECT package AS pkg_rowid, norm_name AS val FROM norm_names2`)
-      .all() as Array<{ pkg_rowid: number; val: string }>;
-    normPubRows = rawDb
-      .prepare(`SELECT package AS pkg_rowid, norm_publisher AS val FROM norm_publishers2`)
-      .all() as Array<{ pkg_rowid: number; val: string }>;
-  } catch {
-    // Fallback if upstream index omits norm_names2 / norm_publishers2
-  }
-
-  rawDb.close();
-
-  const tagsByRow = new Map<number, string[]>();
-  const allTagsByRow = new Map<number, string[]>();
-  for (const r of tagMapRows) {
+    .iterate() as IterableIterator<{ pkg_rowid: number; tag: string }>) {
     let uiList = tagsByRow.get(r.pkg_rowid);
     if (!uiList) {
       uiList = [];
@@ -73,7 +50,11 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
   }
 
   const cmdsByRow = new Map<number, string[]>();
-  for (const r of cmdMapRows) {
+  for (const r of rawDb
+    .prepare(
+      `SELECT m.package AS pkg_rowid, c.command AS cmd FROM commands2_map m JOIN commands2 c ON c.rowid = m.command`
+    )
+    .iterate() as IterableIterator<{ pkg_rowid: number; cmd: string }>) {
     let list = cmdsByRow.get(r.pkg_rowid);
     if (!list) {
       list = [];
@@ -83,26 +64,35 @@ export function buildCatalogDbFromMsixBytes(msixBytes: Uint8Array): {
   }
 
   const normNamesByRow = new Map<number, string[]>();
-  for (const r of normNameRows) {
-    if (!r.val) continue;
-    let list = normNamesByRow.get(r.pkg_rowid);
-    if (!list) {
-      list = [];
-      normNamesByRow.set(r.pkg_rowid, list);
+  const normPubsByRow = new Map<number, string[]>();
+  try {
+    for (const r of rawDb
+      .prepare(`SELECT package AS pkg_rowid, norm_name AS val FROM norm_names2`)
+      .iterate() as IterableIterator<{ pkg_rowid: number; val: string }>) {
+      if (!r.val) continue;
+      let list = normNamesByRow.get(r.pkg_rowid);
+      if (!list) {
+        list = [];
+        normNamesByRow.set(r.pkg_rowid, list);
+      }
+      if (list.length < 16) list.push(String(r.val).toLowerCase());
     }
-    if (list.length < 16) list.push(String(r.val).toLowerCase());
+    for (const r of rawDb
+      .prepare(`SELECT package AS pkg_rowid, norm_publisher AS val FROM norm_publishers2`)
+      .iterate() as IterableIterator<{ pkg_rowid: number; val: string }>) {
+      if (!r.val) continue;
+      let list = normPubsByRow.get(r.pkg_rowid);
+      if (!list) {
+        list = [];
+        normPubsByRow.set(r.pkg_rowid, list);
+      }
+      if (list.length < 8) list.push(String(r.val).toLowerCase());
+    }
+  } catch {
+    // Fallback if upstream index omits norm_names2 / norm_publishers2
   }
 
-  const normPubsByRow = new Map<number, string[]>();
-  for (const r of normPubRows) {
-    if (!r.val) continue;
-    let list = normPubsByRow.get(r.pkg_rowid);
-    if (!list) {
-      list = [];
-      normPubsByRow.set(r.pkg_rowid, list);
-    }
-    if (list.length < 8) list.push(String(r.val).toLowerCase());
-  }
+  rawDb.close();
 
   if (pkgRows.length === 0) throw new Error('Empty source catalog');
   const targetDb = new DatabaseSync(':memory:');

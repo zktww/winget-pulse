@@ -9,6 +9,7 @@ type Counter = UiEvent | Badge;
 const DAY = 86_400_000;
 const retention = 30;
 const local = new Map<string, Map<string, number>>();
+const expiredBuckets = new Map<string, number>();
 const started = new Date().toISOString();
 const dayOf = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
 const key = (date: string) => 'winget-pulse:usage:v1:' + date;
@@ -19,11 +20,18 @@ function count(row: Counter) {
   const store = sharedStore('usage');
   if (store) {
     // One atomic increment, no read-modify-write race across concurrent instances.
-    // A failed reply might already represent a committed write. Never retry it.
-    const pending = transaction(store, [
+    // Refresh daily bucket EXPIRE once per 6h window to prevent D1 bucket-wide write amplification.
+    for (const [d, until] of expiredBuckets) if (until <= now && d < day) expiredBuckets.delete(d);
+    const refreshTtl = (expiredBuckets.get(day) ?? 0) <= now;
+    if (refreshTtl) expiredBuckets.set(day, now + 6 * 3600_000);
+    const commands: (string | number)[][] = [
       ['HINCRBY', key(day), JSON.stringify(row), 1],
-      ['EXPIRE', key(day), retention * 86400]
-    ]).catch(() => console.warn('pulse.usage.write_failed'));
+      ...(refreshTtl ? [['EXPIRE', key(day), retention * 86400]] : [])
+    ];
+    const pending = transaction(store, commands).catch(() => {
+      if (refreshTtl) expiredBuckets.delete(day);
+      console.warn('pulse.usage.write_failed');
+    });
     waitUntil(pending);
     return;
   }

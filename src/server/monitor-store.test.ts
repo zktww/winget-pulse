@@ -92,6 +92,17 @@ it('takes one Redis lease before probing and remembers completions across recent
   ]);
   expect(await claimRun(receipt(2).id)).toBe(false);
   expect(await readHistory()).toEqual({ storage: 'redis', records: [row] });
+
+  // Subsequent writes within 12h skip bucket-wide EXPIRE to avoid rewriting every sorted-set row in D1
+  const second = receipt(2);
+  rest.mockResolvedValueOnce(Response.json([1, 0, 0, 'OK'].map(result => ({ result }))));
+  await saveReceipt(second);
+  expect(JSON.parse(rest.mock.calls.at(-1)![1].body)).toEqual([
+    ['ZADD', prefix, now, expect.any(String)],
+    ['ZREMRANGEBYSCORE', prefix, '-inf', now - retention * 1000],
+    ['ZREMRANGEBYRANK', prefix, 0, -801],
+    ['SET', prefix + ':' + second.id, 'done', 'EX', retention]
+  ]);
   expect(cache.get).not.toHaveBeenCalled();
   expect(cache.set).not.toHaveBeenCalled();
 });

@@ -12,4 +12,4 @@ USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=8s --start-period=40s --retries=3 \
   CMD node --max-old-space-size=32 -e "require('node:http').get('http://127.0.0.1:3000/api/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
-CMD ["node", "--max-old-space-size=256", "build/server.mjs"]
+CMD ["node", "--max-old-space-size=768", "build/server.mjs"]

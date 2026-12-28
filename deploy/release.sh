@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Build locally, upload a release to the server and switch the container.
-#   deploy/release.sh [ssh-host]   (default: tjtool)
+#   deploy/release.sh [ssh-host]   (default: bocchi)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-HOST="${1:-tjtool}"
+HOST="${1:-bocchi}"
 TAG="$(date +%Y%m%d-%H%M)-$(git rev-parse --short HEAD)"
 REMOTE=/opt/winget-pulse
 
