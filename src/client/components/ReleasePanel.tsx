@@ -39,11 +39,38 @@ export function ReleasePanel(props: Props) {
   const upstream = upstreamSource(pkg.id);
   const canWatch = source && (watched || (!changed && !stale && state !== 'published' &&
     state !== 'superseded' && state !== 'removed' && state !== 'closed'));
-  const tone = state === 'published' ? 'tint-ok' : state === 'blocked' ? 'tint-err' : 'tint-warn';
+  const isMergedAwaitingFirstSync =
+    !current && Boolean(source?.mergedAt) && (state === 'pending' || state === 'unconfirmed');
+  const tone =
+    state === 'published' || isMergedAwaitingFirstSync
+      ? 'tint-ok'
+      : state === 'blocked'
+        ? 'tint-err'
+        : 'tint-warn';
   const Compare = state === 'superseded' ? ArrowRightLeft : ArrowRight;
   const Icon = source?.mergedAt ? GitMerge : GitPullRequest;
   const heading = zh ? '当前目录' : 'In catalog';
-  const version = current ?? (zh ? '尚未收录' : 'Not listed');
+  const version =
+    current ??
+    (isMergedAwaitingFirstSync
+      ? zh
+        ? '等待首次同步'
+        : 'Awaiting 1st sync'
+      : zh
+        ? '尚未收录'
+        : 'Not listed');
+  const targetHeading = isMergedAwaitingFirstSync
+    ? zh
+      ? '已合并版本'
+      : 'Merged version'
+    : zh
+      ? '目标版本'
+      : 'Target version';
+  const badgeText = isMergedAwaitingFirstSync
+    ? zh
+      ? '✓ GitHub 已合并 · 等待微软 CDN 同步'
+      : '✓ Merged on GitHub · Awaiting Microsoft CDN'
+    : releaseLabel(state, locale);
   const hasTarget = Boolean(target || pr);
 
   return (
@@ -58,9 +85,9 @@ export function ReleasePanel(props: Props) {
             </div>
             <Compare size={18} aria-hidden style={{color:'var(--muted)'}} />
             <div>
-              <div className="text-[12px]" style={{color:'var(--muted)'}}>{zh ? '目标版本' : 'Target version'}</div>
+              <div className="text-[12px]" style={{color:'var(--muted)'}}>{targetHeading}</div>
               <b className="mono block text-lg sm:text-2xl break-all">{target ?? '—'}</b>
-              <span className={`inline-block text-xs mt-1 px-2 py-0.5 rounded-md ${tone}`}>{releaseLabel(state, locale)}</span>
+              <span className={`inline-block text-xs mt-1 px-2 py-0.5 rounded-md font-medium ${tone}`}>{badgeText}</span>
             </div>
           </div>
           {source && canWatch && (
@@ -74,14 +101,22 @@ export function ReleasePanel(props: Props) {
           )}
         </div>
       )}
-      {(changed || stale || (pr && !source) || state === 'superseded' || state === 'pending') && (
-        <div className="text-[13px] mb-3 space-y-1 break-words" style={{color:'var(--muted)'}}>
+      {(changed || stale || (pr && !source) || state === 'superseded' || state === 'pending' || isMergedAwaitingFirstSync) && (
+        <div className="text-[13px] mb-3 space-y-1 leading-relaxed break-words" style={{color:'var(--muted)'}}>
           {changed && <p>{zh ? `这条 PR 现在指向 ${source?.targetVersion}。已保留原目标。`
             : `This PR now targets ${source?.targetVersion}. The original target is preserved.`}</p>}
           {stale && <p>{zh ? '目前仅有 PR 历史快照。' : 'Only a cached PR snapshot is available.'}</p>}
           {pr && !source && <p>{zh ? '暂无法确认此 PR 与软件包的关联。' : 'The link between this PR and the package is unconfirmed.'}</p>}
           {state === 'superseded' && <p>{zh ? '目录已有后续版本。请在本机核对原目标是否仍可用。' : 'Check locally whether the requested version is still available.'}</p>}
-          {state === 'pending' && <p>{zh ? 'PR 已合并，这份目录还未显示目标版本。' : 'Merged on GitHub. This catalog snapshot does not yet show the target.'}</p>}
+          {isMergedAwaitingFirstSync ? (
+            <p>
+              {zh
+                ? `PR #${source?.prNumber} 已合入微软 winget-pkgs 主干！微软官方分发源（source2.msix）通常每 1～3 小时打包刷新一次（集中合并高峰期可能顺延），同步完成后将自动解锁 winget install 安装命令；现在急用可直接下载下方清单中的官方原版安装包。`
+                : `PR #${source?.prNumber} is merged into microsoft/winget-pkgs! Microsoft's global catalog index (source2.msix) typically rebuilds every 1–3 hours (longer during large merge waves). Once synced, winget install unlocks automatically — or download the official installer directly below.`}
+            </p>
+          ) : (
+            state === 'pending' && <p>{zh ? 'PR 已合并，这份目录还未显示目标版本。' : 'Merged on GitHub. This catalog snapshot does not yet show the target.'}</p>
+          )}
         </div>
       )}
       <div className="flex gap-x-4 gap-y-2 items-center flex-wrap text-xs" style={{color:'var(--muted)'}}>

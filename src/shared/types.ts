@@ -60,6 +60,9 @@ export interface ManifestPackageDependency {
 }
 
 export interface ManifestMetadata {
+  packageName?: string | null;
+  packageNameZh?: string | null;
+  publisher?: string | null;
   shortDescription: string | null;
   shortDescriptionZh?: string | null;
   description: string | null;

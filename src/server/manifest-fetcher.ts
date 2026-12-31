@@ -8,6 +8,8 @@ import type {
 } from '../shared/types';
 
 interface RawLocaleYaml {
+  PackageName?: string;
+  Publisher?: string;
   ShortDescription?: string;
   Description?: string;
   PackageUrl?: string;
@@ -248,7 +250,7 @@ export async function fetchManifestMetadata(
 ): Promise<ManifestMetadata | null> {
   if (!version || !packageId.includes('.')) return null;
 
-  const cacheKey = `manifest:v4:${packageId}@${version}`;
+  const cacheKey = `manifest:v5:${packageId}@${version}`;
   const inMem = memoGetManifest(cacheKey);
   if (inMem) {
     return inMem.miss ? null : (inMem.data ?? null);
@@ -407,6 +409,11 @@ export async function fetchManifestMetadata(
   const manifestPath = `manifests/${firstLetter}/${packageId.split('.').join('/')}/${version}`;
 
   const metadata: ManifestMetadata = {
+    packageName:
+      localeDoc.PackageName ?? zhLocaleDoc.PackageName ?? installerDoc.PackageName ?? null,
+    packageNameZh: zhLocaleDoc.PackageName ?? null,
+    publisher:
+      localeDoc.Publisher ?? zhLocaleDoc.Publisher ?? installerDoc.Publisher ?? null,
     shortDescription:
       localeDoc.ShortDescription ??
       zhLocaleDoc.ShortDescription ??

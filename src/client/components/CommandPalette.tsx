@@ -407,7 +407,7 @@ export function CommandPalette({
                       {opt.kind === 'pkg' ? (
                         <>
                           <span className="hidden sm:block shrink-0">
-                            <AppAvatar id={opt.pkg.id} name={opt.pkg.name} unlisted={!opt.pkg.latestVersion} size="xs" />
+                            <AppAvatar id={opt.pkg.id} name={opt.pkg.name} size="xs" />
                           </span>
                           <span className="flex-1 min-w-0 space-y-1">
                             <span className="flex flex-wrap gap-x-2 items-baseline">

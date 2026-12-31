@@ -546,15 +546,19 @@ export function PackageDetailView({
       {/* Header */}
       <div className="flex items-start gap-3 sm:gap-6">
         <div className="hidden sm:block">
-          <AppAvatar id={pkg.id} name={pkg.name} unlisted={!pkg.latestVersion} size="lg" />
+          <AppAvatar id={pkg.id} name={pkg.name} size="lg" />
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2.5">
             <div className="sm:hidden">
-              <AppAvatar id={pkg.id} name={pkg.name} unlisted={!pkg.latestVersion} size="sm" />
+              <AppAvatar id={pkg.id} name={pkg.name} size="sm" />
             </div>
             <h1 className="text-[24px] sm:text-[32px] font-bold tracking-[-0.02em] leading-tight [overflow-wrap:anywhere]">
-              {pkg.name}
+              {!pkg.latestVersion
+                ? locale === 'zh'
+                  ? (activeManifest?.packageNameZh ?? activeManifest?.packageName ?? pkg.name)
+                  : (activeManifest?.packageName ?? activeManifest?.packageNameZh ?? pkg.name)
+                : pkg.name}
             </h1>
           </div>
           <div className="text-[13px] mt-1 flex flex-wrap items-center gap-x-2 gap-y-1" style={{ color: 'var(--muted)' }}>
@@ -717,6 +721,20 @@ export function PackageDetailView({
                   </div>
                 ) : null}
               </div>
+            ) : focus.source?.mergedAt && focus.state !== 'closed' ? (
+              <span className="px-2.5 py-1 rounded-full text-[12px] font-medium tint-ok">
+                ✓{' '}
+                {locale === 'zh'
+                  ? `GitHub 已合并${focus.target ? ` v${focus.target}` : ''} · 等待微软 CDN 同步`
+                  : `Merged${focus.target ? ` v${focus.target}` : ''} · Awaiting Microsoft CDN`}
+              </span>
+            ) : focus.source && focus.state !== 'closed' ? (
+              <span className="px-2.5 py-1 rounded-full text-[12px] font-medium tint-warn">
+                ⏳{' '}
+                {locale === 'zh'
+                  ? `首次收录审核中${focus.target ? ` (v${focus.target})` : ''}`
+                  : `First submission in review${focus.target ? ` (v${focus.target})` : ''}`}
+              </span>
             ) : (
               <span className="px-2.5 py-1 rounded-full text-[12px] font-medium tint-warn">
                 🌱 {locale === 'zh' ? '暂无目录记录' : 'Not in catalog'}
@@ -809,8 +827,14 @@ export function PackageDetailView({
         </div>
       </div>
       <p className="mt-2 text-xs leading-relaxed" style={{color:'var(--muted)'}}>
-        {queryOnly ? (zh ? '在 Windows 终端查询本机源可用的版本。网页不会读取本机安装状态。'
-          : 'Run in Windows Terminal to check available versions. This site cannot read your installed apps.')
+        {queryOnly
+          ? !pkg.latestVersion && focus.source?.mergedAt && focus.state !== 'closed'
+            ? zh
+              ? '微软官方 CDN 目录同步完成后，此处将自动切换为 winget install 安装命令；你也可以用上方命令在终端核对本机源是否已刷出新包，或直接使用下方官方原版安装包直链。'
+              : "Switches to winget install automatically once Microsoft's CDN index syncs. Until then, run the command above to check your local source or download the official installer below."
+            : zh
+              ? '在 Windows 终端查询本机源可用的版本。网页不会读取本机安装状态。'
+              : 'Run in Windows Terminal to check available versions. This site cannot read your installed apps.'
           : isHistorical ? (zh ? '这是历史清单，指定版本可能已下架。请先在本机核对。'
             : 'This is a historical manifest. Check locally before installing.')
           : (zh ? '命令指定当前目录版本。装机单默认跟随最新版本，安装前请在本机核对。'

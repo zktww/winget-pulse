@@ -15,6 +15,26 @@ async function main() {
   }
   const fixture = process.argv.includes('--fixture');
   if (fixture && process.env.VERCEL) throw new Error('Fixtures are for local tests only');
+
+  const sqlitePath = path.join(DATA_DIR, 'catalog.sqlite');
+  const metaPath = path.join(DATA_DIR, 'catalog-meta.json');
+  if (!fixture && !process.argv.includes('--force') && fs.existsSync(sqlitePath) && fs.existsSync(metaPath)) {
+    try {
+      const prevMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const headRes = await fetch(CDN_URL, {
+        method: 'HEAD',
+        signal: AbortSignal.timeout(10_000),
+        headers: { 'User-Agent': 'WinGet-Pulse-Build' }
+      });
+      const remoteEtag = (headRes.headers.get('etag') ?? '').replace(/"/g, '');
+      if (headRes.ok && remoteEtag && prevMeta?.etag === remoteEtag) {
+        console.log(`[prepare-catalog] Catalog ETag unchanged (${remoteEtag}, ${prevMeta.totalPackages} packages); reusing ${sqlitePath}.`);
+        return;
+      }
+    } catch {
+      // Fall through to full GET download on HEAD failure
+    }
+  }
   const res = fixture
     ? new Response((await import('../tests/catalog-fixture.mjs')).fixture(), { headers: { etag: 'fixture' } })
     : await fetch(CDN_URL, { signal: AbortSignal.timeout(30_000), headers: { 'User-Agent': 'WinGet-Pulse-Build' } });

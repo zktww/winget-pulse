@@ -1786,12 +1786,17 @@ export async function getPackageDetail(
     ? mapPackageRow(pkgRow, inflightPrs[0] ?? null)
     : {
         id: canonicalId,
-        name: recentMergedPrs[0]?.packageName || parts.slice(1).join(' ') || canonicalId,
-        publisher: parts[0] || 'Community',
+        name:
+          manifest?.packageName ||
+          manifest?.packageNameZh ||
+          recentMergedPrs[0]?.packageName ||
+          parts.slice(1).join(' ') ||
+          canonicalId,
+        publisher: manifest?.publisher || parts[0] || 'Community',
         moniker: null,
         latestVersion: null,
         tags: ['unlisted', 'new-package'],
-        commands: [],
+        commands: manifest?.commands ?? [],
         category: 'other',
         inflight: pendingInflight
       };

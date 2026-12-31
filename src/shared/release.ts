@@ -29,14 +29,22 @@ export function selectRelease(detail: Evidence, focus: ReleaseFocus) {
   const { package: pkg, inflightPrs, recentMergedPrs, linkedPr } = detail;
   const current = pkg.latestVersion;
   const sources: ReleaseSource[] = [
-    ...(linkedPr ? [linkedPr] : []), ...inflightPrs, ...recentMergedPrs
+    ...(linkedPr ? [linkedPr] : []),
+    ...inflightPrs,
+    ...(pkg.inflight &&
+    !inflightPrs.some(item => item.prNumber === pkg.inflight!.prNumber) &&
+    !recentMergedPrs.some(item => item.prNumber === pkg.inflight!.prNumber)
+      ? [pkg.inflight]
+      : []),
+    ...recentMergedPrs
   ].filter(item => item.packageId.toLowerCase() === pkg.id.toLowerCase());
   // Never substitute the first open PR for an explicit link to another one.
+  // For unlisted first submissions (!current), keep showing the merged PR even if Microsoft's CDN build takes >50m.
   const source = focus.pr ? sources.find(item => item.prNumber === focus.pr)
     : focus.target ? sources.find(item => item.targetVersion === focus.target && item.lane !== 'removal')
     : sources.find(item => item.targetVersion && item.lane !== 'removal'
       && !(current && newerVersion(current, item.targetVersion))
-      && (!item.mergedAt || releaseState(item, current) === 'pending'));
+      && (!item.mergedAt || !current || releaseState(item, current) === 'pending'));
   const target = focus.target ?? source?.targetVersion ?? null;
   const changed = Boolean(source?.targetVersion && source.targetVersion !== target);
   const stale = Boolean(source && 'stale' in source && source.stale);

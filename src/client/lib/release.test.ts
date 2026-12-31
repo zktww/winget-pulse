@@ -41,6 +41,12 @@ describe('release evidence', () => {
     expect(selectRelease(detail('1.4.0', {...merged,lane:'removal'}), { pr:505199 }).state).toBe('removed');
     expect(selectRelease(detail('1.0'), { target:'1.0' }).state).toBe('published');
     expect(selectRelease(detail(null, {...merged,mergedAt:'2020-01-01'}), {pr:505199}).state).toBe('unconfirmed');
+    // Unlisted first submission without ?pr= keeps displaying the merged PR across long CDN build delays (>50m),
+    // while already-listed packages do not surface stale unconfirmed historical PRs without explicit focus.
+    expect(selectRelease(detail(null, {...merged, targetVersion:'1.3.0', mergedAt:'2020-01-01'}), {})).toMatchObject({
+      target: '1.3.0', state: 'unconfirmed'
+    });
+    expect(selectRelease(detail('1.2', {...merged, targetVersion:'1.2-custom', mergedAt:'2020-01-01'}), {}).source).toBeUndefined();
   });
 
   it('only parses bounded link hints and keeps old package routes', () => {
