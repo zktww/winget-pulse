@@ -461,6 +461,7 @@ async function readRemoteOpenPrs(
   let rankLookups = 0;
   for (let i = 0; i < rawItems.length; i++) {
     const raw = rawItems[i];
+    if (raw.state && raw.state !== 'open') continue;
     const existing = snap.inflightPrs.find((p) => p.prNumber === raw.number);
     if (existing && existing.queueRank) {
       mapped.push(existing);
@@ -784,6 +785,119 @@ async function linkedPullRequest(packageId: string, pr: number): Promise<Infligh
   return item?.packageId.toLowerCase() === packageId.toLowerCase() ? item : undefined;
 }
 
+function mergedItemToInflight(
+  m: RecentMergedPrItem,
+  publishedVersion: string | null = null
+): InflightPrItem {
+  return {
+    prNumber: m.prNumber,
+    title: m.title,
+    packageId: m.packageId,
+    packageName: m.packageName || null,
+    publishedVersion,
+    targetVersion: m.targetVersion,
+    author: m.author,
+    stage: 'publishing',
+    lane: m.lane,
+    queueRank: null,
+    checkedAt: new Date().toISOString(),
+    publication: publicationOf({
+      lane: m.lane,
+      mergedAt: m.mergedAt,
+      targetVersion: m.targetVersion,
+      publishedVersion
+    }),
+    rankSource: 'unknown',
+    laneTotal: 0,
+    estimatedWaitMinutes: null,
+    etaMinMinutes: null,
+    etaMaxMinutes: null,
+    etaConfidence: 'medium',
+    labels: m.lane === 'newpkg' ? ['New-Package', 'Merged'] : ['Merged'],
+    blockingReason: null,
+    createdAt: m.mergedAt,
+    updatedAt: m.mergedAt,
+    mergedAt: m.mergedAt,
+    htmlUrl: m.htmlUrl
+  };
+}
+
+function dedupeMergedItems(items: RecentMergedPrItem[]): RecentMergedPrItem[] {
+  const seen = new Set<number>();
+  const out: RecentMergedPrItem[] = [];
+  for (const item of items) {
+    if (!seen.has(item.prNumber)) {
+      seen.add(item.prNumber);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+export interface PendingPackageIconHint {
+  id: string;
+  publisher: string;
+  targetVersion: string | null;
+  author: string | null;
+  merged: boolean;
+}
+
+export async function getPendingPackageIconHint(
+  packageId: string
+): Promise<PendingPackageIconHint | null> {
+  if (!isValidWinGetPackageId(packageId)) return null;
+  const lowerId = packageId.toLowerCase();
+  const cat = await ensureCatalogReady();
+  const snap = await peekPrSnapshotNonBlocking(cat);
+  if (snap) {
+    const mergedHit = [...snap.recentMergedPrs, ...snap.newlyAddedPrs].find(
+      (m) => m.packageId.toLowerCase() === lowerId
+    );
+    if (mergedHit) {
+      return {
+        id: mergedHit.packageId,
+        publisher: mergedHit.publisher || mergedHit.packageId.split('.')[0] || 'Community',
+        targetVersion: mergedHit.targetVersion,
+        author: mergedHit.author,
+        merged: true
+      };
+    }
+    const openHit = snap.inflightPrs.find((p) => p.packageId.toLowerCase() === lowerId);
+    if (openHit) {
+      return {
+        id: openHit.packageId,
+        publisher: openHit.packageId.split('.')[0] || 'Community',
+        targetVersion: openHit.targetVersion,
+        author: openHit.author,
+        merged: Boolean(openHit.mergedAt || openHit.stage === 'publishing')
+      };
+    }
+  }
+  const cachedMerged = await cacheGet<RecentMergedPrItem[]>(`pkg-merged:v5:${lowerId}`);
+  if (cachedMerged?.[0]) {
+    const m = cachedMerged[0];
+    return {
+      id: m.packageId,
+      publisher: m.publisher || m.packageId.split('.')[0] || 'Community',
+      targetVersion: m.targetVersion,
+      author: m.author,
+      merged: true
+    };
+  }
+  const cachedOpen = await cacheGet<InflightPrItem[]>(`pkg-prs:v6:${lowerId}`);
+  if (cachedOpen?.[0]) {
+    const p = cachedOpen[0];
+    return {
+      id: p.packageId,
+      publisher: p.packageId.split('.')[0] || 'Community',
+      targetVersion: p.targetVersion,
+      author: p.author,
+      merged: Boolean(p.mergedAt || p.stage === 'publishing')
+    };
+  }
+  return null;
+}
+
 export async function getPackageBadgeTarget(
   packageId: string,
   pr?: number,
@@ -826,16 +940,24 @@ export async function getPackageBadgeTarget(
   ]);
 
   let found = snap ? snap.inflightPrs.filter((p) => p.packageId.toLowerCase() === lowerId) : [];
+  if (found.length === 0 && snap) {
+    const snapMergedHit = [...snap.recentMergedPrs, ...snap.newlyAddedPrs].find(
+      (m) => m.packageId.toLowerCase() === lowerId
+    );
+    if (snapMergedHit) {
+      found = [mergedItemToInflight(snapMergedHit, null)];
+    }
+  }
   if (found.length === 0 && packageId.includes('.')) {
-    const cacheKey = `pkg-prs:v6:${lowerId}`;
-    const cached = await cacheGet<InflightPrItem[]>(cacheKey);
+    const badgeSearchKey = `pkg-badge-search:v1:${lowerId}`;
+    const cached = await cacheGet<InflightPrItem[]>(badgeSearchKey);
     if (cached) {
       found = cached;
     } else {
       const searchTimeout = Math.max(400, Math.min(1300, remainingMs() - 200));
-      const searchQ = `repo:${WINGET_REPO} is:pr is:open "${packageId}" in:title`;
+      const searchQ = `repo:${WINGET_REPO} is:pr "${packageId}" in:title`;
       const searchRes = await fetchJsonSafe<GitHubSearchResponse>(
-        `https://api.github.com/search/issues?q=${encodeURIComponent(searchQ)}&per_page=3`,
+        `https://api.github.com/search/issues?q=${encodeURIComponent(searchQ)}&sort=updated&order=desc&per_page=5`,
         {
           headers: buildGitHubHeaders(),
           signal: AbortSignal.timeout(searchTimeout)
@@ -847,10 +969,19 @@ export async function getPackageBadgeTarget(
         throw new UpstreamUnavailable();
       }
       const rawItems = searchRes?.items ?? [];
-      found = rawItems
+      const openMatches = rawItems
+        .filter((raw) => raw.state === 'open')
         .map((raw) => mapRawRestPrToItem(raw, () => null, false))
         .filter((p) => p.packageId.toLowerCase() === lowerId);
-      scheduleDetached(cacheSet(cacheKey, found, 240));
+      const mergedMatches =
+        openMatches.length > 0
+          ? []
+          : rawItems
+              .filter((raw) => Boolean(raw.merged_at || raw.pull_request?.merged_at))
+              .map((raw) => mapRawRestPrToItem(raw, () => null, true))
+              .filter((p) => p.packageId.toLowerCase() === lowerId);
+      found = openMatches.length > 0 ? openMatches : mergedMatches;
+      scheduleDetached(cacheSet(badgeSearchKey, found, 240));
     }
   }
 
@@ -1555,7 +1686,10 @@ export async function getPackageDetail(
   const snapInflight = (snap?.inflightPrs ?? []).filter(
     (p) => p.packageId.toLowerCase() === lowerId
   );
-  const snapMerged = (snap?.recentMergedPrs ?? [])
+  const snapMerged = dedupeMergedItems([
+    ...(snap?.recentMergedPrs ?? []),
+    ...(snap?.newlyAddedPrs ?? [])
+  ])
     .filter((m) => m.packageId.toLowerCase() === lowerId)
     .slice(0, 8);
 
@@ -1579,16 +1713,19 @@ export async function getPackageDetail(
     return matched;
   };
 
-  const resolveMergedPrs = async (): Promise<RecentMergedPrItem[]> => {
-    if (snapMerged.length > 0 || !pkgRow) return snapMerged;
+  const resolveMergedPrs = async (allowUnlisted = false): Promise<RecentMergedPrItem[]> => {
+    if (snapMerged.length > 0 || (!pkgRow && !allowUnlisted) || !isValidWinGetPackageId(packageId)) {
+      return snapMerged;
+    }
     const pkgHistKey = `pkg-merged:v5:${lowerId}`;
     const cachedHist = await cacheGet<RecentMergedPrItem[]>(pkgHistKey);
     if (cachedHist !== null) {
       return cachedHist;
     }
+    const targetQueryId = pkgRow?.id ?? packageId;
     const histJson = await fetchJsonSafe<GitHubSearchResponse>(
       `https://api.github.com/search/issues?q=${encodeURIComponent(
-        `repo:${WINGET_REPO} is:pr is:merged "${pkgRow.id}" in:title`
+        `repo:${WINGET_REPO} is:pr is:merged "${targetQueryId}" in:title`
       )}&sort=updated&order=desc&per_page=5`,
       {
         headers: buildGitHubHeaders(),
@@ -1597,23 +1734,24 @@ export async function getPackageDetail(
       { slimPulls: true }
     );
     if (!histJson) return [];
-    const lookupPub = () => ({ name: pkgRow.name, latest_version: pkgRow.latest_version });
+    const lookupPub = () =>
+      pkgRow ? { name: pkgRow.name, latest_version: pkgRow.latest_version } : null;
     const items = (histJson.items ?? [])
       .map((item) => mapMergedPrItem(item, lookupPub))
       .filter((m) => m.packageId.toLowerCase() === lowerId);
-    scheduleDetached(cacheSet(pkgHistKey, items, 1800));
+    scheduleDetached(cacheSet(pkgHistKey, items, items.length > 0 ? 1800 : 600));
     return items;
   };
 
   // Shared links may refer to merged or closed PRs outside the recent snapshot.
   // A matching package ID is required before using a PR as evidence.
-  const [manifest, candidates, recentMergedPrs, linkedPr] = await Promise.all([
+  const [catalogManifest, candidates, initialMergedPrs, linkedPr] = await Promise.all([
     pkgRow
       ? fetchManifestMetadata(WINGET_REPO, pkgRow.id, pkgRow.latest_version)
       : Promise.resolve(null),
     pkgRow || snapMerged.length ? resolveInflightPrs().catch(() => snapInflight)
       : requestedPr ? Promise.resolve(snapInflight) : resolveInflightPrs(),
-    resolveMergedPrs(),
+    resolveMergedPrs(false),
     requestedPr ? linkedPullRequest(packageId, requestedPr).catch(error => {
       if (!pkgRow && !snapInflight.length && !snapMerged.length) throw error;
       return undefined;
@@ -1621,23 +1759,41 @@ export async function getPackageDetail(
   ]);
 
   // A stale or unrelated deep link must not hide a valid first submission.
-  const inflightPrs = requestedPr && !pkgRow && !linkedPr && !candidates.length && !recentMergedPrs.length
+  const inflightPrs = requestedPr && !pkgRow && !linkedPr && !candidates.length && !initialMergedPrs.length
     ? await resolveInflightPrs() : candidates;
+  const recentMergedPrs =
+    !pkgRow && !linkedPr && !inflightPrs.length && !initialMergedPrs.length
+      ? await resolveMergedPrs(true)
+      : initialMergedPrs;
+  const pendingMergedTargetVer =
+    !pkgRow && recentMergedPrs[0]?.targetVersion ? recentMergedPrs[0].targetVersion : null;
+  const manifest =
+    catalogManifest ??
+    (pendingMergedTargetVer
+      ? await fetchManifestMetadata(
+          WINGET_REPO,
+          recentMergedPrs[0].packageId,
+          pendingMergedTargetVer
+        ).catch(() => null)
+      : null);
+
   const canonicalId = pkgRow?.id ?? linkedPr?.packageId ?? inflightPrs[0]?.packageId ?? recentMergedPrs[0]?.packageId;
   if (!canonicalId) return null;
   const parts = canonicalId.split('.');
+  const pendingInflight =
+    inflightPrs[0] ?? (recentMergedPrs[0] ? mergedItemToInflight(recentMergedPrs[0], null) : null);
   const pkgSummary: PackageSummary = pkgRow
     ? mapPackageRow(pkgRow, inflightPrs[0] ?? null)
     : {
         id: canonicalId,
-        name: parts.slice(1).join(' ') || canonicalId,
+        name: recentMergedPrs[0]?.packageName || parts.slice(1).join(' ') || canonicalId,
         publisher: parts[0] || 'Community',
         moniker: null,
         latestVersion: null,
         tags: ['unlisted', 'new-package'],
         commands: [],
         category: 'other',
-        inflight: inflightPrs[0] ?? null
+        inflight: pendingInflight
       };
 
   const prByPkg = new Map<string, InflightPrItem>();

@@ -53,7 +53,7 @@ import {
   renderSeoHtml,
   renderSitemapIndexXml
 } from './seo.js';
-import { resolvePackageIcon } from './icon-service.js';
+import { resolvePackageIconWithStatus } from './icon-service.js';
 
 export const app = new Hono();
 
@@ -708,17 +708,24 @@ const EMPTY_1X1_GIF = Uint8Array.from(
 
 async function handlePackageIcon(rawParam: string): Promise<Response> {
   const pkgId = safeDecodeParam(rawParam);
-  const icon = await resolvePackageIcon(pkgId);
+  const { icon, pendingCatalog } = await resolvePackageIconWithStatus(pkgId);
   if (!icon) {
     // Return 200 OK 1x1 transparent pixel instead of 404 so browsers & Lighthouse never log
     // "Failed to load resource: 404" console errors; AppAvatar detects naturalWidth <= 1 and keeps monogram.
+    // Newly merged / pending packages use a short 5-minute TTL so Cloudflare never caches a fallback for 6h across a source2.msix refresh.
+    const cdnControl = pendingCatalog
+      ? 'public, s-maxage=300, stale-while-revalidate=600'
+      : 'public, s-maxage=21600, stale-while-revalidate=86400';
+    const browserControl = pendingCatalog
+      ? 'public, max-age=300, stale-while-revalidate=600'
+      : 'public, max-age=3600, stale-while-revalidate=86400';
     return new Response(EMPTY_1X1_GIF, {
       status: 200,
       headers: {
         'Content-Type': 'image/gif',
         'X-Icon-Status': 'fallback',
-        'CDN-Cache-Control': 'public, s-maxage=21600, stale-while-revalidate=86400',
-        'Cache-Control': 'public, max-age=3600, stale-while-revalidate=86400'
+        'CDN-Cache-Control': cdnControl,
+        'Cache-Control': browserControl
       }
     });
   }

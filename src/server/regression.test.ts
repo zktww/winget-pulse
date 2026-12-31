@@ -226,6 +226,59 @@ describe('version links', () => {
     expect(text).not.toContain('winget install -e');
   });
 
+  it('resolves package badges, package pages, and icons for merged first submissions without ?pr= before CDN sync', async () => {
+    const mergedAt = new Date().toISOString();
+    const mergedSearchItem = {
+      ...pull(482214, 'Merged.FreshApp'),
+      state: 'closed',
+      merged_at: undefined,
+      pull_request: { merged_at: mergedAt }
+    };
+    const fakePng = new Uint8Array(220).fill(0x89);
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(url);
+      if (u.pathname === '/search/issues' && (u.searchParams.get('q') ?? '').includes('Merged.FreshApp')) {
+        return Response.json({ total_count: 1, incomplete_results: false, items: [mergedSearchItem] });
+      }
+      if (u.hostname === 'raw.githubusercontent.com' && u.pathname.includes('/Merged.FreshApp.locale.en-US.yaml')) {
+        return new Response('PackageIdentifier: Merged.FreshApp\nPackageUrl: https://freshapp.example.com\n', { status: 200 });
+      }
+      if (u.hostname === 'www.google.com' && u.pathname === '/s2/favicons') {
+        return new Response(fakePng, { status: 200, headers: { 'content-type': 'image/png' } });
+      }
+      return github(url);
+    });
+
+    const { app } = await import('./app');
+    const badgeRes = await app.request('/badge/pkg/Merged.FreshApp.svg');
+    expect(badgeRes.status).toBe(200);
+    const badgeSvg = await badgeRes.text();
+    expect(badgeSvg).toContain('syncing');
+    expect(badgeSvg).toContain('#0E9F6E');
+    expect(badgeSvg).not.toContain('unlisted');
+
+    const detailRes = await app.request('/api/packages/Merged.FreshApp');
+    expect(detailRes.status).toBe(200);
+    const detailJson = (await detailRes.json()) as PackageDetailResponse;
+    expect(detailJson.package.id).toBe('Merged.FreshApp');
+    expect(detailJson.package.inflight?.publication).toBe('pending');
+    expect(detailJson.recentMergedPrs[0]?.prNumber).toBe(482214);
+
+    const seoRes = await app.request('/api/seo?__route=/p/Merged.FreshApp');
+    expect(seoRes.status).toBe(200);
+    expect(await seoRes.text()).toContain('等待目录同步');
+
+    const iconRes = await app.request('/icon/Merged.FreshApp.png');
+    expect(iconRes.status).toBe(200);
+    expect(iconRes.headers.get('content-type')).toBe('image/png');
+    expect(iconRes.headers.get('x-icon-status')).toBeNull();
+
+    const pendingFallback = await app.request('/icon/Unlisted.NoSuchPendingPkg999.png');
+    expect(pendingFallback.status).toBe(200);
+    expect(pendingFallback.headers.get('x-icon-status')).toBe('fallback');
+    expect(pendingFallback.headers.get('cdn-cache-control')).toContain('s-maxage=300');
+  });
+
   it('does not adopt a PR belonging to another package or a version from a link', async () => {
     const { app } = await import('./app');
     const detail = await (await app.request('/api/packages/Git.Git?pr=482214')).json() as PackageDetailResponse;

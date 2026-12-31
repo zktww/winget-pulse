@@ -1,12 +1,13 @@
 import { getCache, metric } from '@vercel/functions';
 import { getGitHubProxy, githubTimeout } from './github/client.js';
 import { fetchManifestFileWithMirrors } from './manifest-fetcher.js';
-import { getPackageSummaryFast } from './store.js';
+import { getPackageSummaryFast, getPendingPackageIconHint } from './store.js';
 
 const WINGET_REPO = process.env.WINGET_REPO || 'microsoft/winget-pkgs';
 
 interface CachedIconPayload {
   miss?: boolean;
+  pendingCatalog?: boolean;
   contentType?: string;
   base64?: string;
 }
@@ -14,6 +15,11 @@ interface CachedIconPayload {
 export interface ResolvedIconBinary {
   bytes: Uint8Array;
   contentType: string;
+}
+
+export interface IconLookupResult {
+  icon: ResolvedIconBinary | null;
+  pendingCatalog: boolean;
 }
 
 const CURATED_PREFIX_DOMAINS: Array<[string, string]> = [
@@ -110,7 +116,6 @@ const NON_LOCALE_TOKENS = new Set([
 
 const iconMemoryLru = new Map<string, { expiresAt: number; payload: CachedIconPayload }>();
 const publisherUrlMemo = new Map<string, string>();
-const inflightLookups = new Map<string, Promise<ResolvedIconBinary | null>>();
 
 function setPublisherUrlMemo(pubKey: string, url: string): void {
   if (publisherUrlMemo.size >= 500) {
@@ -175,7 +180,7 @@ async function readIconCache(key: string): Promise<CachedIconPayload | null> {
     const cache = getCache();
     const val = (await cache.get(key)) as CachedIconPayload | undefined;
     if (val && (val.miss || (val.base64 && val.contentType))) {
-      lruSet(key, val, val.miss ? 1800 : 86400);
+      lruSet(key, val, val.miss ? (val.pendingCatalog ? 300 : 1800) : 86400);
       return val;
     }
   } catch {
@@ -246,7 +251,19 @@ async function fetchWithTimeout(
   }
 }
 
-async function resolveCandidateUrls(packageId: string): Promise<string[]> {
+function isHumanGitHubOwner(handle: string | null | undefined): handle is string {
+  if (!handle) return false;
+  const lower = handle.toLowerCase();
+  if (lower === 'ghost' || lower.endsWith('[bot]') || lower.endsWith('-bot') || RESERVED_GH_OWNERS.has(lower)) {
+    return false;
+  }
+  return /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(handle);
+}
+
+async function resolveCandidateUrls(packageId: string): Promise<{
+  candidates: string[];
+  inCatalog: boolean;
+}> {
   const lowerId = packageId.toLowerCase();
   const candidates: string[] = [];
 
@@ -258,89 +275,104 @@ async function resolveCandidateUrls(packageId: string): Promise<string[]> {
   }
 
   const pkg = await getPackageSummaryFast(packageId);
-  if (!pkg || !pkg.latestVersion) {
-    return candidates;
+  const inCatalog = Boolean(pkg?.latestVersion);
+  const hint = inCatalog ? null : await getPendingPackageIconHint(packageId);
+  const targetId = pkg?.id ?? hint?.id ?? null;
+  const targetVersion = pkg?.latestVersion ?? (hint?.merged ? hint.targetVersion : null);
+  const publisher = pkg?.publisher ?? hint?.publisher ?? null;
+
+  if (!targetId || !publisher) {
+    return { candidates, inCatalog };
   }
 
-  const pubKey = pkg.publisher.toLowerCase();
+  const pubKey = publisher.toLowerCase();
 
   // 1. Check sibling publisher memo immediately before external YAML/API round-trips
   const existingMemoUrl = publisherUrlMemo.get(pubKey);
 
-  // 2. Try primary locale YAML + single-file YAML concurrently
-  const [enYaml, singleYaml] = await Promise.all([
-    fetchManifestFileWithMirrors(
-      WINGET_REPO,
-      pkg.id,
-      pkg.latestVersion,
-      `${pkg.id}.locale.en-US.yaml`
-    ),
-    fetchManifestFileWithMirrors(WINGET_REPO, pkg.id, pkg.latestVersion, `${pkg.id}.yaml`)
-  ]);
-  const yamlText =
-    enYaml ??
-    singleYaml ??
-    (await fetchManifestFileWithMirrors(
-      WINGET_REPO,
-      pkg.id,
-      pkg.latestVersion,
-      `${pkg.id}.locale.zh-CN.yaml`
-    ));
+  // 2. Try primary locale YAML + single-file YAML concurrently (works for both catalog packages and merged PRs awaiting source2.msix)
+  if (targetVersion) {
+    const [enYaml, singleYaml] = await Promise.all([
+      fetchManifestFileWithMirrors(
+        WINGET_REPO,
+        targetId,
+        targetVersion,
+        `${targetId}.locale.en-US.yaml`
+      ),
+      fetchManifestFileWithMirrors(WINGET_REPO, targetId, targetVersion, `${targetId}.yaml`)
+    ]);
+    const yamlText =
+      enYaml ??
+      singleYaml ??
+      (await fetchManifestFileWithMirrors(
+        WINGET_REPO,
+        targetId,
+        targetVersion,
+        `${targetId}.locale.zh-CN.yaml`
+      ));
 
-  if (yamlText) {
-    const extracted = extractUrlsFromYamlText(yamlText);
-    if (extracted.length > 0) {
-      candidates.push(...extracted);
-      setPublisherUrlMemo(pubKey, extracted[0]);
-      return candidates;
+    if (yamlText) {
+      const extracted = extractUrlsFromYamlText(yamlText);
+      if (extracted.length > 0) {
+        candidates.push(...extracted);
+        setPublisherUrlMemo(pubKey, extracted[0]);
+        return { candidates, inCatalog };
+      }
     }
   }
 
   if (existingMemoUrl) {
     candidates.push(existingMemoUrl);
-    return candidates;
+    return { candidates, inCatalog };
   }
 
-  // 3. Independent fallback: winget.run metadata API
-  const dotIdx = pkg.id.indexOf('.');
-  if (dotIdx > 0) {
-    const pubSeg = pkg.id.slice(0, dotIdx);
-    const nameSeg = pkg.id.slice(dotIdx + 1);
-    const wrRes = await fetchWithTimeout(
-      `https://api.winget.run/v2/packages/${encodeURIComponent(pubSeg)}/${encodeURIComponent(nameSeg)}`,
-      2200
-    );
-    if (wrRes?.ok) {
-      try {
-        const json = (await wrRes.json()) as {
-          Package?: {
-            Latest?: {
-              Homepage?: string;
-              Publisher?: { Url?: string; SupportUrl?: string };
+  // 3. Independent fallback: winget.run metadata API (catalog packages only)
+  if (inCatalog) {
+    const dotIdx = targetId.indexOf('.');
+    if (dotIdx > 0) {
+      const pubSeg = targetId.slice(0, dotIdx);
+      const nameSeg = targetId.slice(dotIdx + 1);
+      const wrRes = await fetchWithTimeout(
+        `https://api.winget.run/v2/packages/${encodeURIComponent(pubSeg)}/${encodeURIComponent(nameSeg)}`,
+        2200
+      );
+      if (wrRes?.ok) {
+        try {
+          const json = (await wrRes.json()) as {
+            Package?: {
+              Latest?: {
+                Homepage?: string;
+                Publisher?: { Url?: string; SupportUrl?: string };
+              };
             };
           };
-        };
-        const latest = json.Package?.Latest;
-        for (const u of [
-          latest?.Homepage,
-          latest?.Publisher?.Url,
-          latest?.Publisher?.SupportUrl
-        ]) {
-          if (u && /^https?:\/\//i.test(u)) {
-            candidates.push(u);
+          const latest = json.Package?.Latest;
+          for (const u of [
+            latest?.Homepage,
+            latest?.Publisher?.Url,
+            latest?.Publisher?.SupportUrl
+          ]) {
+            if (u && /^https?:\/\//i.test(u)) {
+              candidates.push(u);
+            }
           }
+          if (candidates.length > 0) {
+            setPublisherUrlMemo(pubKey, candidates[0]);
+            return { candidates, inCatalog };
+          }
+        } catch {
+          // Ignore parse error
         }
-        if (candidates.length > 0) {
-          setPublisherUrlMemo(pubKey, candidates[0]);
-          return candidates;
-        }
-      } catch {
-        // Ignore parse error
       }
     }
   }
 
-  return candidates;
+  // 4. For newly merged / queued packages without a published domain icon yet, fall back to the PR author/publisher GitHub avatar
+  if (!inCatalog && candidates.length === 0 && isHumanGitHubOwner(hint?.author)) {
+    candidates.push(`https://github.com/${hint!.author}`);
+  }
+
+  return { candidates, inCatalog };
 }
 
 async function tryFetchDomainFavicon(domain: string): Promise<ResolvedIconBinary | null> {
@@ -419,9 +451,12 @@ async function tryFetchGitHubOwnerAvatar(owner: string): Promise<ResolvedIconBin
   return { bytes, contentType: ct };
 }
 
-async function computePackageIcon(packageId: string): Promise<ResolvedIconBinary | null> {
-  const urls = await resolveCandidateUrls(packageId);
-  if (urls.length === 0) return null;
+async function computePackageIcon(packageId: string): Promise<{
+  resolved: ResolvedIconBinary | null;
+  inCatalog: boolean;
+}> {
+  const { candidates: urls, inCatalog } = await resolveCandidateUrls(packageId);
+  if (urls.length === 0) return { resolved: null, inCatalog };
 
   const domainsToTry: string[] = [];
   const ghOwnersToTry: string[] = [];
@@ -456,56 +491,72 @@ async function computePackageIcon(packageId: string): Promise<ResolvedIconBinary
 
   for (const domain of nonGenericDomains.slice(0, 3)) {
     const icon = await tryFetchDomainFavicon(domain);
-    if (icon) return icon;
+    if (icon) return { resolved: icon, inCatalog };
   }
 
   for (const owner of ghOwnersToTry.slice(0, 2)) {
     const avatar = await tryFetchGitHubOwnerAvatar(owner);
-    if (avatar) return avatar;
+    if (avatar) return { resolved: avatar, inCatalog };
   }
 
   for (const domain of domainsToTry) {
     if (!nonGenericDomains.includes(domain)) {
       const icon = await tryFetchDomainFavicon(domain);
-      if (icon) return icon;
+      if (icon) return { resolved: icon, inCatalog };
     }
   }
 
-  return null;
+  return { resolved: null, inCatalog };
 }
 
-export async function resolvePackageIcon(packageId: string): Promise<ResolvedIconBinary | null> {
+const inflightStatusLookups = new Map<string, Promise<IconLookupResult>>();
+
+export async function resolvePackageIconWithStatus(packageId: string): Promise<IconLookupResult> {
   const rawCleanId = packageId.trim().replace(/\.(?:png|ico|webp)$/i, '');
-  if (!rawCleanId || rawCleanId.length > 140) return null;
+  if (!rawCleanId || rawCleanId.length > 140) return { icon: null, pendingCatalog: false };
   const normalizedBase = normalizeIconBasePackageId(rawCleanId);
   const baseSummary =
     normalizedBase !== rawCleanId ? await getPackageSummaryFast(normalizedBase) : null;
   const cleanId = baseSummary ? baseSummary.id : rawCleanId;
 
-  const cacheKey = `pkg-icon:v1:${cleanId.toLowerCase()}`;
+  const cacheKey = `pkg-icon:v2:${cleanId.toLowerCase()}`;
   const cached = await readIconCache(cacheKey);
   if (cached) {
     if (cached.miss || !cached.base64 || !cached.contentType) {
       safeMetric('pulse.icon', 1, { outcome: 'cache_miss_hit' });
-      return null;
+      return { icon: null, pendingCatalog: Boolean(cached.pendingCatalog) };
     }
     safeMetric('pulse.icon', 1, { outcome: 'cache_hit' });
     return {
-      bytes: new Uint8Array(Buffer.from(cached.base64, 'base64')),
-      contentType: cached.contentType
+      icon: {
+        bytes: new Uint8Array(Buffer.from(cached.base64, 'base64')),
+        contentType: cached.contentType
+      },
+      pendingCatalog: false
     };
   }
 
-  const existingPromise = inflightLookups.get(cacheKey);
+  const existingPromise = inflightStatusLookups.get(cacheKey);
   if (existingPromise) return existingPromise;
 
   const lookupPromise = (async () => {
+    const startedAt = performance.now();
+    let inCatalog = false;
     try {
-      const resolved = await computePackageIcon(cleanId);
+      const res = await computePackageIcon(cleanId);
+      inCatalog = res.inCatalog;
+      const resolved = res.resolved;
       if (!resolved) {
-        await writeIconCache(cacheKey, { miss: true }, 3600);
-        safeMetric('pulse.icon', 1, { outcome: 'not_found' });
-        return null;
+        const pendingCatalog = !inCatalog;
+        await writeIconCache(
+          cacheKey,
+          { miss: true, pendingCatalog },
+          pendingCatalog ? 300 : 3600
+        );
+        safeMetric('pulse.icon', 1, {
+          outcome: pendingCatalog ? 'not_found_pending' : 'not_found'
+        });
+        return { icon: null, pendingCatalog };
       }
       await writeIconCache(
         cacheKey,
@@ -515,13 +566,22 @@ export async function resolvePackageIcon(packageId: string): Promise<ResolvedIco
         },
         7 * 86400
       );
-      safeMetric('pulse.icon', 1, { outcome: 'resolved' });
-      return resolved;
+      safeMetric('pulse.icon', 1, {
+        outcome: inCatalog ? 'resolved' : 'resolved_pending'
+      });
+      return { icon: resolved, pendingCatalog: false };
     } finally {
-      inflightLookups.delete(cacheKey);
+      safeMetric('pulse.icon.duration_ms', Math.round(performance.now() - startedAt), {
+        source: inCatalog ? 'catalog' : 'pending'
+      });
+      inflightStatusLookups.delete(cacheKey);
     }
   })();
 
-  inflightLookups.set(cacheKey, lookupPromise);
+  inflightStatusLookups.set(cacheKey, lookupPromise);
   return lookupPromise;
+}
+
+export async function resolvePackageIcon(packageId: string): Promise<ResolvedIconBinary | null> {
+  return (await resolvePackageIconWithStatus(packageId)).icon;
 }

@@ -271,6 +271,7 @@ export function mapRawRestPrToItem(
   }
   const pub = lookupPublished(parsed.packageId);
   const classified = classifyPrLabels(labelNames, pr.title, parsed.inferredLane, forceMerged);
+  const mergedAt = pr.merged_at ?? pr.pull_request?.merged_at ?? null;
 
   return {
     prNumber: pr.number,
@@ -285,7 +286,7 @@ export function mapRawRestPrToItem(
     queueRank: rankInfo ? rankInfo.rank : null,
     checkedAt: new Date().toISOString(),
     publication: forceMerged ? publicationOf({
-      lane: classified.lane, mergedAt: pr.merged_at ?? null, targetVersion: parsed.targetVersion,
+      lane: classified.lane, mergedAt, targetVersion: parsed.targetVersion,
       publishedVersion: pub?.latest_version ?? null
     }) : undefined,
     rankSource: rankInfo?.rank ? 'exact' : 'unknown',
@@ -298,7 +299,7 @@ export function mapRawRestPrToItem(
     blockingReason: classified.blockingReason,
     createdAt: pr.created_at,
     updatedAt: pr.updated_at,
-    mergedAt: pr.merged_at ?? null,
+    mergedAt,
     htmlUrl: pr.html_url
   };
 }

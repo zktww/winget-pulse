@@ -190,6 +190,11 @@ export function renderPrBadgeSvg(
     } else if (pr.publication) {
       rightText = publicationLabel(pr.publication, 'en').toLowerCase();
       titleDetail = pr.publishedVersion ? `${rightText} · current v${pr.publishedVersion}` : rightText;
+      if (pr.publication === 'pending' || pr.publication === 'unconfirmed' || pr.publication === 'superseded') {
+        color = '#0E9F6E';
+      } else if (pr.publication === 'closed') {
+        color = '#DC2626';
+      }
     } else if (pr.stage === 'publishing') {
       rightText = pr.mergedAt ? 'syncing' : 'approved';
       titleDetail = pr.mergedAt ? `syncing CDN ${ver}`.trim() : `approved ${ver}`.trim();
